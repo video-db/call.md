@@ -4,13 +4,18 @@
 // on a person's computer.
 //
 //   node scripts/build-disk-native.mjs --target <darwin-arm64|darwin-x64|win32-x64|linux-x64> --out <new folder>
+//     --inputs <folder>  where a pinned file that is no part of the computer is (Electron's node.lib, for Windows)
 //
+// Windows and Linux are built by .github/workflows/disk-addon.yml, the Mac's two on the release Mac.
 // It refuses to start when a source file, the compiler, the linker, the SDK or a library differs
 // from the recipe, or when the recipe has no value for one of them yet. It compiles twice in
 // separate folders and stops unless both results are the same, byte for byte. The output folder
 // gets callmd_disk.node, unsigned, and provenance.json. Signing, the final SHA-256 in release.json and
 // the copy in native/disk/release/ come after, on the release computers.
 //
+//   --candidate  Go on where the recipe has no SHA-256 for a tool or library yet, and write down the ones found.
+//           Everything the recipe does say still has to match. The result is marked, and is for a review of
+//           those values, never for a release. With no value open this is a release build.
 //   --dev   Try the source with whatever compiler this computer has. The sources are still checked,
 //           the tools are not. The result is marked as a development build and signed ad hoc on a Mac.
 //           Never for a release: the final SHA-256 values cannot come from it.
@@ -88,17 +93,31 @@ function run(command, args, { env, cwd } = {}) {
 }
 
 /** The pinned tools, SDK files and libraries, checked on this computer. Throws on the first difference. */
-export function checkToolchain(target, { exec = run, digest = sha256, system = os.release() } = {}) {
-  const open = openPins(target);
+export function checkToolchain(target, { exec = run, digest = sha256, candidate = false, env = process.env } = {}) {
+  const open = openPins(target).filter((pin) => !(candidate && /^(tools|inputs)\..+\.sha256$/.test(pin)));
   if (open.length) throw new Error(`the recipe has no verified value for ${open.join(', ')}`);
-  if (system !== target.image.build) throw new Error(`this computer runs build ${system}, not ${target.image.build} (${target.image.name})`);
+  if (target.image.runner && env.ImageOS !== target.image.runner) throw new Error(`this is not ${target.image.name}`);
+  const found = {};
+  const check = (name, { path: file, sha256: want }) => {
+    found[name] = digest(file);
+    if (want !== null && found[name] !== want) throw new Error(`${name} at ${file} is not the pinned one`);
+  };
   for (const [name, tool] of Object.entries(target.tools)) {
-    if (digest(tool.path) !== tool.sha256) throw new Error(`${name} at ${tool.path} is not the pinned one`);
-    if (tool.version_args && !exec(tool.path, tool.version_args).includes(tool.version)) throw new Error(`${name} is not version ${tool.version}`);
+    check(name, tool);
+    if (tool.version_args && !exec(tool.path, tool.version_args, { env: { ...env, ...target.env } }).includes(tool.version)) throw new Error(`${name} is not version ${tool.version}`);
   }
-  for (const [name, input] of Object.entries(target.inputs)) {
-    if (digest(input.path) !== input.sha256) throw new Error(`${name} at ${input.path} is not the pinned one`);
-  }
+  for (const [name, input] of Object.entries(target.inputs)) check(name, input);
+  return found;
+}
+
+/** The newest GLIBC_ version a readelf listing asks for, or an error above the limit. */
+export function newestGlibc(text, limit) {
+  const parts = (v) => v.split('.').map(Number);
+  const newer = (a, b) => parts(a).reduce((d, n, i) => d || n - (parts(b)[i] || 0), 0) || parts(a).length - parts(b).length;
+  const found = [...text.matchAll(/GLIBC_(\d+(?:\.\d+)+)/g)].map((m) => m[1]).sort(newer).at(-1);
+  if (!found) throw new Error('no GLIBC version is listed');
+  if (newer(found, limit) > 0) throw new Error(`the result needs GLIBC_${found}, newer than GLIBC_${limit}`);
+  return found;
 }
 
 function devTools(key) {
@@ -135,6 +154,7 @@ function main(args) {
   const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
   const key = flag('--target');
   const dev = args.includes('--dev');
+  const candidate = args.includes('--candidate') && !dev;
   if (!Object.hasOwn(TARGETS, key || '') || !flag('--out')) throw new Error(`--target (${Object.keys(TARGETS).join(', ')}) and --out <new folder> are needed`);
   const out = path.resolve(flag('--out'));
   if (!path.relative(path.join(ROOT, 'native'), out).startsWith('..')) throw new Error('the output goes outside native/');
@@ -142,10 +162,13 @@ function main(args) {
   const { recipe, pin } = readRecipe();
   checkSources(recipe);
   let target = recipe.targets[key];
+  let found = {};
+  const inputs = path.resolve(flag('--inputs') || '.');
+  target = { ...target, inputs: Object.fromEntries(Object.entries(target.inputs).map(([name, i]) => [name, { ...i, path: i.path && i.path.replace('{inputs}', inputs) }])) };
   if (dev) target = { ...target, ...devTools(key) };
   else {
     if (target.host !== process.platform) throw new Error(`${key} is built on ${target.host}, not ${process.platform}`);
-    checkToolchain(target);
+    found = checkToolchain(target, { candidate });
   }
   const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'callmd-disk-'));
   try {
@@ -154,7 +177,8 @@ function main(args) {
       const text = run(step.path, step.args.map((a) => a.replaceAll('{file}', built.file)));
       if (!new RegExp(step.expect, 'm').test(text)) throw new Error(`${path.basename(step.path)} does not show ${step.expect}:\n${text}`);
       if (step.refuse && new RegExp(step.refuse, 'm').test(text)) throw new Error(`${path.basename(step.path)} shows ${step.refuse}:\n${text}`);
-      return { tool: path.basename(step.path), text: text.replaceAll(built.file, NAME) };
+      const limit = step.max_glibc ? { newest_glibc: newestGlibc(text, step.max_glibc) } : {};
+      return { tool: path.basename(step.path), ...limit, text: text.replaceAll(built.file, NAME) };
     });
     fs.mkdirSync(out, { recursive: true });
     const file = path.join(out, NAME);
@@ -162,13 +186,14 @@ function main(args) {
     if (dev && process.platform === 'darwin') run('/usr/bin/codesign', ['--force', '--sign', '-', file]); // Apple silicon loads no unsigned code
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
     const provenance = {
-      development: dev, target: key, addon_version: pin.version, napi: pin.napi, source_head: head.status === 0 ? head.stdout.trim() : null,
-      recipe: pin.recipe, recipe_sha256: pin.recipe_sha256, sources: recipe.sources, image: dev ? os.release() : target.image,
-      tools: Object.fromEntries(Object.entries(target.tools).map(([name, t]) => [name, dev ? { version: run(t.path, ['--version']).split('\n')[0] } : { version: t.version, sha256: t.sha256 }])),
+      development: dev, open_pins: openPins(recipe.targets[key]), target: key, addon_version: pin.version, napi: pin.napi, source_head: head.status === 0 ? head.stdout.trim() : null,
+      recipe: pin.recipe, recipe_sha256: pin.recipe_sha256, sources: recipe.sources, image: { ...target.image, os: `${os.version()} ${os.release()}`, version: process.env.ImageVersion || null },
+      tools: Object.fromEntries(Object.entries(target.tools).map(([name, t]) => [name, dev ? { version: run(t.path, ['--version']).split('\n')[0] } : { path: t.path, version: t.version || null, sha256: found[name] }])),
+      inputs: Object.fromEntries(Object.entries(target.inputs).map(([name, i]) => [name, { path: path.basename(i.path), sha256: found[name] }])),
       raw_builds: built.digests, inspection,
     };
     fs.writeFileSync(path.join(out, 'provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`);
-    process.stdout.write(`${dev ? 'Development build, never for a release: ' : 'Built, unsigned: '}${file}\n  raw sha256 ${built.digests[0]} (twice)\n`);
+    process.stdout.write(`${dev ? 'Development build, never for a release: ' : provenance.open_pins.length ? 'Candidate for a review of its tools, never for a release: ' : 'Built, unsigned: '}${file}\n  raw sha256 ${built.digests[0]} (twice)\n`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
   }

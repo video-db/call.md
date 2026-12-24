@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { IN_APP, checkArchiveNames, checkProduct, checkSourceTree, machineOf, probeAddon, probeSteps, stageAddon } from '../scripts/lib/disk-package.mjs';
-import { buildTwice, checkSources, checkToolchain, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
+import { buildTwice, checkSources, checkToolchain, newestGlibc, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
 import { PLUGIN_PARTS, RELEASE_ONLY, codeToSign } from '../scripts/build-standalone.mjs';
 import { KEYS, program, putAddons, sha256 } from './sim/disk-addons.mjs';
 
@@ -199,11 +199,18 @@ test('the recipe is the pinned one and covers every source file', () => {
 
 test('a release build does not start with an open, wrong or drifted tool', () => {
   assert.deepEqual(openPins({ a: null, b: { c: null, d: 1 }, e: [{ f: null }] }), ['a', 'b.c', 'e.0.f']);
-  const target = { image: { name: 'x', build: '1' }, tools: { cc: { path: '/cc', version_args: ['-v'], version: '1.2', sha256: 'aa' } }, inputs: { lib: { path: '/lib', sha256: 'aa' } } };
-  const ok = { system: '1', digest: () => 'aa', exec: () => 'cc 1.2' };
-  checkToolchain(target, ok);
+  const target = { image: { name: 'the x runner', runner: 'x1' }, env: {}, tools: { cc: { path: '/cc', version_args: ['-v'], version: '1.2', sha256: 'aa' } }, inputs: { lib: { path: '/lib', sha256: 'aa' } } };
+  const ok = { env: { ImageOS: 'x1' }, digest: () => 'aa', exec: () => 'cc 1.2' };
+  assert.deepEqual(checkToolchain(target, ok), { cc: 'aa', lib: 'aa' });
+  // A candidate may leave a tool's or library's SHA-256 open, nothing else, and still holds the rest to the recipe.
+  const open = { ...target, tools: { cc: { ...target.tools.cc, sha256: null } } };
+  assert.throws(() => checkToolchain(open, ok), /no verified value for tools\.cc\.sha256/);
+  assert.deepEqual(checkToolchain(open, { ...ok, candidate: true }), { cc: 'aa', lib: 'aa' });
+  assert.throws(() => checkToolchain({ ...open, sdk: null }, { ...ok, candidate: true }), /no verified value for sdk$/);
+  assert.throws(() => checkToolchain(open, { ...ok, candidate: true, digest: () => 'bb' }), /lib at \/lib is not the pinned one/);
+  assert.throws(() => checkToolchain(open, { ...ok, candidate: true, exec: () => 'cc 1.3' }), /not version 1\.2/);
   assert.throws(() => checkToolchain({ ...target, sdk: null }, ok), /no verified value for sdk/);
-  assert.throws(() => checkToolchain(target, { ...ok, system: '2' }), /this computer runs build 2/);
+  assert.throws(() => checkToolchain(target, { ...ok, env: {} }), /this is not the x runner/);
   assert.throws(() => checkToolchain(target, { ...ok, digest: (f) => (f === '/cc' ? 'bb' : 'aa') }), /cc at \/cc is not the pinned one/);
   assert.throws(() => checkToolchain(target, { ...ok, digest: (f) => (f === '/lib' ? 'bb' : 'aa') }), /lib at \/lib is not the pinned one/);
   assert.throws(() => checkToolchain(target, { ...ok, exec: () => 'cc 1.3' }), /not version 1\.2/);
@@ -220,4 +227,21 @@ test('two builds that differ, or a result for another computer, give nothing', (
   assert.equal(build('linux-x64', () => program('linux-x64')).digests[0], sha256(program('linux-x64')));
   assert.throws(() => build('linux-x64', (work) => program('linux-x64', work.slice(-20))), /the two builds differ/);
   assert.throws(() => build('darwin-x64', () => program('darwin-arm64')), /is built for darwin-arm64/);
+});
+
+test('a Linux build that needs a newer glibc than the app does is refused', () => {
+  assert.equal(newestGlibc('GLIBC_2.2.5 free\nGLIBC_2.33 lstat\nGLIBC_2.4 x\nGLIBC_2.3.4 y', '2.34'), '2.33');
+  assert.equal(newestGlibc('GLIBC_2.34', '2.34'), '2.34');
+  assert.throws(() => newestGlibc('GLIBC_2.2.5\nGLIBC_2.35', '2.34'), /needs GLIBC_2\.35/);
+  assert.throws(() => newestGlibc('nothing', '2.34'), /no GLIBC/);
+});
+
+test('the workflow that builds Windows and Linux can only read the source', () => {
+  const text = fs.readFileSync(path.join(ROOT, '.github/workflows/disk-addon.yml'), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(text, /^on:\n {2}pull_request:\n {4}paths: \['native\/\*\*', '\.github\/workflows\/disk-addon\.yml'\]\n/m);
+  assert.match(text, /^permissions:\n {2}contents: read\n/m);
+  assert.equal(text.match(/permissions:/g).length, 1);
+  assert.doesNotMatch(text, /secrets|workflow_dispatch|pull_request_target|cache/i);
+  const uses = [...text.matchAll(/uses: (\S+)/g)].map((m) => m[1]);
+  assert.deepEqual(uses.map((u) => u.replace(/@[0-9a-f]{40}$/, '@sha')), ['actions/checkout@sha', 'actions/upload-artifact@sha']);
 });

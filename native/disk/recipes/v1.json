@@ -1,7 +1,7 @@
 {
   "addon_version": "1.0.0",
   "napi": 8,
-  "about": "A null is a value the release computer has not verified yet. scripts/build-disk-native.mjs refuses to build a release with one. Any change is a new reviewed revision.",
+  "about": "A null is a value nobody has verified yet. scripts/build-disk-native.mjs refuses to build a release with one. Any change is a new reviewed revision.",
   "sources": [
     "12b3c3da301134a21a330f4f3fb4a883bbd49b1257c1517cb39cc89d9152d1f3  native/disk/src/addon.c",
     "272e4bc9d56aa4214f5a3f7ad2809b3cd68f25ea827e013983bbdc1cbaf7883e  native/disk/src/disk.h",
@@ -14,42 +14,41 @@
     "05e3d86e24c814f94a8b52b6a70cec11d7e91c810008253553528637e3a15b2f  native/disk/vendor/node/js_native_api_types.h",
     "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a  native/disk/vendor/node/node_api.h",
     "088766b3cf1f0cd9b292c361ad30f7a04e7cc6db35a20ca52c572c1adf9635e7  native/disk/vendor/node/node_api_types.h",
-    "64b11994c502c9ffecad564a910dae94dde1154a3f34710e0ff1eb96c3f1b362  scripts/build-disk-native.mjs"
+    "257c2ad8b7300d0770592d40bdff06f11bcd4e68f9d90462d8e5b9d475e0291e  scripts/build-disk-native.mjs"
   ],
   "targets": {
     "darwin-arm64": {
       "host": "darwin",
       "image": {
-        "name": "macOS with Xcode 16.2",
-        "build": null
+        "name": "macOS with Command Line Tools 26.6 (package 26.6.0.0.1781586589)"
       },
       "tools": {
         "clang": {
-          "path": null,
+          "path": "/Library/Developer/CommandLineTools/usr/bin/clang",
           "version_args": [
             "--version"
           ],
-          "version": "Apple clang version 16.0.0",
-          "sha256": null
+          "version": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+          "sha256": "f30550eab15fdf5ab8c0dc54c52679711241e5d4b636b027e18c09fef531775d"
         },
         "ld": {
-          "path": null,
+          "path": "/Library/Developer/CommandLineTools/usr/bin/ld",
           "version_args": [
             "-v"
           ],
-          "version": null,
-          "sha256": null
+          "version": "ld-1267",
+          "sha256": "28d85b9af18c923db12e0b4ce70b80ee217f2b7cade0e872baa9e8ddc396c08d"
         }
       },
-      "sdk": null,
+      "sdk": "/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk",
       "inputs": {
-        "macOS SDK 15.2 SDKSettings.json": {
-          "path": null,
-          "sha256": null
+        "macOS SDK 15.4 SDKSettings.json": {
+          "path": "/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk/SDKSettings.json",
+          "sha256": "ef439bf972bb4b45310699d2a31cd08466cbb0c30642bc9a48985c22856d42f4"
         },
-        "macOS SDK 15.2 libSystem.tbd": {
-          "path": null,
-          "sha256": null
+        "macOS SDK 15.4 libSystem.tbd": {
+          "path": "/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk/usr/lib/libSystem.tbd",
+          "sha256": "5a01a65f4a19aeca54a95c13ee9587895ce22af6f4ac87c0b2e18a90965ef66d"
         }
       },
       "env": {
@@ -131,36 +130,35 @@
     "darwin-x64": {
       "host": "darwin",
       "image": {
-        "name": "macOS with Xcode 16.2",
-        "build": null
+        "name": "macOS with Command Line Tools 26.6 (package 26.6.0.0.1781586589)"
       },
       "tools": {
         "clang": {
-          "path": null,
+          "path": "/Library/Developer/CommandLineTools/usr/bin/clang",
           "version_args": [
             "--version"
           ],
-          "version": "Apple clang version 16.0.0",
-          "sha256": null
+          "version": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+          "sha256": "f30550eab15fdf5ab8c0dc54c52679711241e5d4b636b027e18c09fef531775d"
         },
         "ld": {
-          "path": null,
+          "path": "/Library/Developer/CommandLineTools/usr/bin/ld",
           "version_args": [
             "-v"
           ],
-          "version": null,
-          "sha256": null
+          "version": "ld-1267",
+          "sha256": "28d85b9af18c923db12e0b4ce70b80ee217f2b7cade0e872baa9e8ddc396c08d"
         }
       },
-      "sdk": null,
+      "sdk": "/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk",
       "inputs": {
-        "macOS SDK 15.2 SDKSettings.json": {
-          "path": null,
-          "sha256": null
+        "macOS SDK 15.4 SDKSettings.json": {
+          "path": "/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk/SDKSettings.json",
+          "sha256": "ef439bf972bb4b45310699d2a31cd08466cbb0c30642bc9a48985c22856d42f4"
         },
-        "macOS SDK 15.2 libSystem.tbd": {
-          "path": null,
-          "sha256": null
+        "macOS SDK 15.4 libSystem.tbd": {
+          "path": "/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk/usr/lib/libSystem.tbd",
+          "sha256": "5a01a65f4a19aeca54a95c13ee9587895ce22af6f4ac87c0b2e18a90965ef66d"
         }
       },
       "env": {
@@ -242,56 +240,68 @@
     "win32-x64": {
       "host": "win32",
       "image": {
-        "name": "Windows 11 x64 with Visual Studio 2022 17.10 and Windows SDK 10.0.22621.0",
-        "build": null
+        "name": "the windows-2022 runner image: Visual Studio 2022 17.14, MSVC 14.44, Windows SDK 10.0.22621.0",
+        "runner": "win22"
       },
       "tools": {
         "cl": {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\cl.exe",
           "version_args": [],
-          "version": "Version 19.40.",
+          "version": "Version 19.44.",
+          "sha256": null
+        },
+        "c1": {
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\c1.dll",
+          "sha256": null
+        },
+        "c1xx": {
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\c1xx.dll",
+          "sha256": null
+        },
+        "c2": {
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\c2.dll",
           "sha256": null
         },
         "link": {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe",
           "sha256": null
         }
       },
       "inputs": {
         "node.lib": {
-          "path": null,
+          "path": "{inputs}/node.lib",
           "sha256": "5220d62e8e3b8c45eca1a0086fc6365bdb031058c595607dfc914592f4aab107",
-          "from": "Electron 42.11.18 headers, win-x64/node.lib"
+          "from": "https://artifacts.electronjs.org/headers/dist/v42.11.18/win-x64/node.lib"
         },
         "delayimp.lib": {
-          "path": null,
-          "sha256": null
-        },
-        "Advapi32.lib": {
-          "path": null,
-          "sha256": null
-        },
-        "kernel32.lib": {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\delayimp.lib",
           "sha256": null
         },
         "libcmt.lib": {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\libcmt.lib",
           "sha256": null
         },
         "libvcruntime.lib": {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\libvcruntime.lib",
           "sha256": null
         },
         "libucrt.lib": {
-          "path": null,
+          "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\ucrt\\x64\\libucrt.lib",
+          "sha256": null
+        },
+        "Advapi32.lib": {
+          "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\um\\x64\\AdvAPI32.Lib",
+          "sha256": null
+        },
+        "kernel32.lib": {
+          "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\um\\x64\\kernel32.Lib",
           "sha256": null
         }
       },
       "env": {
-        "PATH": null,
-        "INCLUDE": null,
-        "LIB": null,
+        "PATH": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64;C:\\Windows\\System32",
+        "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.22621.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.22621.0\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.22621.0\\um",
+        "LIB": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\um\\x64",
         "TMP": "{work}",
         "TEMP": "{work}",
         "SystemRoot": "C:\\Windows",
@@ -345,7 +355,7 @@
       ],
       "inspect": [
         {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\dumpbin.exe",
           "args": [
             "/nologo",
             "/headers",
@@ -354,7 +364,7 @@
           "expect": "8664 machine \\(x64\\)"
         },
         {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\dumpbin.exe",
           "args": [
             "/nologo",
             "/dependents",
@@ -364,7 +374,7 @@
           "refuse": "^\\s+(?!KERNEL32\\.dll|ADVAPI32\\.dll)\\S+\\.dll\\s*$"
         },
         {
-          "path": null,
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\dumpbin.exe",
           "args": [
             "/nologo",
             "/imports",
@@ -377,8 +387,8 @@
     "linux-x64": {
       "host": "linux",
       "image": {
-        "name": "Ubuntu 22.04 x64 with glibc 2.35",
-        "build": null
+        "name": "the ubuntu-22.04 runner image: GCC 11.4.0, binutils 2.38, glibc 2.35",
+        "runner": "ubuntu22"
       },
       "tools": {
         "gcc": {
@@ -415,6 +425,10 @@
           "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
           "sha256": null
         },
+        "libc_nonshared.a": {
+          "path": "/usr/lib/x86_64-linux-gnu/libc_nonshared.a",
+          "sha256": null
+        },
         "crti.o": {
           "path": "/usr/lib/x86_64-linux-gnu/crti.o",
           "sha256": null
@@ -429,6 +443,10 @@
         },
         "crtendS.o": {
           "path": "/usr/lib/gcc/x86_64-linux-gnu/11/crtendS.o",
+          "sha256": null
+        },
+        "libgcc.a": {
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/libgcc.a",
           "sha256": null
         }
       },
@@ -476,22 +494,13 @@
           "refuse": "NEEDED.*\\[(?!libc\\.so\\.6\\])"
         },
         {
-          "path": "/usr/bin/readelf",
+          "path": "/usr/bin/objdump",
           "args": [
-            "-VW",
+            "-T",
             "{file}"
           ],
-          "expect": "GLIBC_2\\.",
-          "refuse": "GLIBC_2\\.(3[6-9]|[4-9][0-9])"
-        },
-        {
-          "path": "/usr/bin/readelf",
-          "args": [
-            "--dyn-syms",
-            "-W",
-            "{file}"
-          ],
-          "expect": "UND renameat2"
+          "expect": "renameat2",
+          "max_glibc": "2.34"
         }
       ]
     }

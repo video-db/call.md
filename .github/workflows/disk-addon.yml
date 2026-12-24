@@ -1,0 +1,46 @@
+# Builds the disk addon (native/disk) for Windows and Linux, twice each, and compares. The Mac's two are built and
+# signed on the release Mac. The results are for a review; nothing here publishes, signs or commits.
+name: Disk addon
+on:
+  pull_request:
+    paths: ['native/**', '.github/workflows/disk-addon.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: win32-x64, os: windows-2022 }
+          - { target: linux-x64, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      CALL_MD_ANALYTICS: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      # The build checks this file against the SHA-256 in the recipe before it uses it.
+      - name: Electron's import library
+        if: matrix.target == 'win32-x64'
+        run: |
+          mkdir -p "$RUNNER_TEMP/inputs"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/node.lib" https://artifacts.electronjs.org/headers/dist/v42.11.18/win-x64/node.lib
+      - name: Build twice and compare
+        run: node scripts/build-disk-native.mjs --candidate --target "$TARGET" --inputs "$RUNNER_TEMP/inputs" --out "$RUNNER_TEMP/addon"
+      - name: Compiler, SDK, image, imports and digests
+        run: cat "$RUNNER_TEMP/addon/provenance.json"
+      - name: Use it on this system
+        run: CALL_MD_DISK_ADDON="$RUNNER_TEMP/addon/callmd_disk.node" node --test --test-timeout=120000 test/disk-addon.test.mjs test/disk-package.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: callmd_disk-${{ matrix.target }}
+          path: ${{ runner.temp }}/addon
+          if-no-files-found: error

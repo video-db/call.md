@@ -199,6 +199,7 @@ function writeJson(file, value, mode = FILE_MODE, renameOptions) {
 
 // A temporarily unreadable meeting is different from a missing or invalid one.
 const READ_BUSY = Symbol('read busy');
+const UNREAD = Symbol('written, not read back');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
 function readJsonStrict(file) {
@@ -248,9 +249,9 @@ function readText(file, fallback = '', { strict = false } = {}) {
   }
 }
 
-/** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
 // A copy can take the name while the file is open, and the line then went into the file that moved away.
 // Only a clear "not there" writes the line again: a file that can't be read now would get it twice.
+// Then the answer is UNREAD.
 function holdsLine(file, line, from) {
   try {
     return retrying(() => {
@@ -263,10 +264,11 @@ function holdsLine(file, line, from) {
       }
     });
   } catch (error) {
-    return error.code !== 'ENOENT';
+    return error.code === 'ENOENT' ? false : UNREAD;
   }
 }
 
+/** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
 function appendJsonLine(file, value, capture) {
   userPath(file);
   if (capture) {
@@ -283,7 +285,9 @@ function appendJsonLine(file, value, capture) {
         if (!ours) return false;
         const line = Buffer.from(`${JSON.stringify(value)}\n`), { size } = fs.fstatSync(fd);
         fs.appendFileSync(fd, line);
-        if (!holdsLine(file, line, size)) throw notOurs(file);
+        const held = holdsLine(file, line, size);
+        if (!held) throw notOurs(file);
+        if (held === UNREAD) return UNREAD;
       } finally {
         fs.closeSync(fd);
       }
@@ -337,6 +341,7 @@ module.exports = {
   readJson,
   readJsonStrict,
   READ_BUSY,
+  UNREAD,
   readInfo,
   withInfo,
   readText,

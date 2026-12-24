@@ -508,6 +508,11 @@ function pendingPhase(info) {
   return null;
 }
 
+// A summary or review that a launch may write: none yet, one being written, or one that Quit or a crash cut short.
+function unfinished(state) {
+  return !state || state.status === 'pending' || (state.status === 'failed' && state.reason === 'interrupted');
+}
+
 class Recorder {
   /**
    * deps: dataDir, sdk, CaptureClient, auth, getSettings, patchSettings, log,
@@ -5293,7 +5298,7 @@ class Recorder {
       this.whenFreeLater(meetingId, pin, 'event', () => {
         const now = pin?.read();
         if (now && now !== store.READ_BUSY && now.export?.status !== 'failed') return false; // the recording came after all, while the file was held
-        return store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason }, pin?.read);
+        return this.addEvent(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason }, pin?.read);
       }, info);
     }
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
@@ -5586,7 +5591,7 @@ class Recorder {
         if (error.code !== 'ENOENT') throw error; // any other read error: the boundary is unknown, so nothing is added
       }
       if (add.length && tail && !tail.endsWith('\n')) throw new Error('events.jsonl does not end at a line');
-      for (const line of add) own(store.appendJsonLine(eventsFile, line, origin.read));
+      for (const line of add) own(this.addEvent(eventsFile, line, origin.read));
       // What counts is what is in the file now: every line, read back, before the call is marked done.
       const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
       if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
@@ -5777,9 +5782,16 @@ class Recorder {
     const dir = P.meetingDir(this.d.dataDir, id), events = path.join(dir, 'events.jsonl');
     if (due('event')) this.whenFreeLater(id, pin, 'event', () => {
       if (store.readText(events, '', { strict: true }).includes(`"t":"${event.t}"`)) return;
-      return store.appendJsonLine(events, event, pin.read);
+      return this.addEvent(events, event, pin.read);
     });
-    if (due('link')) this.whenFreeLater(id, pin, 'link', () => this.linkRecordingInSummary(dir, info.export.player_url, pin, { tries: 1 }));
+    if (due('link')) this.whenFreeLater(id, pin, 'link', () => this.linkRecordingInSummary(dir, info.export.player_url, pin, { tries: 1, repair: true }));
+  }
+
+  /** One line for events.jsonl. One that can't be read back counts as written, so it is never there twice, and the log says so. */
+  addEvent(file, event, capture) {
+    const done = store.appendJsonLine(file, event, capture);
+    if (done === store.UNREAD) this.log('warn', 'an event was written but could not be read back', { event: event.t });
+    return done;
   }
 
   /** The line in events.jsonl for how a recording ended, or null while it hasn't. */
@@ -5808,7 +5820,7 @@ class Recorder {
         ...(Number.isFinite(ended) ? { minutes_to_ready: Math.max(0, (Date.now() - ended) / 60_000) } : {}),
       });
     }
-    const addEvent = () => store.appendJsonLine(path.join(dir, 'events.jsonl'), this.outcomeEvent(record), pin?.read);
+    const addEvent = () => this.addEvent(path.join(dir, 'events.jsonl'), this.outcomeEvent(record), pin?.read);
     if (!origin) {
       this.whenFreeLater(meetingId, pin, 'event', addEvent, info);
       // One rename a try: the wait between tries is outside the main thread's way.
@@ -5884,7 +5896,7 @@ class Recorder {
       return null;
     }
     this.indexRecording(meetingId, info);
-    const appended = already || this.whenFree(meetingId, origin, 'event', () => store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason }, origin?.read), info);
+    const appended = already || this.whenFree(meetingId, origin, 'event', () => this.addEvent(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason }, origin?.read), info);
     return after(appended, ok => {
       if (!ok) return null;
       if (!already) this.track('callmd_recording_failed', { stage: 'export', error_code: reason });
@@ -5895,7 +5907,9 @@ class Recorder {
     });
   }
 
-  linkRecordingInSummary(dir, playerUrl, origin, { tries } = {}) {
+  // A Recording line that a person wrote stays: only Call.md's own line is replaced. repair: a later launch writes it.
+  // Then a link that is there stays too, and only the waiting line is replaced.
+  linkRecordingInSummary(dir, playerUrl, origin, { tries, repair = false } = {}) {
     if (!playerUrl) return;
     if (origin && !origin.current()) return false;
     const file = path.join(dir, 'summary.md');
@@ -5908,8 +5922,10 @@ class Recorder {
     }
     if (!text) return;
     const line = `**Recording:** [Watch the recording](${playerUrl})`;
-    const next = /^\*\*Recording:\*\*.*$/m.test(text)
-      ? text.replace(/^\*\*Recording:\*\*.*$/m, line)
+    const ours = repair ? /^\*\*Recording:\*\* being prepared on VideoDB[ \t]*$/m
+      : /^\*\*Recording:\*\* (?:being prepared on VideoDB|\[Watch the recording\]\([^)\r\n]*\))[ \t]*$/m;
+    const next = /^\*\*Recording:\*\*/m.test(text)
+      ? text.replace(ours, line)
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, `$1\n${line}`);
     if (next !== text) return store.writeFileAtomic(file, next, undefined, { capture: origin?.read, tries });
   }
@@ -6075,11 +6091,11 @@ class Recorder {
     this.log('info', 'writing an interrupted call again', { meetingId: id, summary: first.summary, coach: first.coach });
     this.resumeQueue = this.resumeQueue.then(async () => {
       await this.waitForHeadFill(id);
-      if (wanted().summary) await this.summarizeMeeting(id, origin);
+      if (wanted().summary) await this.summarizeMeeting(id, origin, { repair: true });
       // The summary can take a while: ask again before the coach starts, and write "pending" only for a coach that will run.
       const call = wanted().coach ? await commitTo(origin, info => savedCall(dir, info), () => this.closed) : null;
       if (call && wanted().coach && R.coachable(call.metrics.speechSec)) {
-        if (this.markCoachPending(origin)) await this.coachReview(id, origin);
+        if (this.markCoachPending(origin)) await this.coachReview(id, origin, { repair: true });
       }
     }).catch((error) => this.log('warn', 'could not write an interrupted call again', { meetingId: id, error: String(error) }));
   }
@@ -6157,35 +6173,48 @@ class Recorder {
       this.delivery.expect(info.capture_session_id);
     }
     this.log('info', 'recovered an interrupted meeting', { id });
-    this.writeRecovered(id, info, pinWriting(this, id, info), { events });
+    this.writeRecovered(id, info, pinWriting(this, id, info));
     this.pollExport(id);
   }
 
   /**
    * The summary, the coach's review and the page of a call that Stop didn't get to. What can't be done now is owed.
-   * owed: it was noted earlier, and the person may have opened the call since. Only what is missing or was cut short
-   * is asked for.
+   * Only what is missing or was cut short is asked for: the person may have opened the call since. Once per launch:
+   * signing in looks at the calls again, and a request whose outcome could not be saved must not be paid for twice.
+   * owed: it was noted earlier.
    */
-  writeRecovered(id, info, origin, { events, owed = false } = {}) {
+  writeRecovered(id, info, origin, { owed = false } = {}) {
     if (!origin?.current()) return this.owe(id, 'writing', origin, info);
+    if (this.resumedWriting.has(origin.key)) return;
     let left = false; // something held can't be looked at now: it stays owed
-    const wanted = name => {
+    const wanted = (name, jobs) => {
       const state = owed && store.readJson(path.join(origin.dir, name), null, store.READ_BUSY);
       left ||= state === store.READ_BUSY;
-      return !state || (state.status === 'failed' && state.reason === 'interrupted');
+      return unfinished(state) && !(state && jobs.has(id));
     };
-    if (wanted(SUMMARY.SUMMARY_JSON)) this.startSummary(id, { origin });
+    if (wanted(SUMMARY.SUMMARY_JSON, this.summaryJobs)) {
+      this.resumedWriting.add(origin.key);
+      this.startSummary(id, { origin, repair: true });
+    }
     if (this.d.getSettings().review !== false) {
-      events ||= store.readJsonLines(path.join(origin.dir, 'events.jsonl'));
-      const writeAi = wanted(R.COACH_JSON) && R.coachable(speechOf(T.segmentsFrom(events, Date.parse(info.started_at)))) && this.d.auth.status().signedIn;
+      let events;
+      try {
+        events = store.readJsonLines(path.join(origin.dir, 'events.jsonl'), { strict: true });
+      } catch {
+        return this.owe(id, 'writing', origin, info); // nobody can tell yet what was said
+      }
+      const enough = R.coachable(speechOf(T.segmentsFrom(events, Date.parse(info.started_at)))) && this.d.auth.status().signedIn;
+      const writeAi = enough && wanted(R.COACH_JSON, this.reviewJobs);
       const pending = writeAi && this.markCoachPending(origin);
+      if (pending) this.resumedWriting.add(origin.key);
       if (!this.renderReview(id, false, undefined, origin)) {
         if (!origin.current()) return this.owe(id, 'writing', origin, info);
         left = true;
       }
-      if (pending) this.coachReview(id, origin).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
+      if (pending) this.coachReview(id, origin, { repair: true }).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
     }
-    if (!owed || left) return;
+    if (left) return this.owe(id, 'writing', origin, info);
+    if (!owed) return;
     // Kept until the summary has an outcome: a held call can wait past Quit.
     const done = () => { if (!this.closed && !this.quitting) this.owe(id, 'writing', origin, info, false); };
     Promise.resolve(this.summaryJobs.get(id)).then(done, done);
@@ -6894,7 +6923,7 @@ class Recorder {
   }
 
   /** A summary is independent of coaching and whether the call page opens. */
-  startSummary(meetingId, { quit = false, retryOnly = false, origin = pinWriting(this, meetingId) } = {}) {
+  startSummary(meetingId, { quit = false, retryOnly = false, repair = false, origin = pinWriting(this, meetingId) } = {}) {
     if (!origin?.current()) return;
     if (this.d.getSettings().summary === false) return;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
@@ -6907,7 +6936,7 @@ class Recorder {
       }
       return;
     }
-    this.summarizeMeeting(meetingId, origin, { retryOnly }).catch(error => this.log('warn', 'summary failed', { meetingId, error: String(error) }));
+    this.summarizeMeeting(meetingId, origin, { retryOnly, repair }).catch(error => this.log('warn', 'summary failed', { meetingId, error: String(error) }));
   }
 
   /** A generation interrupted by quitting must never stay “Writing summary…” forever. */
@@ -6933,8 +6962,11 @@ class Recorder {
     return job;
   }
 
-  /** One generation per call, with timestamps and quotes resolved from its saved transcript. */
-  summarizeMeeting(meetingId, origin = pinWriting(this, meetingId), { retryOnly = false } = {}) {
+  /**
+   * One generation per call, with timestamps and quotes resolved from its saved transcript.
+   * repair: asked for by a launch, not by the person. It writes only over what is missing or was cut short.
+   */
+  summarizeMeeting(meetingId, origin = pinWriting(this, meetingId), { retryOnly = false, repair = false } = {}) {
     if (!origin?.current()) return Promise.resolve(null);
     const guard = this.writingGuard(meetingId, origin);
     if (this.summaryJobs.has(meetingId)) return this.summaryJobs.get(meetingId);
@@ -6951,7 +6983,14 @@ class Recorder {
       if (retryOnly && !['failed', 'pending'].includes(previous?.status)) return null;
       const info = await commit(current => current);
       if (!info || ['recording', 'starting'].includes(info.status)) return null;
+      // A finished summary can arrive while this one waits or is written: it is kept, whatever became of this one.
+      const finished = () => {
+        const now = store.readJson(file, null, store.READ_BUSY);
+        return now === store.READ_BUSY || now?.status === 'ready' || (repair && !unfinished(now)) ? now : null;
+      };
       const saveState = state => commit(() => {
+        const kept = finished();
+        if (kept) return kept;
         const next = { ...state, at: Date.now() };
         if (store.writeJson(file, next, undefined, { capture: guard.read }) === false) return null;
         if (['ready', 'skipped', 'failed'].includes(state.status)) {
@@ -6974,7 +7013,8 @@ class Recorder {
       const sources = SUMMARY.summarySources(model.segments);
       if (!sources.length) return saveState({ status: 'skipped', reason: 'no_speech', message: 'No speech was transcribed to summarize.' });
       const pending = await saveState({ status: 'pending' });
-      if (!pending || !await guard.waitForCapture()) return null;
+      if (pending?.status !== 'pending') return pending;
+      if (!await guard.waitForCapture()) return null;
       const stopped = () => {
         if (this.closed || this.quitting) return { status: 'failed', reason: 'interrupted', message: 'Call.md closed before the summary finished.' };
         if (this.d.getSettings().summary === false) return { status: 'skipped', reason: 'disabled', message: 'Summaries are off in Settings.' };
@@ -7027,6 +7067,8 @@ class Recorder {
         }
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
         return commit(latest => {
+          const kept = finished();
+          if (kept) return kept;
           const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
           let current = '';
           try {
@@ -7049,14 +7091,17 @@ class Recorder {
     return this.trackWritingJob(this.summaryJobs, meetingId, work, guard);
   }
 
-  /** The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. */
-  coachReview(meetingId, origin = pinWriting(this, meetingId)) {
+  /** The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. repair: as in summarizeMeeting. */
+  coachReview(meetingId, origin = pinWriting(this, meetingId), { repair = false } = {}) {
     if (!origin?.current()) return Promise.resolve(null);
     const guard = this.writingGuard(meetingId, origin);
     if (this.reviewJobs.has(meetingId)) return this.reviewJobs.get(meetingId);
     const { current: writable, commit, dir } = guard;
     const file = path.join(dir, R.COACH_JSON);
     const saveState = state => commit(() => {
+      // The wait for the summary, and for the coach, takes minutes: a review finished meanwhile is kept.
+      const now = store.readJson(file, null, store.READ_BUSY);
+      if (now === store.READ_BUSY || now?.status === 'ready' || (repair && !unfinished(now))) return now;
       if (store.writeJson(file, state, undefined, { capture: guard.read }) === false) return null;
       return state;
     });
@@ -7078,7 +7123,7 @@ class Recorder {
         return await guard.waitForCapture() ? this.renderReview(meetingId, true, undefined, guard) : null;
       }
       const pending = await saveState({ status: 'pending', at: Date.now() });
-      if (!pending || !await guard.waitForCapture()) return null;
+      if (pending?.status !== 'pending' || !await guard.waitForCapture()) return null;
       const settings = this.d.getSettings();
       try {
         const model = await commit(current => savedCall(dir, current));
@@ -7097,7 +7142,7 @@ class Recorder {
         const review = AI.parseCoachReview(raw);
         if (!review) throw new Error('The coach replied in a shape Call.md could not read.');
         const saved = await saveState({ status: 'ready', at: Date.now(), model: AI.REVIEW_MODEL, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
-        if (!saved) return null;
+        if (saved?.review !== review) return null;
         if (review.partial) this.log('warn', 'the coach review was cut off at the length limit; what arrived whole is kept', { meetingId });
         this.log('info', 'coach review written', { meetingId, partial: Boolean(review.partial) });
       } catch (error) {

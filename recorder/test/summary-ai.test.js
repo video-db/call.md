@@ -1093,6 +1093,27 @@ test('a ready summary whose state is held is kept, not written again', async t =
   assert.equal(JSON.stringify(state()), JSON.stringify(JSON.parse(before)));
 });
 
+for (const [mark, target] of [['pending', 'events.jsonl'], ['failed', 'events.jsonl'], ['skipped', 'summary.md']]) {
+  test('a summary finished right before this one is marked ' + mark + ' is kept byte for byte, and nothing is asked for', async t => {
+    const f = fixture(t);
+    const file = path.join(f.dir, 'summary.json'), summary = path.join(f.dir, 'summary.md'), readFileSync = fs.readFileSync;
+    let kept;
+    t.mock.method(fs, 'readFileSync', (name, ...args) => {
+      if (!kept && name === path.join(f.dir, target)) {
+        kept = JSON.stringify({ status: 'ready', at: 1, summary: { overview: [] } });
+        fs.writeFileSync(file, kept);
+        if (mark === 'skipped') fs.writeFileSync(summary, '# Release\n\n## Overview\n\nFinished elsewhere.\n');
+        if (mark === 'failed') throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+      }
+      return readFileSync(name, ...args);
+    });
+    await f.rec.summarizeMeeting(f.id);
+    assert.ok(kept);
+    assert.equal(readFileSync(file, 'utf8'), kept);
+    assert.equal(f.calls(), 0);
+  });
+}
+
 test('the coach waits for a held transcript instead of reviewing an empty call', async t => {
   let prompt = '';
   const { rec, id, dir } = fixture(t, { generate: async (_, text) => { prompt = text; return { headline: 'A useful discussion.', summary: 'You agreed on a release date.' }; } });

@@ -3603,6 +3603,81 @@ for (const eventToo of [true, false]) {
   });
 }
 
+for (const [name, line, kept] of [
+  ["Call.md's own waiting line gets the link", '**Recording:** being prepared on VideoDB\n', false],
+  ['a summary without a recording line gets the link', '', false],
+  ['a finished link stays', '**Recording:** [Watch the recording](https://console.videodb.io/player/other)\n', true],
+  ["a person's own recording line stays", '**Recording:** on the team drive\n', true],
+]) {
+  test('at the next launch, for a call that is owed its link: ' + name, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+    fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const free = holdFile(t, summary, 'written');
+    f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    await f.rec.shutdown();
+    free();
+    assert.equal(f.rec.owed(id, f.read())?.link, true);
+    const text = `# Existing\n**Duration:** 2 minutes\n${line}\nMy notes.\n`;
+    fs.writeFileSync(summary, text);
+    const next = f.make();
+    t.mock.method(next.pages, 'update', () => {});
+    t.mock.method(next, 'labelVideo', () => {});
+    next.resumeExportPolls();
+    await until(() => !next.owed(id, f.read()), 2000, 'the note to be cleared');
+    assert.equal(fs.readFileSync(summary, 'utf8'), kept ? text
+      : `# Existing\n**Duration:** 2 minutes\n**Recording:** [Watch the recording](${f.read().export.player_url})\n\nMy notes.\n`);
+    await next.shutdown();
+  });
+}
+
+for (const held of [false, true]) {
+  test("a person's own recording line stays when the link comes" + (held ? ', also after a wait for a held summary' : ''), async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    const mine = '# Existing\n**Duration:** 2 minutes\n**Recording:** on the team drive\n';
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+    fs.writeFileSync(summary, held ? '# Existing\n**Duration:** 2 minutes\n**Recording:** being prepared on VideoDB\n' : mine);
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const free = held && holdFile(t, summary, 'written');
+    f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    if (held) {
+      assert.equal(f.rec.owed(id, f.read())?.link, true);
+      fs.writeFileSync(summary, mine);
+      free();
+    }
+    await until(() => !f.rec.owed(id, f.read()), 2000, 'the link step');
+    await tick(30);
+    assert.equal(fs.readFileSync(summary, 'utf8'), mine);
+    await f.rec.shutdown();
+  });
+}
+
+test('an event that cannot be read back is written once, and the log says so once, without a title or a path', async t => {
+  const f = fixture(t);
+  const dir = path.dirname(f.info), events = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(events, '');
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  const logged = t.mock.method(f.rec, 'log', () => {});
+  const { openSync } = fs;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === events && flags === 'r') throw Object.assign(new Error('unreadable ' + events), { code: 'EACCES' });
+    return openSync(file, flags, ...args);
+  });
+  f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+  await until(() => typesIn(dir).length, 2000, 'the event');
+  await tick(50);
+  assert.deepEqual(typesIn(dir), ['exported']);
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments).filter(([, message]) => /read back/.test(message)),
+    [['warn', 'an event was written but could not be read back', { event: 'exported' }]]);
+  await f.rec.shutdown();
+});
+
 test('another recording in the folder of a call that is owed its event gets nothing at the next launch', async t => {
   const { f, dir, free, relaunch } = heldEvent(t);
   await f.rec.shutdown();

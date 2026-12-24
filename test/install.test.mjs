@@ -264,6 +264,19 @@ test('an update while the recorder is closed installs quietly and keeps it close
   await cleanUp(data);
 });
 
+test('no connection is said even when only npm\'s own log has it, and that log goes (INST-19, INST-34)', async () => {
+  const data = tmpDir();
+  const env = simEnv('win32', { SIM_NPM: 'silent' });
+  inSim(env, `C.spawnInstaller(${J(data)});`);
+  const failed = await waitFor(() => install(data).status === 'failed' && install(data));
+  assert.equal(failed.step, 'dependencies');
+  assert.equal(failed.error, 'this computer cannot reach registry.npmjs.org');
+  assert.match(failed.hint, /internet connection/);
+  assert.match(failed.detail, /Exit handler never called/, 'npm\'s own words stay in the detail');
+  assert.ok(!fs.existsSync(path.join(failed.runtime, '.npm-logs')));
+  await cleanUp(data);
+});
+
 test('offline during an update: the old recorder keeps working, and the user hears why (INST-56)', async () => {
   const data = tmpDir();
   const env = simEnv('win32', { SIM_NPM: 'fail' });

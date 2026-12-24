@@ -264,6 +264,18 @@ export function explainFailure(text, step, { dataDir = '' } = {}) {
   return { cause: STEP_FAILED[step] || `the install failed at ${step}`, hint: '' };
 }
 
+/** The last failed download in npm's own log. npm 10 can end without a cause when there is no connection. */
+function npmReason(dir, output) {
+  if (/npm (error|ERR!) code /.test(String(output || ''))) return '';
+  try {
+    const newest = fs.readdirSync(paths.userPath(dir)).sort().pop();
+    const lines = fs.readFileSync(paths.userPath(path.join(dir, newest)), 'utf8').match(/https?:\/\/\S+ attempt \d+ failed with \S+/g);
+    return lines ? lines.pop() : '';
+  } catch {
+    return '';
+  }
+}
+
 // ------------------------------------------------------------------ steps
 
 /** npm itself, run with this Node and no shell, so folders with spaces work (Windows: C:\Program Files\nodejs). */
@@ -472,7 +484,18 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
       fs.rmSync(paths.userPath(path.join(runtime, '.installed.json')), { force: true });
       const npm = npmCommand();
       // --ignore-scripts: Electron and the capture program are separate steps below, with their own time limits
-      await run(npm.cmd, [...npm.args, 'ci', '--omit=dev', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { viaCmd: npm.viaCmd });
+      const npmLogs = path.join(runtime, '.npm-logs');
+      // Shorter waits than npm's own 10 and 60 seconds between tries, so no connection is said soon.
+      const npmEnv = { ...env, npm_config_logs_dir: npmLogs, npm_config_fetch_retries: '2', npm_config_fetch_retry_mintimeout: '2000', npm_config_fetch_retry_maxtimeout: '10000' };
+      try {
+        await run(npm.cmd, [...npm.args, 'ci', '--omit=dev', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { viaCmd: npm.viaCmd, env: npmEnv });
+      } catch (error) {
+        const why = npmReason(npmLogs, error.output);
+        if (why) log(`npm's own log: ${why}`);
+        throw Object.assign(error, { output: `${why}\n${error.output || ''}` });
+      } finally {
+        fs.rmSync(paths.userPath(npmLogs), { recursive: true, force: true });
+      }
       store.writeJson(path.join(runtime, '.deps.json'), { lock_sha256: packagesHash(), at: new Date().toISOString() });
     }
 

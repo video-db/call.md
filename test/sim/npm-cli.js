@@ -3,7 +3,7 @@
 // Test harness only: npm for the installer tests (CALL_MD_NPM_CLI). "npm ci" lays down a tiny
 // runtime: a videodb package with a capture installer shaped like the real one, and an electron
 // package whose install.js makes Electron.app (with a fuse wire) and electron.exe.
-// SIM_NPM=fail|integrity, SIM_NPM_SLEEP_MS, SIM_ELECTRON=fail|stall and SIM_CAPTURE_URL change what happens.
+// SIM_NPM=fail|integrity|silent (the cause only in npm's own log, like npm 10 offline), SIM_NPM_SLEEP_MS, SIM_ELECTRON=fail|stall and SIM_CAPTURE_URL change what happens.
 // SIM_ELECTRON_ARCH=arm64|x64 gives Electron.app a program header for that Mac.
 
 const fs = require('fs');
@@ -19,6 +19,14 @@ if (process.env.SIM_NPM === 'fail') {
 }
 if (process.env.SIM_NPM === 'integrity') {
   console.error('npm error code EINTEGRITY\nnpm error sha512-abc integrity checksum failed when using sha512');
+  process.exit(1);
+}
+
+if (process.env.SIM_NPM === 'silent') {
+  const dir = process.env.npm_config_logs_dir;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '2026-01-01T00_00_00_000Z-debug-0.log'), '149 http fetch GET https://registry.npmjs.org/ws/-/ws-8.23.2.tgz attempt 3 failed with ENOTFOUND\n150 verbose exit 1\n');
+  console.error('npm error Exit handler never called!\nnpm error This is an error with npm itself. Please report this error at:\nnpm error   <https://github.com/npm/cli/issues>');
   process.exit(1);
 }
 

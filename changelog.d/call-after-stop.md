@@ -1,1 +1,0 @@
-- Automatic recording now catches calls that start right after another ends.

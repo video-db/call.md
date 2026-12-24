@@ -1,1 +1,0 @@
-- The speaker button's tooltip is shorter: “Computer audio off. Click to turn it on.”

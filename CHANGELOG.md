@@ -2,6 +2,24 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
+## 2.2.1
+
+- Mute and Pause stop recording even when a call file is busy.
+- Updates install even when a call is stuck in processing.
+- Late summaries and coach insights stay with the call they came from.
+- Your meeting index keeps earlier calls when its file is briefly unavailable.
+- Automatic recording now catches calls that start right after another ends.
+- Shared call pages stay complete when another program has a call's file open.
+- **Windows:** The plugin installs when your user name has accented or non-Latin letters.
+- **Windows:** The plugin sets up without the Microsoft Visual C++ Redistributable.
+- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.
+- Reopening Call.md while it quits cancels the restart you had queued.
+- Turning off Claude also removes its local extension copy.
+- Settings hides Check for updates when updates are unavailable.
+- Ask no longer repeats the sharing countdown to screen readers every minute.
+- Long email addresses no longer widen the sidebar.
+- The speaker button's tooltip is shorter.
+
 ## 2.2.0
 
 - Call.md warns of low battery, then stops and saves at 5% or less.

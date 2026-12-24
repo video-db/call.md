@@ -316,8 +316,8 @@ test('a release build does not start with an open, wrong or drifted tool', () =>
 });
 
 test('the files the compiler and linker read are listed once each, without the build\'s own, and pinned as one list', () => {
-  const work = tmp();
-  const sys = tmp();
+  // By their full names: Windows' temp folder may be given in the short form.
+  const [work, sys] = [tmp(), tmp()].map((dir) => fs.realpathSync.native(dir));
   for (const f of ['a.h', 'b c.lib', 'crt.o', 'libc.a']) fs.writeFileSync(path.join(sys, f), f);
   fs.writeFileSync(path.join(work, 'own.h'), '');
   fs.writeFileSync(path.join(work, 'own.o'), '');

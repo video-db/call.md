@@ -834,3 +834,34 @@ for (const platform of ['win32', 'darwin']) {
     assert.deepEqual(calls.filter(c => c.startsWith('focus') || c === 'blur'), []);
   });
 }
+
+for (const platform of ['darwin', 'win32', 'linux']) {
+  for (const show of ['always', 'recording']) {
+    test(`the plugin's quit past the time limit brings the hidden controls up with the card its reply names, without focus, and Quit now quits (${platform}, show ${show})`, () => {
+      const { ctx, win, calls } = boot(show, platform);
+      win.send('ready');
+      win.send('shape', [bar]);
+      win.emit('ready-to-show');
+      ctx.actions['hide-widget']();
+      assert.equal(win.visible, false);
+      const exits = [];
+      Object.assign(ctx, {
+        Q: require('../lib/prompts'), DATA: '', store: { writeJson() {} }, report() {}, counting: false, updatesBusy: () => true,
+        QUIT_ASKS: main.match(/const QUIT_ASKS = '(.*)';/)[1], stopAgentRuns() {}, dropHeldCall() {}, shutdownAndExit: (why) => exits.push(why),
+      });
+      Object.assign(ctx.recorder, { notReady: () => ['m1'], fileUnlisted: () => true });
+      const whole = (name) => main.match(new RegExp('^(?:async )?function ' + name + '\\([^]*?^}', 'm'))[0];
+      vm.runInContext([section('const QUIT_WAIT_MS', '/** Stops and saves a recording (waiting up to'), ...['ask', 'beginQuit', 'onPillAction'].map(whole)].join('\n'), ctx);
+      const reply = ctx.routes()['POST /quit']({});
+      assert.equal(reply.message, 'The last recording is still saving. To quit anyway, choose Quit now in Call.md. That may cut it short.');
+      assert.equal(win.visible, true, 'the controls are up');
+      const card = ctx.questions.current(['reminder']);
+      assert.equal(card.slot, 'quit-now');
+      assert.ok(card.actions.some((action) => action.label === 'Quit now'));
+      assert.ok(calls.lastIndexOf('pill') >= 0 && !calls.includes('focus') && !win.focusable);
+      assert.deepEqual(exits, []);
+      ctx.onPillAction('quit-now', card.slot, card.intent);
+      assert.deepEqual(exits, ['quit-now']);
+    });
+  }
+}

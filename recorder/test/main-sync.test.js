@@ -862,7 +862,7 @@ test('calendar reminder card Join opens the meeting link and busy/idle transitio
     DURING_TICK_MS: 1000,
     stopAgentRuns() {},
     confirmingQuit: () => false,
-    quitAsked: () => false,
+    quitAskEnds() {},
     widget: null,
     tipCallTimes() {},
     capturingKeys: false,

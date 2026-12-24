@@ -81,7 +81,7 @@ async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, fr
   });
   vm.runInContext(`onExpired = ${main.match(/^    onExpired: (\(message[^]*?^    \}),$/m)[1]}`, context);
   vm.runInContext(main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('/** Stops and saves a recording (waiting up to QUIT_WAIT_MS)')), context);
-  for (const fn of ['onMeeting', 'cardAction', 'holdCall', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'onRecorderState', 'act', 'startRecording', 'startWhenIdle', 'startWaited', 'startWaiting', 'stopAction', 'recordMeeting', 'beginQuit', 'cancelSignIn']) {
+  for (const fn of ['onMeeting', 'cardAction', 'holdCall', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'onRecorderState', 'act', 'startRecording', 'startWhenIdle', 'startWaited', 'startWaiting', 'stopAction', 'recordMeeting', 'beginQuit', 'cancelSignIn', 'onPillAction']) {
     const source = main.match(new RegExp(`(async )?function ${fn}\\([\\s\\S]*?\\n\\}`));
     if (source) vm.runInContext(source[0], context);
   }
@@ -698,7 +698,7 @@ function asks(a) {
   assert.deepEqual([quitWaits(a.context), a.seen.exits], [false, []]);
 }
 /** As the controls send it (onPillAction). */
-const pressQuitCard = (a, id) => a.context.answerQuitNow(id, quitCard(a).intent);
+const pressQuitCard = (a, id) => a.context.onPillAction(id, 'quit-now', quitCard(a).intent);
 /** A handler main.js gives to app, powerMonitor or the control server. */
 const handler = (a, pattern) => vm.runInContext(`(${main.match(pattern)[1]})`, a.context);
 const beforeQuit = (a) => handler(a, /app\.on\('before-quit', (\(event\) => \{[^]*?\n  \})\);/)({ preventDefault() {} });
@@ -752,6 +752,46 @@ for (const [how, end] of [['the file closes', (a) => a.client.fileReady({ sessio
     });
   }
 }
+
+for (const [how, end] of [['the file closes', (a) => a.client.fileReady({ sessionId: 'cap-1' })], ['the list can be read again', (a) => a.listAgain()]]) {
+  for (const began of [false, true]) {
+    test(`the same: Quit now is pressed just as the card closes because ${how}${began ? ', and a recording has begun: nothing quits' : ': it still quits'}`, async (t) => {
+      const a = await pastLimit(t);
+      a.context.requestQuit({ fromMenu: true });
+      const { intent } = quitCard(a);
+      const press = () => a.context.onPillAction('quit-now', 'quit-now', intent);
+      end(a);
+      await until(() => !quitCard(a), 2000, 'the card to close');
+      if (!began) {
+        press();
+        return assert.deepEqual(a.seen.exits, ['quit-now']);
+      }
+      a.context.recordAction('widget', {});
+      assert.equal(a.accepted().length, 1);
+      press(); // while it starts
+      await until(() => a.rec.status === 'recording', 2000, 'the recording');
+      press();
+      assert.deepEqual([a.seen.exits, quitWaits(a.context), a.rec.status], [[], false, 'recording']);
+      a.context.requestQuit({ fromMenu: true });
+      assert.ok(a.context.questions.get('quit'), 'the next Quit asks its usual question');
+      assert.deepEqual(a.seen.exits, []);
+    });
+  }
+}
+
+test('the same: a press of Quit now long after the card closed, or after Keep processing, does nothing', async (t) => {
+  const a = await pastLimit(t);
+  a.context.requestQuit({ fromMenu: true });
+  pressQuitCard(a, 'quit-keep');
+  a.context.onPillAction('quit-now', 'quit-now', undefined);
+  assert.deepEqual(a.seen.exits, []);
+  a.context.requestQuit({ fromMenu: true });
+  a.listAgain();
+  await until(() => !quitCard(a), 2000, 'the card to close');
+  vm.runInContext('quitAskEndedAt -= QUIT_LATE_MS', a.context);
+  a.context.onPillAction('quit-now', 'quit-now', undefined);
+  assert.deepEqual(a.seen.exits, []);
+});
 
 test('the same: a recording that starts takes the card away', async (t) => {
   const a = await pastLimit(t);

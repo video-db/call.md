@@ -1387,7 +1387,7 @@ function onRecorderState(snap) {
       tipSoon(15_000); // after the Saved card
     }
   }
-  if (quitAsked() && !recorder.fileUnlisted()) setPill('quit-now', null); // the file is closed, or can be listed: the usual Quit again
+  quitAskEnds();
   if ((waitingStart || waitingCall) && status === 'idle' && !snap.closing) setImmediate(startWaiting); // after this state change has been handled
   if (Boolean(snap.closing) !== lastClosing) {
     lastClosing = Boolean(snap.closing);
@@ -2611,6 +2611,7 @@ function meetingAction(msg) {
 }
 
 function onPillAction(id, slot, intent) {
+  if (slot === 'quit-now') return answerQuitNow(id, intent); // also when it has just closed: never an answer to the card behind it
   const pill = (slot && questions.get(slot)) || questions.current();
   if (!pill) return;
   if (pill.slot === 'quit') {
@@ -6712,6 +6713,15 @@ const quitAsked = () => !quitPending && Boolean(questions.get('quit-now'));
 /** Record says to quit and reopen Call.md: waiting for that recording could take without end, so Quit asks at once instead. */
 const quitAsks = () => !quitPending && recordingNotReady({ forQuit: true }) && recorder.fileUnlisted();
 
+const QUIT_LATE_MS = 2000;
+let quitAskEndedAt = -Infinity;
+/** The file is closed, or can be listed: the card goes, and Quit is the usual one again. A press of Quit now may still be on its way. */
+function quitAskEnds() {
+  if (!quitAsked() || recorder.fileUnlisted()) return;
+  quitAskEndedAt = Date.now();
+  setPill('quit-now', null);
+}
+
 async function showQuitNow(pill) {
   const card = questions.get('quit-now');
   if (card) setPill('quit-now', card); // to the front
@@ -6851,8 +6861,11 @@ function cancelQueuedRestart() {
 }
 
 function answerQuitNow(id, intent) {
-  // The card that asks with nothing waiting has no intent (requestQuit).
-  if (!questions.get('quit-now') || quitPending?.id !== intent) return;
+  // The card that asks with nothing waiting has no intent (requestQuit). Pressed just as it closed by itself, Quit now still quits.
+  const late = id === 'quit-now' && intent === undefined && Date.now() - quitAskEndedAt < QUIT_LATE_MS;
+  if (!late && (!questions.get('quit-now') || quitPending?.id !== intent)) return;
+  // Never a recording that began since: Quit asks its own question about that one.
+  if (!quitPending && (recorder.m || recorder.pending || recorder.startPromise || recorder.stopPromise || counting)) return;
   setPill('quit-now', null);
   if (id !== 'quit-now') {
     if (quitPending) setWidgetVisible(false);

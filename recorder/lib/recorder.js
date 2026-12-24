@@ -578,7 +578,6 @@ class Recorder {
       dir: id => P.meetingDir(deps.dataDir, id),
       auth: deps.auth, fetch: deps.fetch, timing: this.t,
       changed: (id, result, info) => this.pageChanged(id, result, info),
-      event: (id, info, event) => this.followUp('event', id, info, { event }),
       resuming: (id, info) => {
         if (info) this.indexRecording(id, info);
         else if (!this.pendingRecordings.has(id)) this.pendingRecordings.set(id, 'page');

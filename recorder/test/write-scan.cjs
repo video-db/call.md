@@ -114,7 +114,7 @@ function scan(name, source, writers) {
       return;
     }
     if (parent.arguments.some(one => one.type === 'SpreadElement')) return unknown(parent, 'arguments nobody can tell');
-    const writer = fn === 'writeJson' ? writerOf(parent.arguments[3]) : null;
+    const writer = fn === 'writeJson' ? writerOf(parent.arguments[3]) : fn === 'appendJsonLine' ? writerOf(parent.arguments[2]) : null;
     const named = typeof writer === 'string' && writers.includes(writer);
     found.store.push({ name, line: node.loc.start.line, fn, target: text(parent.arguments[0] ?? parent), writer: named ? writer : null });
   }

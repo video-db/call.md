@@ -102,7 +102,11 @@ function check(c) {
   if (c.fresh) return !c.claim || claimed(); // it has no record yet
   let info;
   try { info = JSON.parse(fs.readFileSync(path.join(c.dir, 'info.json'), 'utf8')); }
-  catch (error) { if (error.syscall) throw error; }
+  catch (error) {
+    // The record is there and only held. A page's reply can't wait for it: a Quit would lose the reply.
+    if (c.who.reply && error.code && error.code !== 'ENOENT') return !c.steady || now === c.who.source || fail();
+    if (error.syscall) throw error;
+  }
   if (!info || typeof info !== 'object') fail();
   const is = compare(c.id, c.who, info);
   if (is === 'another') fail(drive.verdict(c.root) ? 'EANOTHER' : 'EBUSY'); // another drive may be in its place
@@ -122,7 +126,8 @@ function sync(action, c) {
  * Runs an action under the call's lock, and the list's when index is set.
  * who: which call the caller means, { source, session, started }. session and started are null when its
  * record has none. claim: the recording claim, for a call this process records or finishes. person: the
- * person asked for this themselves, as with a rename.
+ * person asked for this themselves, as with a rename. reply: what a page's request got back. It names the
+ * call, the account and the request itself, so in another call's folder it counts for nothing.
  */
 function enter(id, action, { index = false, create = false, who = null, deleting = false } = {}) {
   if (active.size || refused.has(digest(id))) fail();

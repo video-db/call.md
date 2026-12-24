@@ -647,10 +647,9 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing, verifyLegacy, event, deleting = () => false, quitting = () => false }) {
+  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing, verifyLegacy, deleting = () => false, quitting = () => false }) {
     this.dir = dir;
     this.verifyLegacy = verifyLegacy;
-    this.event = event;
     this.deleting = deleting;
     this.quitting = quitting;
     this.auth = auth;
@@ -1460,9 +1459,15 @@ class PageQueue {
       let logged = false;
       const interruptedCreate = () => {
         if (!job.posting || !result.ok || logged) return;
-        // Keep interrupted POSTs recoverable by builds using the older marker.
-        logged = true;
-        this.event(id, job.guard.info, { t: 'page_created', previousReceipt, binding: job.guard.binding, ...ack });
+        try {
+          // Keep interrupted POSTs recoverable by builds using the older marker.
+          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), {
+            t: 'page_created', previousReceipt, binding: job.guard.binding, ...ack,
+          }, { writer: 'page', info: job.guard.info, reply: true });
+          logged = true;
+        } catch {
+          // Try again at the next local commit.
+        }
       };
       const commit = this.saveResponse(id, job.guard, receipt, (latest, checkpoint) => current()
         ? this.commit(id, job, recovery, result, latest, receivedAt, checkpoint) : pending(), {
@@ -1503,7 +1508,7 @@ class PageQueue {
         const staged = path.join(this.dir(id), `${stagePrefix(identity)}${randomUUID()}.json`);
         try {
           const write = () => {
-            store.writeJson(staged, { identity, binding, version, ack }, undefined, { writer: 'page', info: guard.info });
+            store.writeJson(staged, { identity, binding, version, ack }, undefined, { writer: 'page', info: guard.info, reply: true });
             return true;
           };
           // Copy and creation require BOTH locks. Either one alone excludes

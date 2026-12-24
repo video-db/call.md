@@ -241,13 +241,14 @@ const WRITERS = new Set(['export', 'delivery', 'label', 'page', 'clip', 'media',
  * deleted, or a folder that isn't there. writer: a name from WRITERS. base: the record value was made from, when it
  * is a copy. requires: fields that must not have changed since then. intent: a request is sent once this is saved.
  * capture: as in writeFileAtomic; false when the call was replaced. info: whose call a file beside the record is for.
+ * reply: a page's reply, which is also saved while the record is held (meeting-guard.js).
  * A held file is tried once more after 20 ms. Whoever needs longer waits outside the main thread's way.
  */
 function writeCall(file, value, { tries = 2, ...options }) {
   return retrying(() => tryWriteCall(file, value, options), { tries });
 }
 
-function tryWriteCall(file, value, { writer, base, requires, strict, intent, capture, info }) {
+function tryWriteCall(file, value, { writer, base, requires, strict, intent, capture, info, reply }) {
   if (!WRITERS.has(writer)) throw Object.assign(new Error('Unknown writer of a call: ' + writer), { code: 'EINVAL' });
   if (capture && !stillThere(capture)) return false;
   const Info = require('./meeting-info');
@@ -256,7 +257,7 @@ function tryWriteCall(file, value, { writer, base, requires, strict, intent, cap
     else {
       const Gate = require('./meeting-guard');
       Gate.withMutation(path.basename(path.dirname(file)), c => Gate.replace(c, userPath(file), `${JSON.stringify(value, null, 2)}\n`, undefined, intent),
-        { ...Gate.whoIs(info), source: Info.witness(info) });
+        { ...Gate.whoIs(info), source: Info.witness(info), reply });
     }
   } catch (error) {
     if (capture && error.code === 'EANOTHER') return false;
@@ -336,8 +337,29 @@ function readText(file, fallback = '', { strict = false } = {}) {
   }
 }
 
-/** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
-function appendJsonLine(file, value, capture) {
+/** One line at the end of an ended call's log, inside its guard. A log that isn't there is never started again. */
+function appendToCall(file, value, { writer, info, reply }) {
+  if (!WRITERS.has(writer)) throw Object.assign(new Error('Unknown writer of a call: ' + writer), { code: 'EINVAL' });
+  const Gate = require('./meeting-guard');
+  Gate.withMutation(path.basename(path.dirname(file)), () => {
+    const fd = fs.openSync(userPath(file), fs.constants.O_RDWR | fs.constants.O_APPEND);
+    try {
+      const { size } = fs.fstatSync(fd), last = Buffer.alloc(1);
+      const part = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10; // a line cut short stays on its own
+      fs.writeFileSync(fd, `${part ? '\n' : ''}${JSON.stringify(value)}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }, { ...Gate.whoIs(info), source: require('./meeting-info').witness(info), reply });
+}
+
+/**
+ * Append one JSON object as a line. Lines are small, so a single write keeps them whole.
+ * options: a capture as in writeFileAtomic, or { writer, info, reply } as in writeCall.
+ */
+function appendJsonLine(file, value, options) {
+  if (options?.writer) return appendToCall(file, value, options);
+  const capture = options;
   userPath(file);
   const guarded = beforeUnnamed(file);
   if (capture) {

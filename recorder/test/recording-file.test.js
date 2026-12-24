@@ -5060,6 +5060,44 @@ for (const method of ['POST', 'PATCH', 'DELETE']) {
   });
 }
 
+// Every read of the call's record is refused, by whatever path, from the moment the reply arrives until Call.md has closed.
+for (const method of ['POST', 'PATCH', 'DELETE']) {
+  test(`a ${method} reply that arrives while the call's record is held through Quit is kept, and the next launch has one right page`, async t => {
+    const { ctx, rec, file, id, requests, remove, reply } = await removalFixture(t, method === 'POST' ? 'initial' : 'live');
+    rec.pages.fetch = async (_, init) => { requests.push(init.method); return reply.promise; };
+    const action = method === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    let held = true, refused = 0;
+    for (const name of ['readFileSync', 'openSync']) {
+      const real = fs[name];
+      t.mock.method(fs, name, (at, ...args) => {
+        if (held && typeof at === 'string' && path.basename(at) === 'info.json' && path.basename(path.dirname(at)) === id) {
+          refused++;
+          throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+        }
+        return real(at, ...args);
+      });
+    }
+    reply.resolve(method === 'POST' ? Response.json({ id: 'accepted' }) : Response.json({}));
+    await until(() => pageStages(file).length, 2000, 'the reply is on disk while the record is held');
+    await rec.shutdown({ deadline: performance.now() + 130 });
+    await action;
+    assert.ok(refused > 1);
+    held = false;
+    const [stage, ...more] = pageStages(file);
+    assert.equal(stage.ack.method, method);
+    assert.deepEqual(more, []);
+    if (method === 'POST') assert.equal(eventsIn(path.dirname(file)).filter(e => e.t === 'page_created').length, 1, 'for older versions too');
+    const next = reopenPages(t, ctx);
+    const { url, status } = next.pages.state(id);
+    if (method === 'DELETE') assert.deepEqual([url, status], [undefined, 'removed']);
+    else assert.match(url, method === 'POST' ? /\/accepted$/ : /\/one$/);
+    await tick(50);
+    assert.deepEqual(requests, [method], 'never sent twice');
+    assert.deepEqual(pageStages(file), []);
+  });
+}
+
 test('Page Copy guards preserve automatic creation after a busy final meeting read', async t => {
   const { rec, id, file, read, reply, requests } = await removalFixture(t, 'initial');
   const lock = path.join(path.dirname(file), '.page-ack.lock');

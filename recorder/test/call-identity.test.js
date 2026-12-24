@@ -14,6 +14,7 @@ const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
 const L = require('../lib/meeting-lock');
 const P = require('../lib/paths');
+const store = require('../lib/store');
 const { folders, tryNow, line, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha';
@@ -252,4 +253,51 @@ test('What a crash left before a save was bound stays, never shows as a call and
     assert.equal(leftovers().length, n);
     assert.deepEqual(fs.readdirSync(at.root).filter(P.isMeetingId), [A]);
   }
+});
+
+test("A page's reply is saved while the call's record is held, but never into another call, a deleted one or a new log", t => {
+  const { root } = setup();
+  tryNow(root, true);
+  const call = record(A), second = record('2026-01-01-1012-beta');
+  F.step('finish', finishing(call));
+  F.step('finish', finishing(second));
+  const info = call.read(), reply = { writer: 'page', info, reply: true };
+  const side = call.file('.page-reply-x.json'), log = call.file('events.jsonl');
+  const real = path.join(fs.realpathSync.native(call.dir), 'info.json'), read = fs.readFileSync;
+  let held = true;
+  t.mock.method(fs, 'readFileSync', (at, ...args) => {
+    if (held && at === real) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+    return read(at, ...args);
+  });
+  assert.throws(() => store.writeJson(side, { ack: 1 }, undefined, { writer: 'page', info }), { code: 'EBUSY' }, 'every other write waits for the record');
+  store.writeJson(side, { ack: 1 }, undefined, reply);
+  assert.deepEqual(store.readJson(side), { ack: 1 });
+  fs.appendFileSync(log, '{"t":"cut');
+  store.appendJsonLine(log, { t: 'page_created', n: 1 }, reply);
+  assert.equal(store.readJsonLines(log).at(-1).n, 1, 'a line cut short stays on its own');
+  fs.rmSync(side);
+
+  fs.writeFileSync(call.file(Gate.MARKER), '');
+  const refused = () => {
+    assert.throws(() => store.writeJson(side, { ack: 2 }, undefined, reply));
+    assert.throws(() => store.appendJsonLine(log, { t: 'page_created', n: 2 }, reply));
+  };
+  refused();
+  fs.rmSync(call.file(Gate.MARKER));
+  fs.renameSync(log, log + '.away');
+  assert.throws(() => store.appendJsonLine(log, { n: 2 }, reply), { code: 'ENOENT' });
+  assert.equal(fs.existsSync(log), false);
+  fs.renameSync(log + '.away', log);
+
+  // Another recording is in its place: refused with its record held, and with it readable.
+  fs.renameSync(call.dir, path.join(root, 'elsewhere'));
+  refused();
+  assert.equal(fs.existsSync(call.dir), false);
+  fs.renameSync(second.dir, call.dir);
+  const before = fs.readFileSync(log, 'utf8');
+  refused();
+  held = false;
+  refused();
+  assert.equal(fs.readFileSync(log, 'utf8'), before);
+  assert.equal(fs.existsSync(side), false);
 });

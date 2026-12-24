@@ -538,7 +538,7 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
     enabled: () => state.added.codex, save: (on) => context.trySettings({ local_mcp: { codex: on } }),
     revokeGrant: () => pin.revoke('codex'),
   });
-  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
+  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpCopyPath', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
   const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
   return { seen, pin, tokens, state, dir, act, env };
 }
@@ -586,6 +586,9 @@ test('Connect, run: Add gives the Claude app its own token in its own copy of th
   assert.deepEqual(await r.act({ type: 'local-mcp-off', app: 'claude' }), { ok: true, message: 'Claude can’t read your calls now.' });
   assert.equal(r.tokens.who(token), null, 'revoked');
   assert.equal(r.pin.get('claude'), null, 'its grant is gone');
+  assert.equal(fs.existsSync(copy), false, 'the copy containing the revoked token is gone');
+  assert.equal(fs.existsSync(path.join(r.dir, 'call-md.mcpb')), true, 'the bundled extension stays');
+  assert.equal((await r.act({ type: 'local-mcp-off', app: 'claude' })).ok, true, 'already removed');
   assert.equal(r.state.added.claude, false);
 });
 
@@ -605,9 +608,13 @@ test('Connect, run: a save that fails is never reported as done, and Add leaves 
   const offFail = pageRun({ added: { claude: true, codex: false }, failSettings: true });
   const t2 = offFail.tokens.issue('claude');
   offFail.pin.set(ID, 'claude');
+  const copy = path.join(offFail.dir, 'extension', 'call-md.mcpb');
+  fs.mkdirSync(path.dirname(copy));
+  fs.writeFileSync(copy, '');
   assert.deepEqual(await offFail.act({ type: 'local-mcp-off', app: 'claude' }), { ok: false, message: 'x' });
   assert.equal(offFail.tokens.who(t2), null, 'revoked even so');
   assert.equal(offFail.pin.get('claude'), null);
+  assert.equal(fs.existsSync(copy), false);
   assert.ok(token);
 });
 

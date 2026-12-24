@@ -4199,6 +4199,14 @@ async function appAction(msg) {
         log('warn', 'could not revoke the Claude app\'s token', { reason: 'credential' });
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
+      try {
+        const copy = localMcpCopyPath();
+        if (!fs.lstatSync(path.dirname(copy), { throwIfNoEntry: false })?.isSymbolicLink()) {
+          fs.rmSync(copy, { force: true });
+        }
+      } catch {
+        log('warn', 'could not remove the revoked extension copy', { reason: 'cleanup' });
+      }
       if (!trySettings({ local_mcp: { claude: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       if (appWindow) appWindow.refresh();
       return { ok: true, message: 'Claude can’t read your calls now.' };
@@ -6306,6 +6314,9 @@ function refreshCodexEntry() {
   if (getSettings().local_mcp?.codex) changeCodexEntry('refresh');
 }
 const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
+function localMcpCopyPath() {
+  return path.join(DATA, 'extension', 'call-md.mcpb');
+}
 /**
  * A copy of the extension made for one assistant: its token in the manifest's environment, in the data folder (this
  * account only). The extension in the app has no token, so it reaches nothing until Add makes this copy.
@@ -6315,7 +6326,7 @@ function localMcpBundle(token) {
   const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
   manifest.server.mcp_config.env = { ...(manifest.server.mcp_config.env || {}), CALL_MD_ASSISTANT_TOKEN: token };
   files['manifest.json'] = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
-  const file = path.join(DATA, 'extension', 'call-md.mcpb');
+  const file = localMcpCopyPath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   store.writeFileAtomic(file, Diagnostics.zip(files));
   return file;

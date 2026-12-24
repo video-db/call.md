@@ -2630,6 +2630,32 @@ test('Quit keeps waiting after a transient page read error during backoff', asyn
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
 });
 
+test('Quit waits for a page held back by another program, then closes with the whole page sent', async t => {
+  const ctx = pageCall(t);
+  ctx.rec.pages.retry = 50;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading' && !ctx.rec.pages.hasWork(m.id));
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  const read = fs.readFileSync;
+  let held = true;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (held && file === path.join(m.dir, 'events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  c.fileReady();
+  c.delivered();
+  await until(() => infoOf(m.dir).page_pending?.status === 'busy');
+  menu.advance(4000);
+  assert.deepEqual(menu.exits, []);
+  assert.ok(!ctx.requests.some((r) => /<video/.test(r.html)));
+  held = false;
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step), 2000, 'the page');
+  menu.advance(4000);
+  assert.equal(menu.exits.length, 1);
+  assert.match(ctx.requests.at(-1).html, /<video/);
+});
+
 for (const scenario of ['delayed creation', 'existing page', 'relaunch']) {
   test(`a single failed coach write cannot lose the ready page update on ${scenario}`, async t => {
     const create = Promise.withResolvers();

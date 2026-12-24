@@ -1,0 +1,1 @@
+- Shared call pages stay complete when another program has a call's file open.

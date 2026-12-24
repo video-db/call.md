@@ -811,3 +811,37 @@ test('clip warns about a possible duplicate and sends only an explicit confirmat
     rec.child.kill();
   }
 });
+
+test('without the app running, the command line reads and writes the same with the disk addon missing, damaged or unable to load, and never opens it', () => {
+  // The CLI's own Node process: no Electron and no recorder. Opening any addon would end it.
+  const guard = path.join(tmp(), 'no-addon.mjs');
+  fs.writeFileSync(guard, "process.dlopen = () => { process.stderr.write('ADDON OPENED'); process.exit(99); };\n");
+  const seen = [];
+  for (const state of ['no runtime', 'missing', 'damaged', 'link', 'folder']) {
+    const data = tmp();
+    meeting(data, { id: '2026-10-30-1030-design-review', title: 'Design review', startedAt: '2026-10-30T10:30:00.000Z', lines: ['Shall we start?', 'Yes, go ahead.'] });
+    const native = path.join(data, 'runtimes', lockHash().slice(0, 16), 'native');
+    const addon = path.join(native, 'callmd_disk.node');
+    if (state !== 'no runtime') fs.mkdirSync(native, { recursive: true });
+    if (state === 'damaged') fs.writeFileSync(addon, 'not a program');
+    if (state === 'link') fs.symlinkSync(path.join(data, 'gone'), addon);
+    if (state === 'folder') fs.mkdirSync(addon);
+    const run = (...args) => {
+      const r = cli(args, { data, env: { NODE_OPTIONS: `--import ${pathToFileURL(guard).href}` } });
+      assert.equal(r.code, 0, `${state}: ${args.join(' ')}: ${r.err}`);
+      assert.doesNotMatch(r.err, /ADDON/);
+      return r.out.replaceAll(data, '<data>').replaceAll(meetingsOf(data), '<meetings>');
+    };
+    const out = [run('meetings'), run('show', '--meeting', 'design review'), run('live', '--meeting', 'design review', '--last', '5')];
+    const list = path.join(data, 'list.json');
+    fs.writeFileSync(list, JSON.stringify({ events: [{ id: 'e1', title: 'Planning', start: '2099-10-30T10:30:00.000Z', end: '2099-10-30T11:00:00.000Z' }] }));
+    run('upcoming', '--set', list);
+    out.push(fs.readFileSync(path.join(meetingFolder(meetingsOf(data), '2026-10-30-1030-design-review'), 'events.jsonl'), 'utf8'));
+    assert.match(out[0], /Design review/);
+    assert.match(out[2], /go ahead/);
+    assert.match(fs.readFileSync(path.join(data, 'upcoming.json'), 'utf8'), /Planning/, `${state}: the write landed`);
+    if (state === 'damaged') assert.equal(fs.readFileSync(addon, 'utf8'), 'not a program', 'left as it was');
+    seen.push(JSON.stringify(out));
+  }
+  assert.equal(new Set(seen).size, 1, 'the same answers in every state');
+});

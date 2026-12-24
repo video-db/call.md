@@ -24,8 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { extensionLine } from './build-mcpb.mjs';
 import { assemble, sha256Of } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
+import { checkProduct, probeAddon, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
@@ -184,6 +185,8 @@ async function main(args) {
     say(`   electron ${config.electron || electron}, videodb ${config.videodb}`);
     say(analyticsKeyLine(analytics, config));
     say(extensionLine(extension));
+    const key = `linux-${ARCH}`;
+    stageAddon({ root: PLUGIN_ROOT, release: release.RELEASE, key, appDir });
     say('3. Electron for Linux and the package');
     const project = path.join(work, 'package');
     fs.mkdirSync(paths.userPath(path.join(project, 'placeholder')), { recursive: true });
@@ -218,6 +221,9 @@ async function main(args) {
     for (const part of ['call-md', 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/package.json', 'resources/install-update']) {
       if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Linux app has no ${part}`);
     }
+    const packedApp = path.join(unpacked, 'resources', 'app');
+    checkProduct({ dir: unpacked, appDir: packedApp, key, release: release.RELEASE });
+    probeAddon({ runtimeDir: path.join(packedApp, 'runtime'), key, release: release.RELEASE });
     fs.mkdirSync(paths.userPath(out), { recursive: true });
     const deb = path.join(out, packageName(PLUGIN_VERSION));
     fs.rmSync(paths.userPath(deb), { force: true });

@@ -1,0 +1,499 @@
+{
+  "addon_version": "1.0.0",
+  "napi": 8,
+  "about": "A null is a value the release computer has not verified yet. scripts/build-disk-native.mjs refuses to build a release with one. Any change is a new reviewed revision.",
+  "sources": [
+    "12b3c3da301134a21a330f4f3fb4a883bbd49b1257c1517cb39cc89d9152d1f3  native/disk/src/addon.c",
+    "272e4bc9d56aa4214f5a3f7ad2809b3cd68f25ea827e013983bbdc1cbaf7883e  native/disk/src/disk.h",
+    "ccf081ee1a414fe34730324dd090e89c18bf0ff7ce0b7eb74129f4155ec28995  native/disk/src/move_posix.c",
+    "5d95b2d69ff9856d8c05850e5dae9faadec6146e61a04982fbcbae39ada2bb91  native/disk/src/windows.c",
+    "662a1b0115251cfb29c6aed0f221f8847bc49c6365d1c53a62c9f4bccc2489c3  native/disk/vendor/node-gyp/LICENSE",
+    "ec2357ffdf512151c21a52326ad3396aaa650b83e5c4a31153d216a155f68ecc  native/disk/vendor/node-gyp/win_delay_load_hook.cc",
+    "33b734d60042d0fe0c92dd1fc1e874193a1c899ec3e276a2eb935d2d0bf5b710  native/disk/vendor/node/LICENSE",
+    "582e64ead4d5fdf663e2bd934f2fc97e8e155a7740d28995830393d19d089705  native/disk/vendor/node/js_native_api.h",
+    "05e3d86e24c814f94a8b52b6a70cec11d7e91c810008253553528637e3a15b2f  native/disk/vendor/node/js_native_api_types.h",
+    "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a  native/disk/vendor/node/node_api.h",
+    "088766b3cf1f0cd9b292c361ad30f7a04e7cc6db35a20ca52c572c1adf9635e7  native/disk/vendor/node/node_api_types.h",
+    "64b11994c502c9ffecad564a910dae94dde1154a3f34710e0ff1eb96c3f1b362  scripts/build-disk-native.mjs"
+  ],
+  "targets": {
+    "darwin-arm64": {
+      "host": "darwin",
+      "image": {
+        "name": "macOS with Xcode 16.2",
+        "build": null
+      },
+      "tools": {
+        "clang": {
+          "path": null,
+          "version_args": [
+            "--version"
+          ],
+          "version": "Apple clang version 16.0.0",
+          "sha256": null
+        },
+        "ld": {
+          "path": null,
+          "version_args": [
+            "-v"
+          ],
+          "version": null,
+          "sha256": null
+        }
+      },
+      "sdk": null,
+      "inputs": {
+        "macOS SDK 15.2 SDKSettings.json": {
+          "path": null,
+          "sha256": null
+        },
+        "macOS SDK 15.2 libSystem.tbd": {
+          "path": null,
+          "sha256": null
+        }
+      },
+      "env": {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "TZ": "UTC",
+        "TMPDIR": "{work}",
+        "ZERO_AR_DATE": "1",
+        "SOURCE_DATE_EPOCH": "1798070400"
+      },
+      "steps": [
+        {
+          "tool": "clang",
+          "args": [
+            "-arch",
+            "arm64",
+            "-isysroot",
+            "{sdk}",
+            "-mmacosx-version-min=13.0",
+            "-std=c11",
+            "-O2",
+            "-bundle",
+            "-undefined",
+            "dynamic_lookup",
+            "-Wl,-no_adhoc_codesign",
+            "-I",
+            "disk/vendor/node",
+            "disk/src/addon.c",
+            "disk/src/move_posix.c",
+            "-o",
+            "callmd_disk.node"
+          ]
+        }
+      ],
+      "inspect": [
+        {
+          "path": "/usr/bin/lipo",
+          "args": [
+            "-archs",
+            "{file}"
+          ],
+          "expect": "^arm64\\s*$"
+        },
+        {
+          "path": "/usr/bin/otool",
+          "args": [
+            "-L",
+            "{file}"
+          ],
+          "expect": "/usr/lib/libSystem\\.B\\.dylib",
+          "refuse": "^\\t(?!/usr/lib/libSystem\\.B\\.dylib)"
+        },
+        {
+          "path": "/usr/bin/otool",
+          "args": [
+            "-l",
+            "{file}"
+          ],
+          "expect": "minos 13\\.0$"
+        },
+        {
+          "path": "/usr/bin/otool",
+          "args": [
+            "-l",
+            "{file}"
+          ],
+          "expect": "LC_UUID"
+        },
+        {
+          "path": "/usr/bin/nm",
+          "args": [
+            "-u",
+            "{file}"
+          ],
+          "expect": "_renamex_np"
+        }
+      ]
+    },
+    "darwin-x64": {
+      "host": "darwin",
+      "image": {
+        "name": "macOS with Xcode 16.2",
+        "build": null
+      },
+      "tools": {
+        "clang": {
+          "path": null,
+          "version_args": [
+            "--version"
+          ],
+          "version": "Apple clang version 16.0.0",
+          "sha256": null
+        },
+        "ld": {
+          "path": null,
+          "version_args": [
+            "-v"
+          ],
+          "version": null,
+          "sha256": null
+        }
+      },
+      "sdk": null,
+      "inputs": {
+        "macOS SDK 15.2 SDKSettings.json": {
+          "path": null,
+          "sha256": null
+        },
+        "macOS SDK 15.2 libSystem.tbd": {
+          "path": null,
+          "sha256": null
+        }
+      },
+      "env": {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "TZ": "UTC",
+        "TMPDIR": "{work}",
+        "ZERO_AR_DATE": "1",
+        "SOURCE_DATE_EPOCH": "1798070400"
+      },
+      "steps": [
+        {
+          "tool": "clang",
+          "args": [
+            "-arch",
+            "x86_64",
+            "-isysroot",
+            "{sdk}",
+            "-mmacosx-version-min=13.0",
+            "-std=c11",
+            "-O2",
+            "-bundle",
+            "-undefined",
+            "dynamic_lookup",
+            "-Wl,-no_adhoc_codesign",
+            "-I",
+            "disk/vendor/node",
+            "disk/src/addon.c",
+            "disk/src/move_posix.c",
+            "-o",
+            "callmd_disk.node"
+          ]
+        }
+      ],
+      "inspect": [
+        {
+          "path": "/usr/bin/lipo",
+          "args": [
+            "-archs",
+            "{file}"
+          ],
+          "expect": "^x86_64\\s*$"
+        },
+        {
+          "path": "/usr/bin/otool",
+          "args": [
+            "-L",
+            "{file}"
+          ],
+          "expect": "/usr/lib/libSystem\\.B\\.dylib",
+          "refuse": "^\\t(?!/usr/lib/libSystem\\.B\\.dylib)"
+        },
+        {
+          "path": "/usr/bin/otool",
+          "args": [
+            "-l",
+            "{file}"
+          ],
+          "expect": "minos 13\\.0$"
+        },
+        {
+          "path": "/usr/bin/otool",
+          "args": [
+            "-l",
+            "{file}"
+          ],
+          "expect": "LC_UUID"
+        },
+        {
+          "path": "/usr/bin/nm",
+          "args": [
+            "-u",
+            "{file}"
+          ],
+          "expect": "_renamex_np"
+        }
+      ]
+    },
+    "win32-x64": {
+      "host": "win32",
+      "image": {
+        "name": "Windows 11 x64 with Visual Studio 2022 17.10 and Windows SDK 10.0.22621.0",
+        "build": null
+      },
+      "tools": {
+        "cl": {
+          "path": null,
+          "version_args": [],
+          "version": "Version 19.40.",
+          "sha256": null
+        },
+        "link": {
+          "path": null,
+          "sha256": null
+        }
+      },
+      "inputs": {
+        "node.lib": {
+          "path": null,
+          "sha256": "5220d62e8e3b8c45eca1a0086fc6365bdb031058c595607dfc914592f4aab107",
+          "from": "Electron 42.11.18 headers, win-x64/node.lib"
+        },
+        "delayimp.lib": {
+          "path": null,
+          "sha256": null
+        },
+        "Advapi32.lib": {
+          "path": null,
+          "sha256": null
+        },
+        "kernel32.lib": {
+          "path": null,
+          "sha256": null
+        },
+        "libcmt.lib": {
+          "path": null,
+          "sha256": null
+        },
+        "libvcruntime.lib": {
+          "path": null,
+          "sha256": null
+        },
+        "libucrt.lib": {
+          "path": null,
+          "sha256": null
+        }
+      },
+      "env": {
+        "PATH": null,
+        "INCLUDE": null,
+        "LIB": null,
+        "TMP": "{work}",
+        "TEMP": "{work}",
+        "SystemRoot": "C:\\Windows",
+        "SOURCE_DATE_EPOCH": "1798070400"
+      },
+      "steps": [
+        {
+          "tool": "cl",
+          "args": [
+            "/nologo",
+            "/c",
+            "/std:c11",
+            "/O2",
+            "/MT",
+            "/Brepro",
+            "/Idisk\\vendor\\node",
+            "disk\\src\\addon.c",
+            "disk\\src\\windows.c"
+          ]
+        },
+        {
+          "tool": "cl",
+          "args": [
+            "/nologo",
+            "/c",
+            "/O2",
+            "/MT",
+            "/Brepro",
+            "/DHOST_BINARY=\"node.exe\"",
+            "disk\\vendor\\node-gyp\\win_delay_load_hook.cc"
+          ]
+        },
+        {
+          "tool": "link",
+          "args": [
+            "/nologo",
+            "/DLL",
+            "/MACHINE:X64",
+            "/INCREMENTAL:NO",
+            "/Brepro",
+            "/DELAYLOAD:node.exe",
+            "/OUT:callmd_disk.node",
+            "addon.obj",
+            "windows.obj",
+            "win_delay_load_hook.obj",
+            "{input:node.lib}",
+            "{input:delayimp.lib}",
+            "{input:Advapi32.lib}"
+          ]
+        }
+      ],
+      "inspect": [
+        {
+          "path": null,
+          "args": [
+            "/nologo",
+            "/headers",
+            "{file}"
+          ],
+          "expect": "8664 machine \\(x64\\)"
+        },
+        {
+          "path": null,
+          "args": [
+            "/nologo",
+            "/dependents",
+            "{file}"
+          ],
+          "expect": "delay load dependencies:\\s+node\\.exe",
+          "refuse": "^\\s+(?!KERNEL32\\.dll|ADVAPI32\\.dll)\\S+\\.dll\\s*$"
+        },
+        {
+          "path": null,
+          "args": [
+            "/nologo",
+            "/imports",
+            "{file}"
+          ],
+          "expect": "MoveFileExW"
+        }
+      ]
+    },
+    "linux-x64": {
+      "host": "linux",
+      "image": {
+        "name": "Ubuntu 22.04 x64 with glibc 2.35",
+        "build": null
+      },
+      "tools": {
+        "gcc": {
+          "path": "/usr/bin/gcc-11",
+          "version_args": [
+            "--version"
+          ],
+          "version": "11.4.0",
+          "sha256": null
+        },
+        "cc1": {
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/cc1",
+          "sha256": null
+        },
+        "as": {
+          "path": "/usr/bin/x86_64-linux-gnu-as",
+          "version_args": [
+            "--version"
+          ],
+          "version": "2.38",
+          "sha256": null
+        },
+        "ld": {
+          "path": "/usr/bin/x86_64-linux-gnu-ld.bfd",
+          "version_args": [
+            "--version"
+          ],
+          "version": "2.38",
+          "sha256": null
+        }
+      },
+      "inputs": {
+        "libc.so.6": {
+          "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+          "sha256": null
+        },
+        "crti.o": {
+          "path": "/usr/lib/x86_64-linux-gnu/crti.o",
+          "sha256": null
+        },
+        "crtn.o": {
+          "path": "/usr/lib/x86_64-linux-gnu/crtn.o",
+          "sha256": null
+        },
+        "crtbeginS.o": {
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/crtbeginS.o",
+          "sha256": null
+        },
+        "crtendS.o": {
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/crtendS.o",
+          "sha256": null
+        }
+      },
+      "env": {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "TZ": "UTC",
+        "TMPDIR": "{work}",
+        "SOURCE_DATE_EPOCH": "1798070400"
+      },
+      "steps": [
+        {
+          "tool": "gcc",
+          "args": [
+            "-std=c11",
+            "-O2",
+            "-fPIC",
+            "-shared",
+            "-Wl,--build-id=none",
+            "-I",
+            "disk/vendor/node",
+            "disk/src/addon.c",
+            "disk/src/move_posix.c",
+            "-o",
+            "callmd_disk.node"
+          ]
+        }
+      ],
+      "inspect": [
+        {
+          "path": "/usr/bin/readelf",
+          "args": [
+            "-hW",
+            "{file}"
+          ],
+          "expect": "Machine:\\s+Advanced Micro Devices X86-64"
+        },
+        {
+          "path": "/usr/bin/readelf",
+          "args": [
+            "-dW",
+            "{file}"
+          ],
+          "expect": "NEEDED.*\\[libc\\.so\\.6\\]",
+          "refuse": "NEEDED.*\\[(?!libc\\.so\\.6\\])"
+        },
+        {
+          "path": "/usr/bin/readelf",
+          "args": [
+            "-VW",
+            "{file}"
+          ],
+          "expect": "GLIBC_2\\.",
+          "refuse": "GLIBC_2\\.(3[6-9]|[4-9][0-9])"
+        },
+        {
+          "path": "/usr/bin/readelf",
+          "args": [
+            "--dyn-syms",
+            "-W",
+            "{file}"
+          ],
+          "expect": "UND renameat2"
+        }
+      ]
+    }
+  }
+}

@@ -13,6 +13,8 @@
  *                     It replaces the package's own only on the platforms it
  *                     lists, and comes from the same download address. The
  *                     checksum is checked before anything is unpacked.
+ *   disk              The optional disk addon: its version, build recipe and the SHA-256 of its
+ *                     four builds. Read and checked by disk-native.js.
  *   servers           Which VideoDB servers this build talks to: null for the
  *                     real ones, or "dev" for a copy the team runs against
  *                     VideoDB's development servers. Only these two exist: the

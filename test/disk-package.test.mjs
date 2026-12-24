@@ -1,0 +1,223 @@
+// The disk addon in a release (scripts/lib/disk-package.mjs, scripts/build-disk-native.mjs): the build stops
+// unless the four pinned builds are in the source, exactly one is in each product, and it works.
+import '../recorder/test/temp.cjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { IN_APP, checkArchiveNames, checkProduct, checkSourceTree, machineOf, probeAddon, probeSteps, stageAddon } from '../scripts/lib/disk-package.mjs';
+import { buildTwice, checkSources, checkToolchain, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
+import { PLUGIN_PARTS, RELEASE_ONLY, codeToSign } from '../scripts/build-standalone.mjs';
+import { KEYS, program, putAddons, sha256 } from './sim/disk-addons.mjs';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const RELEASE = require('../recorder/lib/release.json');
+const { TARGETS, operations } = require('../recorder/lib/disk-native.js');
+const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-disk-')));
+
+function source() {
+  const root = tmp();
+  return { root, release: putAddons(root, RELEASE) };
+}
+
+/** A finished product with the addon in it: <dir>/resources/app/runtime/native/callmd_disk.node. */
+function product(key = 'darwin-arm64') {
+  const { root, release } = source();
+  const dir = tmp();
+  const appDir = path.join(dir, 'resources', 'app');
+  fs.mkdirSync(path.join(appDir, 'runtime'), { recursive: true });
+  fs.writeFileSync(path.join(appDir, 'boot.js'), '// callmd-disk-addon in a script is no program');
+  stageAddon({ root, release, key, appDir });
+  return { dir, appDir, key, release, addon: path.join(appDir, IN_APP) };
+}
+
+test('each target gets its own addon, and only that one', () => {
+  for (const key of KEYS) {
+    const p = product(key);
+    assert.deepEqual(fs.readFileSync(p.addon), program(key));
+    checkProduct(p);
+    for (const other of KEYS.filter((k) => k !== key)) assert.throws(() => checkProduct({ ...p, key: other }), /is not the disk addon release\.json pins/);
+  }
+});
+
+test('the source tree holds the four pinned builds and nothing else', () => {
+  const at = (root, key = 'win32-x64') => path.join(root, TARGETS[key]);
+  const reject = (change, message) => {
+    const { root, release } = source();
+    const next = change(root, release) || release;
+    assert.throws(() => checkSourceTree(root, next), message);
+    const appDir = tmp();
+    fs.mkdirSync(path.join(appDir, 'runtime'));
+    assert.throws(() => stageAddon({ root, release: next, key: 'darwin-arm64', appDir }), message);
+    assert.equal(fs.existsSync(path.join(appDir, IN_APP)), false, 'nothing is staged');
+  };
+  const { root, release } = source();
+  checkSourceTree(root, release);
+  const extra = /does not belong/;
+  reject((r) => fs.rmSync(path.join(r, 'native'), { recursive: true }), /is missing/);
+  reject((r) => fs.unlinkSync(at(r)), /is missing/);
+  reject((r) => fs.writeFileSync(at(r), 'changed'), /is not the disk addon/);
+  reject((r) => fs.writeFileSync(path.join(path.dirname(at(r)), '.hidden'), ''), extra);
+  reject((r) => fs.mkdirSync(path.join(r, 'native/disk/release/empty')), extra);
+  reject((r) => fs.writeFileSync(path.join(r, 'native/disk/release/README.md'), ''), extra);
+  reject((r) => fs.renameSync(at(r), path.join(path.dirname(at(r)), 'CallMD_disk.node')), /does not belong|is missing/);
+  reject((r) => { fs.unlinkSync(at(r)); fs.mkdirSync(at(r)); }, extra);
+  reject((r) => { fs.renameSync(at(r), path.join(r, 'moved')); fs.symlinkSync(path.join(r, 'moved'), at(r)); }, extra);
+  reject((r) => fs.linkSync(at(r), path.join(r, 'second-name')), /is a link/);
+  reject((r) => { fs.renameSync(path.dirname(at(r)), path.join(r, 'away')); fs.symlinkSync(path.join(r, 'away'), path.dirname(at(r)), 'junction'); }, extra);
+  reject((r) => { fs.renameSync(path.join(r, 'native'), path.join(r, 'away')); fs.symlinkSync(path.join(r, 'away'), path.join(r, 'native'), 'junction'); }, /link/);
+  // Each pin right for its bytes, the bytes for another computer.
+  reject((r, rel) => {
+    const swapped = { 'darwin-arm64': 'darwin-x64', 'darwin-x64': 'darwin-arm64' };
+    return putAddons(r, rel, (key) => program(swapped[key] || key));
+  }, /is not built for darwin/);
+  reject((r, rel) => putAddons(r, rel, () => Buffer.from('not a program')), /is not built for/);
+  reject((r, rel) => ({ ...rel, disk: { ...rel.disk, targets: { ...rel.disk.targets, 'linux-x64': { path: TARGETS['linux-x64'], sha256: null } } } }), /pins no disk addon for linux-x64/);
+  reject((r, rel) => ({ ...rel, disk: undefined }), /no usable "disk" entry/);
+});
+
+test('a product with a missing, changed, linked or second addon is refused', () => {
+  const reject = (change, message) => {
+    const p = product();
+    change(p);
+    assert.throws(() => checkProduct(p), message);
+  };
+  const second = /a second disk addon/;
+  const plugin = (p, name) => {
+    const dir = path.join(p.appDir, 'plugin', 'recorder');
+    fs.mkdirSync(dir, { recursive: true });
+    return path.join(dir, name);
+  };
+  reject((p) => fs.unlinkSync(p.addon), /is missing/);
+  reject((p) => fs.appendFileSync(p.addon, 'x'), /is not the disk addon/);
+  reject((p) => { fs.renameSync(p.addon, path.join(p.dir, 'x')); fs.symlinkSync(path.join(p.dir, 'x'), p.addon); }, /is a link/);
+  reject((p) => fs.linkSync(p.addon, path.join(p.dir, 'other')), /is a link/);
+  reject((p) => fs.copyFileSync(p.addon, plugin(p, 'callmd_disk.node')), second);
+  reject((p) => fs.copyFileSync(p.addon, plugin(p, 'renamed.bin')), second);
+  reject((p) => fs.writeFileSync(plugin(p, 'foreign.node'), program('win32-x64')), second);
+  reject((p) => fs.writeFileSync(plugin(p, 'other-build'), Buffer.concat([program('darwin-arm64'), Buffer.from('changed')])), second);
+  reject((p) => fs.writeFileSync(plugin(p, 'large'), Buffer.concat([Buffer.from('cffaedfe', 'hex'), Buffer.alloc(4 * 1024 * 1024 + 5), Buffer.from('callmd-disk-addon')])), second);
+  reject((p) => fs.writeFileSync(plugin(p, 'app.asar'), Buffer.concat([Buffer.alloc(300), program('darwin-arm64')])), second);
+  reject((p) => fs.writeFileSync(plugin(p, 'Callmd_Disk.node.bak'), ''), second);
+  reject((p) => fs.symlinkSync(p.addon, plugin(p, 'link')), second);
+  reject((p) => fs.writeFileSync(path.join(path.dirname(p.addon), 'more'), ''), /holds more than/);
+});
+
+test('an archive is refused before it is unpacked when a name is in it twice or leads out of it', () => {
+  checkArchiveNames(['Call.md.app/', 'Call.md.app/Contents/', 'Call.md.app/Contents/a']);
+  assert.throws(() => checkArchiveNames(['a/b', 'a/b']), /twice/);
+  assert.throws(() => checkArchiveNames(['a/callmd_disk.node', 'a/CALLMD_disk.node']), /twice/);
+  assert.throws(() => checkArchiveNames(['a/é', 'a/e\u0301']), /twice/);
+  for (const name of ['../a', 'a/../../b', '/a', 'C:/a', 'a\\..\\b']) assert.throws(() => checkArchiveNames([name]), /outside itself/, name);
+});
+
+test('the check in a process of its own passes only on the complete answer', () => {
+  const p = product();
+  const answer = { native: 'available', reason: 'ok', digest: p.release.disk.targets[p.key].sha256, platform: 'darwin', arch: 'arm64', operations: operations('darwin'), steps: probeSteps('darwin') };
+  const probe = (code, timeoutMs) => probeAddon({ runtimeDir: path.join(p.appDir, 'runtime'), key: p.key, release: p.release, args: ['-e', code, '--'], ...(timeoutMs ? { timeoutMs } : {}) });
+  const say = (o) => `console.log(${JSON.stringify(JSON.stringify(o))})`;
+  probe(say(answer));
+  const wrong = /does not work/;
+  assert.throws(() => probe(say({ ...answer, native: 'unavailable', reason: 'load' })), wrong, 'a fallback is a failure');
+  assert.throws(() => probe(say({ ...answer, steps: answer.steps.slice(1) })), wrong);
+  assert.throws(() => probe(say({ ...answer, operations: ['moveExclusive', 'run'] })), wrong);
+  assert.throws(() => probe(say({ ...answer, failed: 'EIO' })), wrong);
+  assert.throws(() => probe(`${say(answer)}; process.exitCode = 1`), wrong);
+  assert.throws(() => probe(''), /gave no answer/);
+  assert.throws(() => probe('process.kill(process.pid, "SIGKILL")'), /was stopped by SIGKILL|gave no answer/);
+  assert.throws(() => probe('setInterval(() => {}, 1000)', 500), /did not finish/);
+  assert.throws(() => probeAddon({ runtimeDir: '/x', key: p.key, release: p.release, command: path.join(p.dir, 'none') }), /could not run/);
+});
+
+test('correctly pinned bytes that cannot load stop the build', { skip: !TARGETS[`${process.platform}-${process.arch}`] }, () => {
+  const p = product(`${process.platform}-${process.arch}`);
+  assert.throws(() => probeAddon({ runtimeDir: path.join(p.appDir, 'runtime'), key: p.key, release: p.release }), /does not work: .*"unavailable","reason":"load"/);
+  fs.appendFileSync(p.addon, 'x');
+  assert.throws(() => probeAddon({ runtimeDir: path.join(p.appDir, 'runtime'), key: p.key, release: p.release }), /does not work: .*"digest"/);
+});
+
+test('every build stages and checks the addon, and none of its tools ship', () => {
+  assert.ok(!PLUGIN_PARTS.some((part) => part.startsWith('native')), 'the four builds stay out of the plugin copy');
+  for (const file of ['scripts/build-disk-native.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs']) assert.ok(RELEASE_ONLY.has(file), file);
+  const text = (f) => fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
+  for (const f of ['build-standalone.mjs', 'build-windows.mjs', 'build-linux.mjs']) {
+    assert.match(text(f), /\n {4}stageAddon\(\{ root: PLUGIN_ROOT, release: release\.RELEASE, key, appDir \}\);/, f);
+    assert.match(text(f), /\n {4}checkProduct\(/, f);
+  }
+  assert.match(text('publish-update.mjs'), /checkArchiveNames\([\s\S]*ditto[\s\S]*checkProduct\(/);
+});
+
+test('signing the app leaves the pinned addon alone, and signs it like the rest when it changed', () => {
+  const app = path.join(tmp(), 'Call.md.app');
+  const addon = path.join(app, 'Contents', 'Resources', 'app', IN_APP);
+  const other = path.join(app, 'Contents', 'MacOS', 'x.node');
+  for (const f of [addon, other]) {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, program('darwin-arm64'));
+  }
+  const signed = { file: addon, sha256: sha256(program('darwin-arm64')) };
+  assert.deepEqual(codeToSign(app, signed), [other], 'only that file, not another with the same bytes');
+  assert.equal(codeToSign(app).length, 2);
+  fs.appendFileSync(addon, 'x');
+  assert.ok(codeToSign(app, signed).includes(addon));
+});
+
+test('programs are told apart by their header', () => {
+  for (const key of KEYS) assert.equal(machineOf(program(key)), key);
+  const fat = Buffer.alloc(256);
+  fat.writeUInt32BE(0xcafebabe, 0);
+  for (const bytes of [fat, Buffer.alloc(0), Buffer.from('MZ'), Buffer.alloc(256)]) assert.equal(machineOf(bytes), null);
+  const arm = program('linux-x64');
+  arm.writeUInt16LE(183, 18);
+  assert.equal(machineOf(arm), null);
+});
+
+test('the recipe is the pinned one and covers every source file', () => {
+  const { recipe } = readRecipe(ROOT);
+  checkSources(recipe, ROOT);
+  assert.deepEqual(Object.keys(recipe.targets).sort(), [...KEYS].sort());
+  assert.throws(() => readRecipe(ROOT, { disk: { ...RELEASE.disk, recipe_sha256: 'a'.repeat(64) } }), /is not the recipe/);
+  const copy = tmp();
+  for (const file of sourceSums(recipe).keys()) {
+    fs.mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, file), path.join(copy, file));
+  }
+  checkSources(recipe, copy);
+  fs.writeFileSync(path.join(copy, 'native/disk/src/more.c'), '');
+  assert.throws(() => checkSources(recipe, copy), /more\.c is not in the recipe/);
+  fs.unlinkSync(path.join(copy, 'native/disk/src/more.c'));
+  fs.appendFileSync(path.join(copy, 'native/disk/src/addon.c'), '\n');
+  assert.throws(() => checkSources(recipe, copy), /addon\.c differs/);
+  fs.unlinkSync(path.join(copy, 'native/disk/src/addon.c'));
+  assert.throws(() => checkSources(recipe, copy), /addon\.c is missing/);
+});
+
+test('a release build does not start with an open, wrong or drifted tool', () => {
+  assert.deepEqual(openPins({ a: null, b: { c: null, d: 1 }, e: [{ f: null }] }), ['a', 'b.c', 'e.0.f']);
+  const target = { image: { name: 'x', build: '1' }, tools: { cc: { path: '/cc', version_args: ['-v'], version: '1.2', sha256: 'aa' } }, inputs: { lib: { path: '/lib', sha256: 'aa' } } };
+  const ok = { system: '1', digest: () => 'aa', exec: () => 'cc 1.2' };
+  checkToolchain(target, ok);
+  assert.throws(() => checkToolchain({ ...target, sdk: null }, ok), /no verified value for sdk/);
+  assert.throws(() => checkToolchain(target, { ...ok, system: '2' }), /this computer runs build 2/);
+  assert.throws(() => checkToolchain(target, { ...ok, digest: (f) => (f === '/cc' ? 'bb' : 'aa') }), /cc at \/cc is not the pinned one/);
+  assert.throws(() => checkToolchain(target, { ...ok, digest: (f) => (f === '/lib' ? 'bb' : 'aa') }), /lib at \/lib is not the pinned one/);
+  assert.throws(() => checkToolchain(target, { ...ok, exec: () => 'cc 1.3' }), /not version 1\.2/);
+  const out = path.join(tmp(), 'out');
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'scripts/build-disk-native.mjs'), ...args], { encoding: 'utf8' });
+  assert.match(run('--target', 'linux-arm64', '--out', out).stderr, /--target/);
+  assert.match(run('--target', 'darwin-arm64', '--out', path.join(ROOT, 'native/disk/release')).stderr, /outside native/);
+  assert.equal(fs.existsSync(out), false);
+});
+
+test('two builds that differ, or a result for another computer, give nothing', () => {
+  const target = { env: {}, inputs: {}, tools: { cc: { path: 'cc' } }, steps: [{ tool: 'cc', args: ['{work}'] }] };
+  const build = (key, make) => buildTwice({ key, target, root: ROOT, scratch: tmp(), exec: (cc, [work]) => fs.writeFileSync(path.join(work, 'callmd_disk.node'), make(work)) });
+  assert.equal(build('linux-x64', () => program('linux-x64')).digests[0], sha256(program('linux-x64')));
+  assert.throws(() => build('linux-x64', (work) => program('linux-x64', work.slice(-20))), /the two builds differ/);
+  assert.throws(() => build('darwin-x64', () => program('darwin-arm64')), /is built for darwin-arm64/);
+});

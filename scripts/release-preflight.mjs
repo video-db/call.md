@@ -19,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const { diskPin } = require('../recorder/lib/disk-native.js');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export { SIGNING_HOME, compareVersions };
 /** Every platform's feed: once a platform is published, every later version must carry it, or its copies lose their updates. */
@@ -34,6 +35,9 @@ export function releaseConfigProblems(release) {
   for (const platform of ['win32-x64', 'linux-x64']) {
     if (!release.capture?.checksums?.[platform]) problems.push(`release.json pins no capture checksum for ${platform}`);
   }
+  const disk = diskPin(release);
+  if (!disk) problems.push('release.json has no usable "disk" entry');
+  for (const [target, { sha256 }] of Object.entries(disk?.targets || {})) if (!sha256) problems.push(`release.json pins no disk addon for ${target}`);
   return problems;
 }
 

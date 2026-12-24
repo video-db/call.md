@@ -42,9 +42,9 @@ function as(platform, arch, fn) {
   }
 }
 
-test('release.json holds six switches and nothing else, and every reader sees the same values [REL-01]', () => {
+test('release.json holds seven switches and nothing else, and every reader sees the same values [REL-01]', () => {
   const file = JSON.parse(read('recorder/lib/release.json'));
-  assert.deepEqual(Object.keys(file).sort(), ['analytics', 'capture', 'oauth_client_ids', 'servers', 'sign_in', 'window_recording']);
+  assert.deepEqual(Object.keys(file).sort(), ['analytics', 'capture', 'disk', 'oauth_client_ids', 'servers', 'sign_in', 'window_recording']);
   // The client ID the console issued for Sign in with VideoDB on the real servers: public, never a secret.
   // Another set of servers brings its own in its servers file.
   assert.deepEqual(Object.keys(file.oauth_client_ids), ['production']);

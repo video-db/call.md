@@ -800,21 +800,26 @@ class Recorder {
   }
 
   start(opts = {}) {
+    // A start that is refused says why in the log: fixed words only.
+    const refuse = (status, message, why = status) => {
+      this.log('warn', 'start refused', { why });
+      return { ok: false, status, message };
+    };
     // Quitting has begun (shutdown): nothing new starts, whoever asks (a call noticed just then, a late request).
-    if (this.quitting) return { ok: false, status: 'quitting', message: 'Call.md is quitting.' };
+    if (this.quitting) return refuse('quitting', 'Call.md is quitting.');
     // Both sides switched off before the recording: there would be nothing to record (as 1.1.0 and Record.md refuse it).
-    if (this.nextMuted.me && this.nextMuted.them) return { ok: false, status: 'nothing', message: NEXT_BOTH_OFF };
+    if (this.nextMuted.me && this.nextMuted.them) return refuse('nothing', NEXT_BOTH_OFF, 'both sides off');
     const support = platformSupport(this.d.platform, this.d.arch);
-    if (!support.supported) return { ok: false, status: 'unsupported', message: support.reason };
+    if (!support.supported) return refuse('unsupported', support.reason);
     if (this.stopPromise || (this.m && this.m.stopping) || this.delivery.finishing()) {
-      return { ok: false, status: 'stopping', message: 'The last recording is still being saved. Try again in a few seconds.' };
+      return refuse('stopping', 'The last recording is still being saved. Try again in a few seconds.', this.delivery.finishing() ? 'closing the last recording file' : 'stopping');
     }
     if (this.startPromise || this.pending) {
       return this.status === 'signin'
-        ? { ok: false, status: 'signin', message: 'Waiting for you to sign in to VideoDB in the browser. The recording starts after that.' }
-        : { ok: false, status: 'starting', message: 'A recording is already starting.' };
+        ? refuse('signin', 'Waiting for you to sign in to VideoDB in the browser. The recording starts after that.')
+        : refuse('starting', 'A recording is already starting.');
     }
-    if (this.m) return { ok: false, status: this.status, message: 'A recording is already running.' };
+    if (this.m) return refuse(this.status, 'A recording is already running.', 'recording');
     this.track('callmd_recording_start_requested', { source: startSource(opts.source) });
     this.lastError = null;
     const pending = startToken();
@@ -5792,6 +5797,7 @@ class Recorder {
 
   resumeMeeting(id, index, info) {
     if (this.deletes.state(id)) return;
+    store.sweepTemps(P.meetingDir(this.d.dataDir, id), () => pinWriting(this, id, info)?.read);
     this.indexRecording(id, info);
     // Registration must survive a signed-out launch, even when legacy page
     // recovery has to wait for evidence of capture ownership.

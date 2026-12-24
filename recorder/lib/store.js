@@ -79,6 +79,46 @@ function statOf(file) {
   }
 }
 
+// A temp another program still held when its save gave up: path -> the file's identity.
+// It has the call's words in it, so the next save in that folder removes it, or a later launch does.
+const leftTemps = new Map();
+function removeLeftTemps(dir) {
+  for (const [tmp, opened] of leftTemps) {
+    if (path.dirname(tmp) !== dir) continue;
+    try {
+      const stat = statOf(tmp);
+      if (stat && matchesFile(opened, stat)) fs.unlinkSync(tmp);
+      leftTemps.delete(tmp);
+    } catch {
+      // still held: the save after this one tries again
+    }
+  }
+}
+
+const TEMP_NAME = /^\.callmd-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+const TEMP_AGE_MS = 60_000; // far longer than a save takes; a writer that does lose its temp starts again with a fresh one
+
+/** At launch: removes the temps an earlier run left in a call's folder. pin gives the call's read(), only when there is one to remove. */
+function sweepTemps(dir, pin) {
+  let names;
+  try {
+    names = fs.readdirSync(userPath(dir)).filter((entry) => TEMP_NAME.test(entry));
+  } catch {
+    return; // unreadable: the next launch looks again
+  }
+  const capture = names.length && pin();
+  if (!capture) return;
+  for (const name of names) {
+    const tmp = path.join(dir, name);
+    try {
+      const stat = statOf(tmp);
+      if (stat?.isFile() && stat.nlink === 1n && Date.now() - Number(stat.mtimeMs) > TEMP_AGE_MS && stillThere(capture)) fs.unlinkSync(tmp);
+    } catch {
+      // still held: the next launch tries again
+    }
+  }
+}
+
 // A pathname can point at another call between checking and opening it.
 // Open only an empty file, then verify both the capture and the handle before
 // giving it any private bytes. A false return means the call was replaced.
@@ -110,17 +150,20 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
     } finally {
       fs.closeSync(fd);
     }
-    return retrying(() => {
+    const result = retrying(() => {
       if (!stillOurs(size)) return false;
       fs.renameSync(tmp, file);
       saved = true;
     }, { tries });
+    if (saved) removeLeftTemps(path.dirname(file));
+    return result;
   } finally {
     if (opened && !saved) {
       try {
         retrying(() => { if (stillOurs()) fs.unlinkSync(tmp); }, { tries });
-      } catch {
-        // A replacement or an unreadable path is never ours to clean up.
+      } catch (error) {
+        // A replacement is never ours to clean up. A file that is only held is removed later.
+        if (TRANSIENT.has(error.code)) leftTemps.set(tmp, opened);
       }
     }
   }
@@ -280,4 +323,5 @@ module.exports = {
   readText,
   appendJsonLine,
   readJsonLines,
+  sweepTemps,
 };

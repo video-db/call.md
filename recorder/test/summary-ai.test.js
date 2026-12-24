@@ -1099,6 +1099,77 @@ test('a write that fails half way leaves no private temp on such a disk', t => {
   assert.deepEqual(fs.readdirSync(dir), before);
 });
 
+// Another program holds each new temp, as antivirus does: it can be neither renamed nor removed until released.
+function holdTemps(t) {
+  const rename = fs.renameSync, unlink = fs.unlinkSync;
+  const hold = { on: true };
+  const refuse = file => {
+    if (hold.on && path.basename(String(file)).startsWith('.callmd-')) throw Object.assign(new Error('held'), { code: 'EPERM' });
+  };
+  t.mock.method(fs, 'renameSync', (from, to) => { refuse(from); return rename(from, to); });
+  t.mock.method(fs, 'unlinkSync', file => { refuse(file); return unlink(file); });
+  return hold;
+}
+const tempsIn = dir => fs.readdirSync(dir).filter(name => name.endsWith('.tmp'));
+
+test('a private temp held through a whole save is removed by the next save in that call', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  const hold = holdTemps(t);
+  const save = status => store.writeJson(path.join(dir, 'coach.json'), { status }, undefined, { capture: pinWriting(rec, id).read });
+  assert.throws(() => save('ready'), { code: 'EPERM' });
+  assert.equal(tempsIn(dir).length, 1, 'held: it cannot be removed yet');
+  hold.on = false;
+  save('ready');
+  assert.deepEqual(tempsIn(dir), []);
+  assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
+});
+
+test('the next save leaves a file alone that took the name of a held temp', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  const hold = holdTemps(t);
+  const save = () => store.writeJson(path.join(dir, 'coach.json'), { status: 'ready' }, undefined, { capture: pinWriting(rec, id).read });
+  assert.throws(save, { code: 'EPERM' });
+  hold.on = false;
+  const [name] = tempsIn(dir);
+  fs.renameSync(path.join(dir, name), path.join(dir, 'kept'));
+  fs.writeFileSync(path.join(dir, name), 'another file');
+  save();
+  assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), 'another file');
+});
+
+test('a launch removes the private temps an earlier run left in a call, and nothing else', t => {
+  const { rec, id, dir } = fixture(t);
+  const old = new Date(Date.now() - 10 * 60_000);
+  const put = (name, at) => {
+    fs.writeFileSync(path.join(dir, name), 'private');
+    if (at) fs.utimesSync(path.join(dir, name), at, at);
+    return name;
+  };
+  const left = [put('.callmd-0b7f3c1e-1111-4222-8333-444455556666.tmp', old), put('.callmd-0b7f3c1e-1111-4222-8333-444455557777.tmp', old)];
+  const fresh = put('.callmd-0b7f3c1e-1111-4222-8333-444455558888.tmp');
+  const other = put('notes.tmp', old);
+  const linked = '.callmd-0b7f3c1e-1111-4222-8333-444455559999.tmp';
+  fs.symlinkSync(path.join(dir, other), path.join(dir, linked));
+  // One that is still held does not keep the other.
+  const unlink = fs.unlinkSync;
+  let held = left[0];
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (held && path.basename(String(file)) === held) throw Object.assign(new Error('held'), { code: 'EPERM' });
+    return unlink(file);
+  });
+  const info = store.readJson(path.join(dir, 'info.json'));
+  rec.deletes = { state: () => null };
+  rec.indexRecording = () => {};
+  rec.pages = { update() {}, warnUncertain() {} };
+  rec.resumeMeeting(id, 30, info); // the 31st call and older: the clean-up reaches every call
+  assert.deepEqual(tempsIn(dir).sort(), [left[0], fresh, linked, other].sort());
+  held = null;
+  rec.resumeMeeting(id, 30, info);
+  assert.deepEqual(tempsIn(dir).sort(), [fresh, linked, other].sort());
+});
+
 test('a summary that can never be saved stays failed and says so in the log', async t => {
   const { rec, id, dir, calls } = fixture(t);
   store.writeJson(path.join(dir, 'summary.json'), { status: 'failed', reason: 'error' });

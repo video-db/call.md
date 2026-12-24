@@ -119,7 +119,12 @@ function setTick(dataDir, id, item, done) {
   const items = actionItemsOf(store.readJson(path.join(dir, 'summary.json'), null));
   if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
   const kept = ticked(dir, items).filter((t) => t !== item);
-  store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept });
+  try {
+    const info = store.readJsonStrict(path.join(dir, 'info.json'));
+    store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept }, undefined, { writer: 'actions', info });
+  } catch {
+    return { ok: false };
+  }
   return { ok: true };
 }
 

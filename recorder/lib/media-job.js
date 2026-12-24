@@ -102,8 +102,8 @@ class MediaJob {
     return info === store.READ_BUSY ? null : info;
   }
 
-  save(info) {
-    if (store.writeJson(this.file, info, undefined, { capture: this.origin?.read }) === false) throw new MediaPaused();
+  save(info, options) {
+    if (store.writeJson(this.file, info, undefined, { ...options, writer: 'media', requires: ['media_owner', 'export', 'media_pending'], capture: this.origin?.read }) === false) throw new MediaPaused();
   }
 
   current(info = this.readCurrent(this.file)) {
@@ -218,7 +218,7 @@ class MediaJob {
     if (Object.hasOwn(info, 'media_pending')) throw new MediaPaused();
     info.media_pending = randomUUID();
     try {
-      this.save(info);
+      this.save(info, { intent: true, tries: 5 });
     } catch {
       throw new MediaPaused();
     }

@@ -44,6 +44,9 @@ const P = require('./lib/paths');
 const LogFiles = require('./lib/log-files');
 const Diagnostics = require('./lib/diagnostics');
 const store = require('./lib/store');
+const Claim = require('./lib/recording-owner');
+const { CallWrites } = require('./lib/call-writes');
+const { useProfile } = require('./lib/meeting-lock');
 /**
  * The installed app (the disk image's, the Windows installer's, the Linux package's), not a run from the source.
  * Electron's app.isPackaged is false on a Mac, where the app keeps Electron's executable name ("Electron"), so the
@@ -169,6 +172,9 @@ store.ensureDir(L.logs);
 // One file per day, kept 7 days and at most 50 MB (lib/log-files.js); every line names the version and this launch.
 const RUN_ID = LogFiles.newRunId();
 const log = LogFiles.createLogger(L.log, { fields: { v: PLUGIN.version || null, run: RUN_ID } });
+// Every write into a call names its writer, here and on the call thread (lib/store.js). One that doesn't throws in a
+// development or test run, and a run from the source is one. A release only logs it: nobody loses a file over it.
+store.requireWriters({ throws: process.env.CALL_MD_DEV === '1' || P.isTestRun() || (!INSTALLED && RUNTIME === __dirname), log: (text) => log('error', text) });
 
 /**
  * The platform the recorder records for. Development only (CALL_MD_DEV=1):
@@ -6746,6 +6752,7 @@ async function shutdownAndExit(why) {
     log('warn', 'quitting: the recording took too long to save; the next launch finishes it', { why });
     // Bounded too (auth.shutdown), and never a reason not to exit.
     await Promise.race([rotation, new Promise((r) => setTimeout(r, 2000))]);
+    await recorder?.writes.close().catch(report);
     exitNow();
   }, QUIT_WAIT_MS);
   try {
@@ -6757,7 +6764,8 @@ async function shutdownAndExit(why) {
   await rotation;
   // The last events (the recording stopped, the quit) go now if they can, within 2 s; else at the next launch.
   await analytics.shutdown().catch(() => {});
-  await updateOnQuit(why, busyAtQuit);
+  // A call that got stuck while Call.md was closing isn't saved: its update waits too.
+  await updateOnQuit(why, busyAtQuit || Boolean(recorder?.writes.stuckCalls().length));
   exitNow();
 }
 
@@ -6772,7 +6780,12 @@ function exitNow() {
     // shutting down
   }
   removeRecorderJson();
-  app.exit(0);
+  if (!recorder || recorder.writes.ended) return app.exit(0);
+  // A disk operation of the call thread never returned, and every normal exit would wait for it. What was reported as
+  // saved is on disk, and the next launch finishes the rest.
+  log('warn', 'quitting: a disk operation never returned, so Call.md ends its own process');
+  app.releaseSingleInstanceLock();
+  process.kill(process.pid, 'SIGKILL');
 }
 
 function beginQuit(why) {
@@ -7001,7 +7014,17 @@ async function boot() {
   const certificates = trustSystemCertificates();
   if (certificates) log('info', 'trusting the system certificates too', { count: certificates });
   windowsIdentity();
-  store.writeJson(L.current, {});
+  useProfile(DATA);
+  const callWrites = new CallWrites({ dataDir: DATA, log });
+  try {
+    Claim.keepProof(L.current); // a call 2.2.0 or earlier left recording is this profile's own, and only this file says so
+    store.writeJson(L.current, {});
+  } catch (error) {
+    log('warn', 'what was recording last time stays noted for the next launch', { error: error.code || error.name });
+  }
+  callWrites.start()
+    .then(() => log('info', 'calls are written', { on: callWrites.mode, main: store.writersRequired(), thread: callWrites.thread?.naming ?? null }))
+    .catch(report);
   // Running again: the user's Quit from the menu no longer applies (scripts/lib/common.mjs quitByUser).
   try {
     fs.unlinkSync(P.userPath(path.join(DATA, 'quit.json')));
@@ -7091,6 +7114,7 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    callWrites,
     callsChanged: () => appWindow?.refresh(),
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),

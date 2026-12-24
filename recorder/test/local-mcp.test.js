@@ -507,7 +507,7 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
   let board = '';
   const pin = LM.createPin();
   const context = vm.createContext({
-    seen, Buffer, ui: () => {}, track: () => {}, log: () => {}, flash: () => {}, appWindow: null, P, fs, path, store: require('../lib/store'), Diagnostics: D,
+    seen, Buffer, ui: () => {}, track: () => {}, log: () => {}, flash: () => {}, appWindow: null, P, fs: Object.create(fs), path, setTimeout, store: require('../lib/store'), Diagnostics: D,
     DATA: dir, LOCAL_MCPB: mcpb, QA_NO_BROWSER: false, recorder: { m: null },
     localMcpAdded: () => ({ ...state.added }), localMcpPin: pin, localMcpTokens: tokens, localMcp: LM, askLink: A.askLink, cleanQuestion: A.cleanQuestion,
     trySettings: (patch) => { if (failSettings) return false; state.saved.push(patch); if (patch.local_mcp) Object.assign(state.added, patch.local_mcp); return true; },
@@ -538,9 +538,9 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
     enabled: () => state.added.codex, save: (on) => context.trySettings({ local_mcp: { codex: on } }),
     revokeGrant: () => pin.revoke('codex'),
   });
-  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
+  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpCopyPath', 'removeLocalMcpCopy', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
   const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
-  return { seen, pin, tokens, state, dir, act, env };
+  return { seen, pin, tokens, state, dir, act, env, context };
 }
 
 test('the call page, run: Ask alone never shares; Allow does, and then Ask opens the Claude app on that call', async () => {
@@ -586,7 +586,199 @@ test('Connect, run: Add gives the Claude app its own token in its own copy of th
   assert.deepEqual(await r.act({ type: 'local-mcp-off', app: 'claude' }), { ok: true, message: 'Claude can’t read your calls now.' });
   assert.equal(r.tokens.who(token), null, 'revoked');
   assert.equal(r.pin.get('claude'), null, 'its grant is gone');
+  assert.equal(fs.existsSync(copy), false, 'the copy containing the revoked token is gone');
+  assert.equal(fs.existsSync(path.join(r.dir, 'call-md.mcpb')), true, 'the bundled extension stays');
+  assert.equal((await r.act({ type: 'local-mcp-off', app: 'claude' })).ok, true, 'already removed');
   assert.equal(r.state.added.claude, false);
+});
+
+async function addedClaude() {
+  const r = pageRun();
+  const { mcpbFiles } = await import('../../scripts/build-mcpb.mjs');
+  const { files } = mcpbFiles(undefined, { version: '2.2.0' });
+  fs.writeFileSync(r.context.LOCAL_MCPB, r.context.Diagnostics.zip(files));
+  const add = () => r.act({ type: 'local-mcp-add', app: 'claude' });
+  const off = () => r.act({ type: 'local-mcp-off', app: 'claude' });
+  assert.equal((await add()).ok, true);
+  const copy = r.seen.openedPath[0];
+  const installedToken = () => JSON.parse(r.context.Diagnostics.unzip(fs.readFileSync(copy))['manifest.json']).server.mcp_config.env.CALL_MD_ASSISTANT_TOKEN;
+  const token = r.tokens.get('claude');
+  assert.ok(token && installedToken() === token);
+  return { ...r, copy, add, off, token, installedToken };
+}
+
+for (const kind of ['no revocation', 'different token', 'unrelated file', 'modified archive', 'appended data', 'directory', 'hard link', 'file link', 'linked folder', 'bundle alias']) {
+  test('Claude Turn off preserves a copy with ' + kind, async t => {
+    const { context, copy, dir, tokens, off } = await addedClaude();
+    const other = path.join(dir, 'other');
+    const folder = path.dirname(copy);
+    if (kind === 'no revocation') tokens.revoke('claude');
+    if (kind === 'different token') {
+      tokens.revoke('claude');
+      tokens.issue('claude');
+    }
+    if (kind === 'unrelated file') fs.writeFileSync(copy, '');
+    if (kind === 'modified archive') {
+      const files = context.Diagnostics.unzip(fs.readFileSync(copy));
+      files.LICENSE = Buffer.from('replacement');
+      fs.writeFileSync(copy, context.Diagnostics.zip(files));
+    }
+    if (kind === 'appended data') fs.appendFileSync(copy, 'replacement');
+    if (kind === 'directory') {
+      fs.renameSync(copy, other);
+      fs.mkdirSync(copy);
+    }
+    if (kind === 'hard link') fs.linkSync(copy, other);
+    if (kind === 'file link') {
+      fs.renameSync(copy, other);
+      try { fs.symlinkSync(other, copy, 'file'); } catch (error) {
+        if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('file symlinks unavailable');
+        throw error;
+      }
+    }
+    if (kind === 'linked folder') {
+      fs.renameSync(folder, other);
+      fs.symlinkSync(other, folder, 'junction');
+    }
+    if (kind === 'bundle alias') {
+      fs.symlinkSync(dir, other, 'junction');
+      context.DATA = other;
+      context.LOCAL_MCPB = copy;
+    }
+    const before = fs.lstatSync(copy);
+    assert.equal((await off()).ok, true);
+    assert.equal(tokens.get('claude'), null);
+    assert.equal(fs.lstatSync(copy).ino, before.ino);
+  });
+}
+
+async function updateClaudeBundle(r) {
+  const { mcpbFiles } = await import('../../scripts/build-mcpb.mjs');
+  const { files } = mcpbFiles(undefined, { version: '2.2.1' });
+  fs.writeFileSync(r.context.LOCAL_MCPB, r.context.Diagnostics.zip(files));
+  r.context.localMcpTokens = LM.createTokens({ file: path.join(r.dir, 'local-mcp.json') });
+}
+
+test('Claude Turn off recognizes the generated copy after an app update', async () => {
+  const r = await addedClaude();
+  r.tokens.issue('codex');
+  r.tokens.revoke('codex');
+  await updateClaudeBundle(r);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(fs.existsSync(r.copy), false);
+});
+
+test('Claude Add again replaces the previous archive digest after an app update', async () => {
+  const r = await addedClaude();
+  await updateClaudeBundle(r);
+  assert.equal((await r.add()).ok, true);
+  assert.ok(r.installedToken() === r.token);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(fs.existsSync(r.copy), false);
+});
+
+test('Claude Turn off after an update revokes access but preserves an edited extension', async () => {
+  const r = await addedClaude();
+  r.pin.set(ID, 'claude');
+  const files = r.context.Diagnostics.unzip(fs.readFileSync(r.copy));
+  files.LICENSE = Buffer.from('replacement');
+  const edited = r.context.Diagnostics.zip(files);
+  fs.writeFileSync(r.copy, edited);
+  await updateClaudeBundle(r);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(r.tokens.who(r.token), null);
+  assert.equal(r.pin.get('claude'), null);
+  assert.equal(r.state.added.claude, false);
+  assert.ok(fs.readFileSync(r.copy).equals(edited));
+});
+
+test('Claude Add rolls back when the saved digest cannot be read back', async () => {
+  const r = pageRun();
+  const file = path.join(r.dir, 'local-mcp.json');
+  r.context.localMcpTokens = LM.createTokens({
+    file, write: (path, value) => {
+      const saved = { ...value };
+      delete saved.claudeCopy;
+      r.context.store.writeJson(path, saved);
+    },
+  });
+  assert.equal((await r.act({ type: 'local-mcp-add', app: 'claude' })).ok, false);
+  assert.equal(r.tokens.get('claude'), null);
+  assert.equal(r.seen.openedPath.length, 0);
+  assert.equal(fs.existsSync(path.join(r.dir, 'extension', 'call-md.mcpb')), false);
+});
+
+test('Claude Turn off preserves a legacy copy without a saved digest', async () => {
+  const r = await addedClaude();
+  fs.writeFileSync(path.join(r.dir, 'local-mcp.json'), JSON.stringify({ claude: r.token }));
+  await updateClaudeBundle(r);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(r.tokens.who(r.token), null);
+  assert.ok(fs.existsSync(r.copy));
+});
+
+function busyCopy(r, onAttempt) {
+  const waits = [];
+  r.context.setTimeout = (fn, ms) => { waits.push(ms); setImmediate(fn); };
+  let attempts = 0;
+  r.context.fs.unlinkSync = file => {
+    const code = onAttempt(++attempts, file);
+    if (code) throw Object.assign(new Error('busy'), { code });
+    fs.unlinkSync(file);
+  };
+  return { waits, attempts: () => attempts };
+}
+
+test('Claude Turn off retries a transient failure and removes the revoked copy', async () => {
+  const r = await addedClaude();
+  const { waits, attempts } = busyCopy(r, n => n === 1 && 'EPERM');
+  assert.equal((await r.off()).ok, true);
+  assert.equal(attempts(), 2);
+  assert.ok(waits.length === 1 && waits[0] > 0);
+  assert.equal(fs.existsSync(r.copy), false);
+});
+
+test('Claude Turn off bounds retries and leaves access revoked under persistent contention', async () => {
+  const r = await addedClaude();
+  r.pin.set(ID, 'claude');
+  const { waits, attempts } = busyCopy(r, () => 'EBUSY');
+  assert.equal((await r.off()).ok, true);
+  assert.ok(attempts() > 1 && attempts() <= 5);
+  assert.equal(waits.length, attempts() - 1);
+  assert.ok(waits.every((ms, i) => ms > (waits[i - 1] || 0)));
+  assert.ok(waits.reduce((a, b) => a + b, 0) < 2000);
+  assert.equal(r.state.added.claude, false);
+  assert.equal(r.pin.get('claude'), null);
+  assert.equal(r.tokens.who(r.token), null);
+  assert.ok(fs.existsSync(r.copy));
+});
+
+test('Claude Turn off rechecks file identity even when the replacement has identical bytes', async () => {
+  const r = await addedClaude();
+  const { attempts } = busyCopy(r, (n, file) => {
+    if (n !== 1) return;
+    const saved = path.join(r.dir, 'saved');
+    fs.renameSync(file, saved);
+    fs.copyFileSync(saved, file);
+    return 'EBUSY';
+  });
+  assert.equal((await r.off()).ok, true);
+  assert.equal(attempts(), 1);
+  assert.ok(fs.existsSync(r.copy));
+});
+
+test('an immediate Claude Add waits for cleanup and keeps its new copy', async () => {
+  const r = await addedClaude();
+  const revoked = [];
+  const { attempts } = busyCopy(r, n => {
+    revoked.push(r.tokens.get('claude') === null);
+    return n === 1 && 'EBUSY';
+  });
+  const [off, add] = await Promise.all([r.off(), r.add()]);
+  assert.ok(off.ok && add.ok);
+  assert.equal(attempts(), 2);
+  assert.deepEqual(revoked, [true, true]);
+  assert.ok(r.installedToken() !== r.token && r.installedToken() === r.tokens.get('claude'));
 });
 
 test('Connect, run: a save that fails is never reported as done, and Add leaves nothing half-added', async () => {
@@ -599,16 +791,14 @@ test('Connect, run: a save that fails is never reported as done, and Add leaves 
   assert.deepEqual(await tok.act({ type: 'local-mcp-add', app: 'claude' }), { ok: false, message: 'x' });
   assert.equal(tok.seen.openedPath.length, 0);
   // Turn off: the token goes first, so even when the settings save fails, Claude reads nothing more.
-  const off = pageRun({ added: { claude: true, codex: false } });
-  const token = off.tokens.issue('claude');
-  off.pin.set(ID, 'claude');
-  const offFail = pageRun({ added: { claude: true, codex: false }, failSettings: true });
-  const t2 = offFail.tokens.issue('claude');
+  const offFail = await addedClaude();
+  const { copy, token } = offFail;
   offFail.pin.set(ID, 'claude');
+  offFail.context.trySettings = () => false;
   assert.deepEqual(await offFail.act({ type: 'local-mcp-off', app: 'claude' }), { ok: false, message: 'x' });
-  assert.equal(offFail.tokens.who(t2), null, 'revoked even so');
+  assert.equal(offFail.tokens.who(token), null, 'revoked even so');
   assert.equal(offFail.pin.get('claude'), null);
-  assert.ok(token);
+  assert.equal(fs.existsSync(copy), false);
 });
 
 test('Connect, run: when Claude can\'t be opened, a first Add is taken back whole; Add again leaves what works', async () => {

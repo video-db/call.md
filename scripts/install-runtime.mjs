@@ -69,6 +69,7 @@ import {
   startRecorder,
   standaloneApp,
   ensureRecorder,
+  copyFolder,
   sleep,
   release,
 } from './lib/common.mjs';
@@ -354,6 +355,8 @@ const STEP_HOST = { dependencies: 'registry.npmjs.org', electron: 'github.com', 
 export function explainFailure(text, step, { dataDir = '' } = {}) {
   const t = String(text || '');
   const host = (t.match(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/i) || [])[1] || STEP_HOST[step] || 'the download server';
+  // First: the message holds a path, and a folder's name may look like one of the causes below.
+  if (/was copied, but it is missing or incomplete in |^(EBUSY|EIO|ENOENT|UNKNOWN): .*copyfile /m.test(t)) return { cause: "the recorder's files could not be copied", hint: 'Check the free disk space and your virus scanner' };
   const disk = /not enough free disk space: (.*)/i.exec(t);
   if (disk) return { cause: 'there is not enough free disk space', hint: disk[1].trim().replace(/\.$/, '') };
   if (/ENOSPC|no space left/i.test(t)) return { cause: 'the disk is full', hint: `Free up about ${Math.round((DISK_NEEDED[process.platform] || 800 * MB) / MB)} MB and try again` };
@@ -603,7 +606,7 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
       mark('dependencies');
       for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, f), paths.userPath(path.join(runtime, f)));
       // A package the lockfile takes from the recorder's vendor folder (the SDK before its release) goes along.
-      if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), paths.userPath(path.join(runtime, 'vendor')), { recursive: true });
+      if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) copyFolder(path.join(RECORDER_DIR, 'vendor'), path.join(runtime, 'vendor'));
       fs.rmSync(paths.userPath(path.join(runtime, '.installed.json')), { force: true });
       const npm = npmCommand();
       // --ignore-scripts: Electron and the capture program are separate steps below, with their own time limits

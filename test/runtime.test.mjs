@@ -305,6 +305,9 @@ test('install failures are told in plain words with what to do (INST-19, INST-26
     ['the proxy needs a sign-in (407)', 'capture', /proxy asked for a sign-in/, /HTTPS_PROXY/],
     ['Installation failed: Checksum mismatch: expected a, got b', 'capture', /arrived damaged/, /Try again/],
     ['HTTPError: Response code 403 (Forbidden) for https://github.com/electron/electron/releases/download/v42.11.18/x.zip', 'electron', /github\.com refused the download/, /firewall/],
+    ['a.tgz was copied, but it is missing or incomplete in C:\\Users\\network 403\\vendor', 'dependencies', /^the recorder's files could not be copied$/, /^Check the free disk space and your virus scanner$/],
+    ["EBUSY: resource busy or locked, copyfile 'C:\\a.tgz' -> 'C:\\b.tgz'", 'dependencies', /^the recorder's files could not be copied$/, /^Check the free disk space and your virus scanner$/],
+    ["EPERM: operation not permitted, copyfile 'C:\\a.tgz' -> 'C:\\b.tgz'", 'dependencies', /permission was denied/, /owns the data folder/],
     ['electron exited with code 1', 'electron', /^downloading Electron failed$/, /^$/],
     ['npm exited with code 1', 'dependencies', /^installing the recorder's npm packages failed$/, /^$/],
   ];

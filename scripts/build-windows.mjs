@@ -26,7 +26,7 @@ import { assemble, sha256Of, APP_ICON } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
 import { checkProduct, openInstaller, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, copyFolder, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
@@ -102,7 +102,7 @@ async function windowsRuntime(work, run, log) {
   fs.mkdirSync(paths.userPath(runtime), { recursive: true });
   for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), paths.userPath(path.join(runtime, file)));
   // A package the lockfile takes from recorder/vendor (the SDK before its release) goes along, as install-runtime.mjs does.
-  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), paths.userPath(path.join(runtime, 'vendor')), { recursive: true });
+  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) copyFolder(path.join(RECORDER_DIR, 'vendor'), path.join(runtime, 'vendor'));
   const env = { ...process.env, npm_config_platform: 'win32', npm_config_arch: ARCH, npm_config_os: 'win32', npm_config_cpu: ARCH };
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: runtime, env, timeoutMs: 30 * 60_000 });
   const sdkDir = path.join(runtime, 'node_modules', 'videodb');

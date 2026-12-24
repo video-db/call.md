@@ -84,8 +84,12 @@ function pinnedCapture(recorderDir, readFile = fs.readFileSync) {
 function pinnedDisk(recorderDir, readFile = fs.readFileSync) {
   try {
     const pin = JSON.parse(readFile(path.join(recorderDir, 'lib', 'release.json'), 'utf8')).disk;
-    const sums = ['arm64', 'x64'].map((arch) => (pin.targets[`${process.platform}-${arch}`] || {}).sha256).filter((sum) => typeof sum === 'string' && /^[0-9a-f]{64}$/.test(sum));
-    return sums.length && /^\d+\.\d+\.\d+$/.test(pin.version) ? `\ndisk ${pin.version} ${sums.join(' ')}` : '';
+    const whole = Object.keys(pin).sort().join() === 'napi,recipe,recipe_sha256,targets,version' && pin.napi === 8 && /^\d+\.\d+\.\d+$/.test(pin.version);
+    const all = Object.values(pin.targets).map((target) => target.sha256);
+    if (!whole || !all.every((sum) => sum === null || (typeof sum === 'string' && /^[0-9a-f]{64}$/.test(sum)))) return '';
+    // Every build for this platform: see diskIdentity.
+    const sums = ['arm64', 'x64'].map((arch) => (pin.targets[`${process.platform}-${arch}`] || {}).sha256).filter(Boolean);
+    return sums.length ? `\ndisk ${pin.version} ${sums.join(' ')}` : '';
   } catch {
     return '';
   }

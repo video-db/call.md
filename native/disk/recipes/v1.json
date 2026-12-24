@@ -14,7 +14,7 @@
     "05e3d86e24c814f94a8b52b6a70cec11d7e91c810008253553528637e3a15b2f  native/disk/vendor/node/js_native_api_types.h",
     "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a  native/disk/vendor/node/node_api.h",
     "088766b3cf1f0cd9b292c361ad30f7a04e7cc6db35a20ca52c572c1adf9635e7  native/disk/vendor/node/node_api_types.h",
-    "0aad1c7887e382b7b465af92013220734fb689612dd95476cb7721077923e65f  scripts/build-disk-native.mjs"
+    "3a4bf3a6abdbda742a23a9930e1f7a8a5c847d7849b16d5f3f8dbd39cf106b8d  scripts/build-disk-native.mjs"
   ],
   "targets": {
     "darwin-arm64": {
@@ -172,7 +172,8 @@
           ],
           "expect": "_renamex_np"
         }
-      ]
+      ],
+      "unsigned_sha256": "17addf185bdf823ddc66ceb6ff7bbab20c60256f6a1f22d501cdea5a6a87ee2e"
     },
     "darwin-x64": {
       "host": "darwin",
@@ -329,7 +330,8 @@
           ],
           "expect": "_renamex_np"
         }
-      ]
+      ],
+      "unsigned_sha256": "a70074c59b7764b324a7a623a4eeb67ff50d0688a284c4d1ca526a3f6f7743b1"
     },
     "win32-x64": {
       "host": "win32",
@@ -535,7 +537,8 @@
           ],
           "expect": "MoveFileExW"
         }
-      ]
+      ],
+      "unsigned_sha256": "12b33b23c9b5984d7d612fbe980a6ddb4af44ca577f7935772c777669a1236dd"
     },
     "linux-x64": {
       "host": "linux",
@@ -709,7 +712,8 @@
           "expect": "renameat2",
           "max_glibc": "2.34"
         }
-      ]
+      ],
+      "unsigned_sha256": "5de501410c34fdcc234d6e0c185e47531c2a5eff7d72f37673819e40f9a0c357"
     }
   }
 }

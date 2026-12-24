@@ -53,7 +53,10 @@ export function macBuild(bytes) {
 const LINUX_FLOOR = [2, 34];
 const LINUX_LIBRARY = 'libc.so.6';
 
-/** What a Linux program file asks the system for: { needed: [libraries], versions: ["GLIBC_2.33", ...] }. Throws when it cannot be read. */
+/** Entries that bring in another library, or say where to look for one. */
+const LINUX_EXTRAS = { 0x0f: 'RPATH', 0x1d: 'RUNPATH', 0x6ffffefb: 'DEPAUDIT', 0x6ffffefc: 'AUDIT', 0x7ffffffd: 'AUXILIARY', 0x7fffffff: 'FILTER' };
+
+/** What a Linux program file asks the system for: { needed: [libraries], versions: ["GLIBC_2.33", ...], extras: ["RPATH", ...] }. Throws when it cannot be read. */
 export function linuxNeeds(bytes) {
   const u16 = (at) => bytes.readUInt16LE(at);
   const u32 = (at) => bytes.readUInt32LE(at);
@@ -69,15 +72,21 @@ export function linuxNeeds(bytes) {
   if (!dynamic) throw new Error('it does not say what it needs');
   const tags = [];
   for (let at = dynamic.offset; at < dynamic.offset + dynamic.size && u64(at) !== 0; at += 16) tags.push([u64(at), u64(at + 8)]);
-  const tag = (want) => tags.find(([t]) => t === want)?.[1];
+  const tag = (want) => tags.findLast(([t]) => t === want)?.[1]; // the last one counts, as for the system
   const strings = inFile(tag(5) ?? -1); // DT_STRTAB
   const text = (offset) => bytes.toString('latin1', strings + offset, bytes.indexOf(0, strings + offset));
   const versions = [];
-  // DT_VERNEED, DT_VERNEEDNUM: per library, a chain of the versions asked for.
-  for (let left = tag(0x6fffffff) ?? 0, at = left ? inFile(tag(0x6ffffffe) ?? -1) : 0; left > 0; left -= 1, at += u32(at + 12)) {
-    for (let n = u16(at + 2), aux = at + u32(at + 8); n > 0; n -= 1, aux += u32(aux + 12)) versions.push(text(u32(aux + 8)));
+  // DT_VERNEED: per library, a chain of the versions asked for. Read to its end, as the system does, whatever count it gives.
+  const chain = function* chain(at, next) {
+    for (let step = 1; step > 0; at += step) {
+      yield at;
+      step = u32(at + next);
+    }
+  };
+  if (tag(0x6ffffffe) !== undefined) {
+    for (const at of chain(inFile(tag(0x6ffffffe)), 12)) for (const aux of chain(at + u32(at + 8), 12)) versions.push(text(u32(aux + 8)));
   }
-  return { needed: tags.filter(([t]) => t === 1).map(([, name]) => text(name)), versions };
+  return { needed: tags.filter(([t]) => t === 1).map(([, name]) => text(name)), versions, extras: tags.map(([t]) => LINUX_EXTRAS[t]).filter(Boolean) };
 }
 
 /** Stops unless a Linux addon needs libc alone, and nothing in it newer than the app's own floor. */
@@ -89,12 +98,60 @@ export function checkLinuxNeeds(bytes, where) {
     throw new Error(`${where} cannot be read: ${e.message}`);
   }
   if (needs.needed.join() !== LINUX_LIBRARY) throw new Error(`${where} needs ${needs.needed.join(', ') || 'no library'}, not ${LINUX_LIBRARY} alone`);
+  if (needs.extras.length) throw new Error(`${where} has ${needs.extras.join(', ')}, which can bring in another library`);
   if (!needs.versions.length) throw new Error(`${where} does not say which GLIBC it needs`);
   for (const version of needs.versions) {
     const [, major, minor] = /^GLIBC_(\d+)\.(\d+)(?:\.\d+)?$/.exec(version) || []; // no GLIBC_PRIVATE or GLIBC_ABI_...
     if (!major || Number(major) > LINUX_FLOOR[0] || (Number(major) === LINUX_FLOOR[0] && Number(minor) > LINUX_FLOOR[1])) throw new Error(`${where} needs ${version}, not GLIBC_${LINUX_FLOOR.join('.')} or older`);
   }
   return needs;
+}
+
+/** The libraries a Windows program file loads: { imports: [at once], delayed: [at first use] }. Throws when it cannot be read. */
+export function windowsNeeds(bytes) {
+  const u32 = (at) => bytes.readUInt32LE(at);
+  const pe = u32(0x3c);
+  const optional = pe + 24;
+  if (bytes.readUInt16LE(optional) !== 0x20b || u32(optional + 108) < 14) throw new Error('it is not a 64-bit program');
+  const sections = Array.from({ length: bytes.readUInt16LE(pe + 6) }, (_, i) => optional + bytes.readUInt16LE(pe + 20) + 40 * i)
+    .map((at) => ({ address: u32(at + 12), size: u32(at + 16), offset: u32(at + 20) }));
+  const inFile = (address) => {
+    const s = sections.find((p) => address >= p.address && address < p.address + p.size);
+    if (!s) throw new Error('an address in it leads nowhere');
+    return address - s.address + s.offset;
+  };
+  const names = (directory, size, name) => {
+    const found = [];
+    const start = u32(optional + 112 + 8 * directory);
+    for (let at = start && inFile(start); at && u32(at + name); at += size) {
+      const from = inFile(u32(at + name));
+      found.push(bytes.toString('latin1', from, bytes.indexOf(0, from)));
+    }
+    return found;
+  };
+  return { imports: names(1, 20, 12), delayed: names(13, 32, 4) };
+}
+
+const WINDOWS_LIBRARIES = ['kernel32.dll', 'advapi32.dll'];
+
+/** Stops unless a Windows addon needs only what every Windows has, and the app itself (node.exe) at first use. */
+export function checkWindowsNeeds(bytes, where) {
+  let needs;
+  try {
+    needs = windowsNeeds(bytes);
+  } catch (e) {
+    throw new Error(`${where} cannot be read: ${e.message}`);
+  }
+  const other = needs.imports.filter((name) => !WINDOWS_LIBRARIES.includes(name.toLowerCase()));
+  if (!needs.imports.length || other.length) throw new Error(`${where} needs ${other.join(', ') || 'no library'}, not ${WINDOWS_LIBRARIES.join(' and ')} alone`);
+  if (needs.delayed.join().toLowerCase() !== 'node.exe') throw new Error(`${where} loads ${needs.delayed.join(', ') || 'nothing'} at first use, not node.exe alone`);
+  return needs;
+}
+
+/** What the file itself says it needs, by its target. The Mac's is in checkBytes. */
+export function checkNeeds(bytes, key, where) {
+  if (key === 'linux-x64') checkLinuxNeeds(bytes, where);
+  if (key === 'win32-x64') checkWindowsNeeds(bytes, where);
 }
 
 /** One regular file with one name, by its exact spelling, with no link on the way down from root. Its bytes. */
@@ -127,7 +184,7 @@ export function checkBytes(bytes, key, pin, where) {
     if (minos !== MAC_FLOOR) throw new Error(`${where} is built for macOS ${minos || '(not said)'}, not ${MAC_FLOOR}`);
     if (!uuid) throw new Error(`${where} has no UUID, so macOS would not load it`);
   }
-  if (key === 'linux-x64') checkLinuxNeeds(bytes, where);
+  checkNeeds(bytes, key, where);
 }
 
 /** Put this computer's addon into a plugin runtime that is still being installed. Only its own build is looked at. */

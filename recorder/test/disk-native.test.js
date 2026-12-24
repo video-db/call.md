@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { ADDON, REASONS, TARGETS, check, diskPin, load, operations } = require('../lib/disk-native');
+const { ADDON, REASONS, TARGETS, VOLUME_REASON, check, diskPin, load, operations } = require('../lib/disk-native');
 
 const RELEASE = require('../lib/release.json');
 const LOADER = path.join(__dirname, '..', 'lib', 'disk-native.js');
@@ -108,6 +108,38 @@ test('anything but the exact operations is "unsupported"', () => {
   for (const other of ['text', () => undefined, () => { throw new Error('other'); }]) with_({ ...working(), moveExclusive: other });
   with_(working('darwin'), { platform: 'win32', arch: 'x64' });
   assert.equal(expectOff({ runtimeDir: dir, platform: 'linux', arch: 'arm64' }, 'unsupported'), 0, 'a computer with no build');
+});
+
+test('verifyVolume passes only a drive that is known to do it; one it cannot read or does not know is unsupported', () => {
+  const dir = runtime();
+  const fail = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  const asked = (volume, more = {}) => {
+    const { disk } = load({ ...HERE, runtimeDir: dir, release: good, open: () => ({ ...working(more.platform), verifyVolume: (...args) => (args.length ? volume() : refuse()) }), ...more });
+    try {
+      return disk.verifyVolume('/x') ?? 'ok';
+    } catch (e) {
+      assert.equal(e.reason, e.code === 'ENOTSUP' ? VOLUME_REASON : undefined);
+      return e.code;
+    }
+  };
+  const fine = () => undefined;
+  const linux = (type) => ({ platform: 'linux', arch: 'x64', typeOf: () => type });
+  assert.equal(asked(fine, { platform: 'darwin', arch: 'arm64' }), 'ok');
+  for (const type of [0xef53, 0x9123683e, 0x9123683e | 0, 0x58465342]) assert.equal(asked(fine, linux(type)), 'ok');
+  for (const type of [0x6969, 0xff534d42 | 0, 0x65735546, 0x794c7630, 0x2fc12fc1, 0]) assert.equal(asked(fine, linux(type)), 'ENOTSUP', 'NFS, SMB, FUSE, overlay, ZFS or unknown');
+  assert.equal(asked(fine, { ...linux(0), typeOf: fail('EIO') }), 'ENOTSUP');
+  for (const code of ['EIO', 'EACCES', 'ENOTSUP', 'EBUSY']) assert.equal(asked(fail(code), linux(0xef53)), 'ENOTSUP');
+  for (const code of ['EINVAL', 'ENOENT', 'ECHANGED']) assert.equal(asked(fail(code), linux(0xef53)), code, 'about the path, not the drive');
+  assert.equal(VOLUME_REASON, 'delete_volume_unsupported');
+  assert.ok(!REASONS.includes(VOLUME_REASON), 'never taken for a missing or damaged addon');
+});
+
+test('only the loader and its check know verifyVolume, so recording, saving and Rename cannot depend on it', () => {
+  const root = path.join(__dirname, '..', '..');
+  const users = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
+    .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f) && /verifyVolume|delete_volume_unsupported|VOLUME_REASON/.test(fs.readFileSync(path.join(root, f), 'utf8')))
+    .map((f) => f.split(path.sep).join('/')).sort();
+  assert.deepEqual(users, ['recorder/lib/disk-native.js', 'scripts/lib/disk-probe.cjs'], 'Delete joins them, and calls it before it writes or asks anything');
 });
 
 test('release.json\'s entry names exactly the four builds at their fixed places', () => {

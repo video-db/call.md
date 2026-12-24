@@ -3,7 +3,16 @@
 name: Disk addon
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/disk-addon.yml']
+    paths:
+      - 'native/**'
+      - '.github/workflows/disk-addon.yml'
+      - 'recorder/lib/release.json'
+      - 'recorder/lib/disk-native.js'
+      - 'scripts/build-disk-native.mjs'
+      - 'scripts/lib/disk-*'
+      - 'test/disk-addon.test.mjs'
+      - 'test/disk-package.test.mjs'
+      - 'test/sim/disk-addons.mjs'
 permissions:
   contents: read
 jobs:

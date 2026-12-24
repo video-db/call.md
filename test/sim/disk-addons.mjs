@@ -8,8 +8,8 @@ const { TARGETS } = createRequire(import.meta.url)('../../recorder/lib/disk-nati
 export const KEYS = Object.keys(TARGETS);
 export const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, uuid = true, needed = ['libc.so.6'], versions = ['GLIBC_2.2.5', 'GLIBC_2.33'] } = {}) {
-  const b = Buffer.alloc(key === 'linux-x64' ? 768 : 256);
+export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, uuid = true, needed = ['libc.so.6'], versions = ['GLIBC_2.2.5', 'GLIBC_2.33'], extras = [], imports = ['KERNEL32.dll', 'ADVAPI32.dll'], delayed = ['node.exe'] } = {}) {
+  const b = Buffer.alloc({ 'linux-x64': 1024, 'win32-x64': 1024 }[key] || 256);
   if (key.startsWith('darwin')) {
     b.writeUInt32LE(0xfeedfacf, 0);
     b.writeUInt32LE(key === 'darwin-arm64' ? 0x0100000c : 0x01000007, 4);
@@ -30,11 +30,11 @@ export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, u
       return end - s.length - 1 - 512;
     };
     word('');
-    const dynamic = [...needed.map((n) => [1, word(n)]), [5, base + 512], [0x6ffffffe, base + 400], [0x6fffffff, versions.length ? 1 : 0], [0, 0]];
+    const dynamic = [...needed.map((n) => [1, word(n)]), ...extras.map((tag) => [tag, 0]), [5, base + 512], ...(versions.length ? [[0x6ffffffe, base + 400], [0x6fffffff, 1]] : []), [0, 0]];
     u64(64, 32);
     b.writeUInt16LE(56, 54);
     b.writeUInt16LE(2, 56);
-    [[1, 0, base, 768], [2, 184, base + 184, dynamic.length * 16]].forEach(([type, offset, address, size], i) => {
+    [[1, 0, base, 1024], [2, 184, base + 184, dynamic.length * 16]].forEach(([type, offset, address, size], i) => {
       b.writeUInt32LE(type, 64 + 56 * i);
       u64(offset, 72 + 56 * i);
       u64(address, 80 + 56 * i);
@@ -53,8 +53,25 @@ export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, u
     b.writeUInt32LE(128, 0x3c);
     b.writeUInt32LE(0x4550, 128);
     b.writeUInt16LE(0x8664, 132);
+    // One section, and in it the libraries loaded at once and at first use.
+    b.writeUInt16LE(1, 134);
+    b.writeUInt16LE(240, 148);
+    b.writeUInt16LE(0x20b, 152);
+    b.writeUInt32LE(16, 152 + 108);
+    const base = 0x1000;
+    [base, 512, 512].forEach((n, i) => b.writeUInt32LE(n, 392 + 12 + 4 * i));
+    let end = 700;
+    const list = (names, directory, at, size, name) => {
+      if (names.length) b.writeUInt32LE(base + at - 512, 152 + 112 + 8 * directory);
+      names.forEach((n, i) => {
+        b.writeUInt32LE(base + end - 512, at + size * i + name);
+        end += b.write(`${n}\0`, end, 'latin1');
+      });
+    };
+    list(imports, 1, 512, 20, 12);
+    list(delayed, 13, 620, 32, 4);
   }
-  b.write(`${text} ${key}`, key === 'linux-x64' ? 700 : 160);
+  b.write(`${text} ${key}`, key.startsWith('darwin') ? 160 : 900);
   return b;
 }
 

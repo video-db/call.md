@@ -7,7 +7,8 @@
  * load() never throws and never writes. Whatever is wrong with the addon, the answer is
  * { native: 'unavailable', reason, disk: null }, and the caller goes on without it: recording and
  * saving never depend on it. Only the disk process and the offline command line may call load().
- * verifyVolume is for Delete, before it starts: recording never calls it, and what it says never affects saving.
+ * verifyVolume is for Delete alone, before it writes or asks anything: recording, saving and Rename never call it.
+ * It only reads what the drive says of itself, and never creates, opens or changes anything in a meeting.
  */
 
 const crypto = require('crypto');
@@ -117,6 +118,31 @@ function capable(exported, platform) {
   });
 }
 
+/** Linux drives known to keep a file's id and to move without replacing, by statfs type: ext2/3/4, Btrfs, XFS, tmpfs, F2FS, bcachefs. ZFS learned that move only in 2.2. */
+const LINUX_VOLUMES = new Set([0xef53, 0x9123683e, 0x58465342, 0x01021994, 0xf2f52010, 0xca451a4e]);
+
+/** Why Delete is off for a call on such a drive. Its own reason: nothing is wrong with Call.md, and reinstalling it does not help. */
+const VOLUME_REASON = 'delete_volume_unsupported';
+
+/** What is wrong with the path itself, not with its drive. */
+const ABOUT_PATH = ['EINVAL', 'ENOENT', 'ECHANGED'];
+
+/**
+ * The addon's verifyVolume, strict: a drive that cannot be read or is not known counts as unsupported (ENOTSUP, VOLUME_REASON).
+ * Linux file systems cannot say whether they move without replacing, so there only the known ones pass.
+ */
+function strictVolume(native, platform, typeOf) {
+  return (...args) => {
+    try {
+      native(...args);
+      if (platform !== 'linux' || LINUX_VOLUMES.has(typeOf(args[0]) >>> 0)) return;
+    } catch (e) {
+      if (e && ABOUT_PATH.includes(e.code)) throw e;
+    }
+    throw Object.assign(new Error('callmd-disk-addon: ENOTSUP (0)'), { code: 'ENOTSUP', system: 0, reason: VOLUME_REASON });
+  };
+}
+
 function dlopen(file) {
   const mod = { exports: {} };
   process.dlopen(mod, file, os.constants.dlopen ? os.constants.dlopen.RTLD_NOW : undefined);
@@ -134,7 +160,7 @@ function dlopen(file) {
  *   entering    called with the digest right before the file is loaded, so a crash there can be told
  *               apart. If it throws, nothing is loaded.
  */
-function load({ runtimeDir, release = require('./release.json'), skip = [], entering = () => {}, platform = process.platform, arch = process.arch, open = dlopen } = {}) {
+function load({ runtimeDir, release = require('./release.json'), skip = [], entering = () => {}, platform = process.platform, arch = process.arch, open = dlopen, typeOf = (p) => fs.statfsSync(p).type } = {}) {
   try {
     const key = `${platform}-${arch}`;
     if (!Object.hasOwn(TARGETS, key) || !(Number(process.versions.napi) >= NAPI_VERSION)) return unavailable('unsupported');
@@ -154,11 +180,11 @@ function load({ runtimeDir, release = require('./release.json'), skip = [], ente
       return unavailable('load');
     }
     if (!capable(exported, platform)) return unavailable('unsupported');
-    const disk = Object.freeze(Object.fromEntries(operations(platform).map((name) => [name, exported[name]])));
+    const disk = Object.freeze({ ...Object.fromEntries(operations(platform).map((name) => [name, exported[name]])), verifyVolume: strictVolume(exported.verifyVolume, platform, typeOf) });
     return Object.freeze({ native: 'available', reason: 'ok', digest: found.digest, disk });
   } catch {
     return unavailable('load');
   }
 }
 
-module.exports = { ADDON, NAPI_VERSION, REASONS, TARGETS, check, diskPin, load, operations };
+module.exports = { ADDON, NAPI_VERSION, REASONS, TARGETS, VOLUME_REASON, check, diskPin, load, operations };

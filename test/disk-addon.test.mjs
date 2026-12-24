@@ -119,6 +119,35 @@ test('the volume check passes here, and refuses links, missing items and unusabl
   for (const args of [[], ['a'], [null], [dir, dir]]) code('EINVAL', () => disk.verifyVolume(...args));
 });
 
+test('the volume check leaves a meeting as it was: nothing made, changed or opened for writing', options, () => {
+  const meeting = path.join(tmp(), 'A call');
+  fs.mkdirSync(path.join(meeting, 'media'), { recursive: true });
+  for (const f of ['transcript.md', 'info.json', path.join('media', 'call.mp4')]) fs.writeFileSync(path.join(meeting, f), f);
+  const all = () => ['.', ...fs.readdirSync(meeting, { recursive: true }).sort()].map((f) => {
+    const st = fs.lstatSync(path.join(meeting, f), { bigint: true });
+    return [f, st.ino, st.mode, st.size, st.mtimeNs, st.ctimeNs, st.isFile() ? fs.readFileSync(path.join(meeting, f), 'utf8') : ''];
+  });
+  const before = all();
+  const beside = fs.readdirSync(path.dirname(meeting));
+  const ask = () => {
+    for (const p of [meeting, path.join(meeting, 'transcript.md'), path.join(meeting, 'media')]) assert.equal(disk.verifyVolume(p), undefined);
+    for (const p of [path.join(meeting, 'gone'), `${meeting}/`]) assert.throws(() => disk.verifyVolume(p));
+    assert.deepEqual(all(), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(meeting)), beside);
+  };
+  ask();
+  if (process.platform === 'win32') return;
+  // Also where nothing can be written, so it cannot be trying to.
+  const modes = [meeting, path.join(meeting, 'media')];
+  for (const p of modes) fs.chmodSync(p, 0o500);
+  before.splice(0, before.length, ...all());
+  try {
+    ask();
+  } finally {
+    for (const p of modes) fs.chmodSync(p, 0o700);
+  }
+});
+
 test('a folder does not move into itself, and on Unix that is a bad argument', options, () => {
   const dir = tmp();
   const at = (...n) => path.join(dir, ...n);

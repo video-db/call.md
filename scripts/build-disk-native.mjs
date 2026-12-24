@@ -10,9 +10,10 @@
 // It refuses to start when a source file, the compiler, the linker, the SDK or a library differs
 // from the recipe, or when the recipe has no value for one of them yet. It compiles twice in
 // separate folders and stops unless both results are the same, byte for byte. Then the compiler and linker
-// list every system header and library they read, and the SHA-256 of that list has to be the recipe's too. The output folder
-// gets callmd_disk.node, unsigned, and provenance.json. Signing, the final SHA-256 in release.json and
-// the copy in native/disk/release/ come after, on the release computers.
+// list every system header and library they read, and the SHA-256 of that list has to be the recipe's too. So does
+// the SHA-256 of the result, before signing. Nothing here ever writes a pin. The output folder gets
+// callmd_disk.node, unsigned, and provenance.json. Signing, the final SHA-256 in release.json and the copy in
+// native/disk/release/ come after, on the release computers.
 //
 //   --candidate  Go on where the recipe has no SHA-256 for a tool or library yet, and write down the ones found.
 //           Everything the recipe does say still has to match. The result is marked, and is for a review of
@@ -29,7 +30,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { machineOf } from './lib/disk-package.mjs';
-import { checkLinuxNeeds } from './lib/disk-runtime.mjs';
+import { checkNeeds } from './lib/disk-runtime.mjs';
 
 const require = createRequire(import.meta.url);
 const { TARGETS, diskPin } = require('../recorder/lib/disk-native.js');
@@ -96,7 +97,7 @@ function run(command, args, { env, cwd } = {}) {
 
 /** The pinned tools, SDK files and libraries, checked on this computer. Throws on the first difference. */
 export function checkToolchain(target, { exec = run, digest = sha256, candidate = false, env = process.env } = {}) {
-  const open = openPins(target).filter((pin) => !(candidate && /^((tools|inputs)\..+|reads)\.sha256$/.test(pin)));
+  const open = openPins(target).filter((pin) => !(candidate && /^((tools|inputs)\..+|reads)\.sha256$|^unsigned_sha256$/.test(pin)));
   if (open.length) throw new Error(`the recipe has no verified value for ${open.join(', ')}`);
   if (target.image.runner && env.ImageOS !== target.image.runner) throw new Error(`this is not ${target.image.name}`);
   const found = {};
@@ -187,14 +188,17 @@ export function buildTwice({ key, target, root = ROOT, scratch, sdk = target.sdk
 }
 
 /**
- * The build is the one release.json pins, when it pins one. A new compiler or system image that gives other
- * bytes stops here: only a reviewed change of the pin gets past, and nothing here writes one.
- * The Mac's pins are for the signed files, so its builds are compared after signing.
+ * The build is the one the recipe pins (unsigned), on every computer. Windows and Linux ship it as it is, so
+ * release.json has to pin the same one; the Mac's pins there are for the signed files. A new compiler or system
+ * image that gives other bytes stops here: only a reviewed change of the pin gets past, and nothing here writes one.
+ * Returns what is not pinned yet, in plain words, or null. An open unsigned pin only gets here with --candidate.
  */
-export function checkPinnedDigest(key, digest, pin) {
-  const want = pin.targets[key].sha256;
-  if (key.startsWith('darwin') || want === null) return;
-  if (digest !== want) throw new Error(`this build (${digest}) is not the one release.json pins for ${key} (${want}). A new pin needs a review`);
+export function checkPinnedDigest(key, digest, unsigned, pin) {
+  if (unsigned !== null && digest !== unsigned) throw new Error(`this build (${digest}) is not the one the recipe pins for ${key} (${unsigned}). A new pin needs a review`);
+  const shipped = pin.targets[key].sha256;
+  if (shipped === null) return `release.json pins no final ${key} file yet: no release can be built`;
+  if (!key.startsWith('darwin') && digest !== shipped) throw new Error(`this build (${digest}) is not the one release.json pins for ${key} (${shipped}). A new pin needs a review`);
+  return null;
 }
 
 function main(args) {
@@ -220,8 +224,8 @@ function main(args) {
   const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'callmd-disk-'));
   try {
     const built = buildTwice({ key, target, scratch });
-    if (key === 'linux-x64') checkLinuxNeeds(fs.readFileSync(built.file), NAME);
-    if (!dev) checkPinnedDigest(key, built.digests[0], pin);
+    checkNeeds(fs.readFileSync(built.file), key, NAME);
+    const unpinned = dev ? null : checkPinnedDigest(key, built.digests[0], target.unsigned_sha256, pin);
     const reads = dev ? null : filesRead({ target, work: path.dirname(built.file), sdk: target.sdk, exec: run });
     if (reads && target.reads.sha256 !== null && reads.sha256 !== target.reads.sha256) throw new Error(`the system headers and libraries are not the pinned ones (${reads.sha256}):\n${reads.files.join('\n')}`);
     const inspection = (target.inspect || []).filter((step) => !dev || fs.existsSync(step.path)).map((step) => {
@@ -245,7 +249,7 @@ function main(args) {
       reads, raw_builds: built.digests, inspection,
     };
     fs.writeFileSync(path.join(out, 'provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`);
-    process.stdout.write(`${dev ? 'Development build, never for a release: ' : provenance.open_pins.length ? 'Candidate for a review of its tools, never for a release: ' : 'Built, unsigned: '}${file}\n  raw sha256 ${built.digests[0]} (twice)\n`);
+    process.stdout.write(`${dev ? 'Development build, never for a release: ' : provenance.open_pins.length ? 'Candidate for a review of its tools, never for a release: ' : 'Built, unsigned: '}${file}\n  raw sha256 ${built.digests[0]} (twice)\n${unpinned ? `  ${unpinned}\n` : ''}`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
   }

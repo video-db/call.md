@@ -209,7 +209,8 @@ test('an update that changes only the addon starts offline: the rest is copied f
     const files = snapshot(before);
     assert.equal(c.ask('return C.runtimeState(data).ready;'), false, name);
     // As the first use after the update does it: nothing runs, and nothing can be downloaded.
-    assert.equal(c.ask('return (await C.ensureRecorder(data, { waitMs: 30_000 })).state;', OFFLINE), 'running', `${name}: ${c.installLog()}`);
+    assert.equal(c.ask('return (await C.ensureRecorder(data)).state;', OFFLINE), 'installing', name);
+    assert.ok(await waitFor(c.recorder), `${name}: ${c.installLog()}`);
     const runtime = starts(c.data).at(-1).runtime;
     assert.notEqual(runtime, before);
     assert.equal(runtime, c.ask('return C.runtimeState(data).dir;'));
@@ -235,6 +236,24 @@ test('an update offline on Windows, stopped in the copy, is finished by the next
   assert.ok(!fs.existsSync(path.join(runtime, 'half')), 'a half copy is not built on');
   assert.deepEqual(fs.readFileSync(addonIn(runtime)), program('win32-x64'));
   assert.deepEqual(snapshot(before), files);
+});
+
+test('an update offline from an incomplete runtime fails at once with a clear message', () => {
+  for (const platform of ['darwin', 'win32']) {
+    const c = computer(platform);
+    atPins(() => null, () => c.install());
+    const before = c.state().runtime;
+    fs.rmSync(path.join(before, 'node_modules', 'videodb', 'bin'), { recursive: true });
+    const files = snapshot(before);
+    assert.notEqual(c.install(['--no-launch'], OFFLINE).status, 0);
+    assert.equal(c.state().status, 'failed');
+    const said = c.ask('return await C.ensureRecorder(data);', OFFLINE);
+    assert.equal(said.state, 'failed');
+    assert.match(said.message, /could not be installed: the connection to .* failed\. Check the internet connection/);
+    assert.deepEqual(snapshot(before), files);
+    assert.equal(c.install(['--no-launch', '--force']).status, 0, 'online again');
+    assert.equal(count(c.log(), /^npm ci --/gm), 1, 'only what was missing was downloaded');
+  }
 });
 
 test('other packages are never taken from an earlier runtime', () => {
@@ -293,6 +312,26 @@ test('a repair gives way to a recording that starts meanwhile, and does not coun
   c.install(['--no-launch']);
   assert.equal(c.repair().ok, true, c.installLog());
   await cleanUp(c.data);
+});
+
+test('the starter reads the pins as the scripts do, whole, partly filled or damaged', () => {
+  const L = require(path.join(PLUGIN, 'recorder', 'lib', 'release.js'));
+  const mine = `${process.platform}-${process.arch}`;
+  const edits = {
+    whole: () => {},
+    'none here': (d) => { d.targets[mine].sha256 = null; },
+    'none elsewhere': (d) => { for (const key of Object.keys(d.targets)) if (key !== mine) d.targets[key].sha256 = null; },
+    'another case': (d) => { d.targets[mine].sha256 = 'A'.repeat(64); },
+    'damaged elsewhere': (d) => { for (const key of Object.keys(d.targets)) if (key !== mine) d.targets[key].sha256 = 'zz'; },
+    'no napi': (d) => { delete d.napi; },
+    'something more': (d) => { d.x = 1; },
+    nothing: (d) => { delete d.targets; },
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    const release = readJson(releaseFile);
+    edit(release.disk);
+    assert.equal(B.pinnedDisk('/x', () => J(release)), L.diskIdentity({ release }), name);
+  }
 });
 
 test('the starter picks the runtime the scripts pick: the latest finished repair of its own key', () => {

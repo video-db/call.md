@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { IN_APP, checkArchiveNames, checkProduct, checkSourceTree, machineOf, openInstaller, probeAddon, probeSteps, stageAddon } from '../scripts/lib/disk-package.mjs';
-import { linuxNeeds, macBuild } from '../scripts/lib/disk-runtime.mjs';
+import { checkNeeds, linuxNeeds, macBuild, windowsNeeds } from '../scripts/lib/disk-runtime.mjs';
 import { buildTwice, checkPinnedDigest, checkSources, checkToolchain, filesRead, newestGlibc, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
 import { PLUGIN_PARTS, RELEASE_ONLY, codeToSign } from '../scripts/build-standalone.mjs';
 import { KEYS, program, putAddons, sha256 } from './sim/disk-addons.mjs';
@@ -153,6 +153,9 @@ test('a Linux addon that needs a newer glibc or another library is neither stage
     [{ versions: [] }, /does not say which GLIBC/],
     [{ needed: ['libc.so.6', 'libstdc++.so.6'] }, /needs libc\.so\.6, libstdc\+\+\.so\.6, not libc\.so\.6 alone/],
     [{ needed: ['libgcc_s.so.1'] }, /needs libgcc_s\.so\.1, not/],
+    ...['libc.so.7', 'libc.so.6.1', 'libc.so', 'LIBC.so.6'].map((name) => [{ needed: [name] }, /not libc\.so\.6 alone/]),
+    [{ versions: ['GLIBC_2.33', 'GLIBCXX_3.4'] }, /needs GLIBCXX_3\.4/],
+    ...[[15, 'RPATH'], [29, 'RUNPATH'], [0x7fffffff, 'FILTER'], [0x7ffffffd, 'AUXILIARY'], [0x6ffffefc, 'AUDIT'], [0x6ffffefb, 'DEPAUDIT']].map(([tag, name]) => [{ extras: [tag] }, new RegExp(`has ${name}, which can bring in`)]),
     [{ needed: [] }, /needs no library/],
   ];
   for (const [options, message] of cases) {
@@ -167,24 +170,57 @@ test('a Linux addon that needs a newer glibc or another library is neither stage
     const targets = { ...p.release.disk.targets, [key]: { path: TARGETS[key], sha256: sha256(bytes(key)) } };
     assert.throws(() => checkProduct({ ...p, release: { disk: { ...p.release.disk, targets } } }), message);
   }
-  assert.deepEqual(linuxNeeds(program(key, undefined, { versions: ['GLIBC_2.3.4', 'GLIBC_2.34'] })), { needed: ['libc.so.6'], versions: ['GLIBC_2.3.4', 'GLIBC_2.34'] });
+  assert.deepEqual(linuxNeeds(program(key, undefined, { versions: ['GLIBC_2.3.4', 'GLIBC_2.34'] })), { needed: ['libc.so.6'], versions: ['GLIBC_2.3.4', 'GLIBC_2.34'], extras: [] });
   assert.throws(() => linuxNeeds(program(key).subarray(0, 300)));
 });
 
-test('a build that differs from the pinned one stops, and no script or workflow writes a pin', () => {
-  const pin = structuredClone(RELEASE.disk);
-  for (const key of KEYS) pin.targets[key].sha256 = 'a'.repeat(64);
-  for (const key of ['win32-x64', 'linux-x64']) {
-    checkPinnedDigest(key, 'a'.repeat(64), pin);
-    assert.throws(() => checkPinnedDigest(key, 'b'.repeat(64), pin), /is not the one release\.json pins .*needs a review/);
+test('a Windows addon that needs another DLL is neither staged nor accepted, whatever its pin says', () => {
+  const key = 'win32-x64';
+  const cases = [
+    [{ imports: ['KERNEL32.dll', 'VCRUNTIME140.dll'] }, /needs VCRUNTIME140\.dll, not/],
+    [{ imports: ['kernel32.dll.other.dll'] }, /needs kernel32\.dll\.other\.dll/],
+    [{ imports: ['node.exe', 'KERNEL32.dll'] }, /needs node\.exe/],
+    [{ imports: [] }, /needs no library/],
+    [{ delayed: [] }, /loads nothing at first use/],
+    [{ delayed: ['node.exe', 'WS2_32.dll'] }, /loads node\.exe, WS2_32\.dll at first use/],
+  ];
+  for (const [options, message] of cases) {
+    const { root, release } = source();
+    const bytes = (k) => program(k, undefined, k === key ? options : undefined);
+    const appDir = tmp();
+    fs.mkdirSync(path.join(appDir, 'runtime'));
+    assert.throws(() => stageAddon({ root, release: putAddons(root, release, bytes), key, appDir }), message);
+    assert.equal(fs.existsSync(path.join(appDir, IN_APP)), false);
+    const p = product(key);
+    fs.writeFileSync(p.addon, bytes(key));
+    const targets = { ...p.release.disk.targets, [key]: { path: TARGETS[key], sha256: sha256(bytes(key)) } };
+    assert.throws(() => checkProduct({ ...p, release: { disk: { ...p.release.disk, targets } } }), message);
   }
-  checkPinnedDigest('darwin-arm64', 'b'.repeat(64), pin); // pinned signed, built unsigned
+  checkNeeds(program(key, undefined, { imports: ['advapi32.DLL', 'Kernel32.dll'], delayed: ['NODE.EXE'] }), key, 'it');
+  assert.deepEqual(windowsNeeds(program(key)), { imports: ['KERNEL32.dll', 'ADVAPI32.dll'], delayed: ['node.exe'] });
+  assert.throws(() => checkNeeds(program(key).subarray(0, 600), key, 'it'), /cannot be read/);
+});
+
+test('a build that differs from the pinned one stops, and no script or workflow writes a pin', () => {
+  const [one, two] = ['a'.repeat(64), 'b'.repeat(64)];
+  const { recipe } = readRecipe(ROOT);
+  const pin = structuredClone(RELEASE.disk);
+  for (const key of KEYS) {
+    assert.match(recipe.targets[key].unsigned_sha256, /^[0-9a-f]{64}$/, `${key} is pinned before signing`);
+    pin.targets[key].sha256 = key.startsWith('darwin') ? two : one; // the Mac's are pinned signed
+    assert.equal(checkPinnedDigest(key, one, one, pin), null);
+    assert.throws(() => checkPinnedDigest(key, two, one, pin), new RegExp(`${two}.*is not the one the recipe pins for ${key} \\(${one}\\)\\. A new pin needs a review`));
+  }
+  for (const key of ['win32-x64', 'linux-x64']) assert.throws(() => checkPinnedDigest(key, two, two, pin), /is not the one release\.json pins/);
+  // A pin that is taken out is said, never passed over: the recipe's stops the build, release.json's stops the release.
+  assert.throws(() => checkToolchain({ image: {}, tools: {}, inputs: {}, unsigned_sha256: null }), /no verified value for unsigned_sha256/);
   pin.targets['linux-x64'].sha256 = null;
-  checkPinnedDigest('linux-x64', 'b'.repeat(64), pin);
+  assert.match(checkPinnedDigest('linux-x64', one, one, pin), /pins no final linux-x64 file yet/);
+  assert.deepEqual(openPins(recipe.targets), []);
   const build = fs.readFileSync(path.join(ROOT, 'scripts/build-disk-native.mjs'), 'utf8');
-  assert.match(build, /if \(!dev\) checkPinnedDigest\(key, built\.digests\[0\], pin\);/);
+  assert.match(build, /= dev \? null : checkPinnedDigest\(key, built\.digests\[0\], target\.unsigned_sha256, pin\);/);
   assert.deepEqual([...build.matchAll(/(?:writeFileSync|copyFileSync)\(([^\n]*)/g)].map((m) => m[1]), ['built.file, file);', "path.join(out, 'provenance.json'), `${JSON.stringify(provenance, null, 2)}\\n`);"], 'only into the output folder');
-  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, '.github/workflows/disk-addon.yml'), 'utf8'), /git (add|commit|push)|continue-on-error|\|\| true/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, '.github/workflows/disk-addon.yml'), 'utf8'), /git (add|commit|push)|continue-on-error|\|\| true|--candidate|--dev/);
 });
 
 test('an archive is refused before it is unpacked when a name is in it twice or leads out of it', () => {
@@ -419,7 +455,10 @@ test('a Linux build that needs a newer glibc than the app does is refused', () =
 
 test('the workflow that builds Windows and Linux can only read the source', () => {
   const text = fs.readFileSync(path.join(ROOT, '.github/workflows/disk-addon.yml'), 'utf8').replaceAll('\r\n', '\n');
-  assert.match(text, /^on:\n {2}pull_request:\n {4}paths: \['native\/\*\*', '\.github\/workflows\/disk-addon\.yml'\]\n/m);
+  // Also when only a pin, the build or its checks change.
+  const [, on] = /^on:\n([\s\S]*?)^permissions:/m.exec(text);
+  const watched = ['native/**', '.github/workflows/disk-addon.yml', 'recorder/lib/release.json', 'recorder/lib/disk-native.js', 'scripts/build-disk-native.mjs', 'scripts/lib/disk-*', 'test/disk-addon.test.mjs', 'test/disk-package.test.mjs', 'test/sim/disk-addons.mjs'];
+  assert.equal(on, `  pull_request:\n    paths:\n${watched.map((p) => `      - '${p}'\n`).join('')}`);
   assert.match(text, /^permissions:\n {2}contents: read\n/m);
   assert.equal(text.match(/permissions:/g).length, 1);
   assert.doesNotMatch(text, /secrets|workflow_dispatch|pull_request_target|cache/i);

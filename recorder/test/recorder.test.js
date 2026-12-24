@@ -18,7 +18,7 @@ const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { parseIndex, updateIndex } = require('../lib/export-md');
-const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
+const { holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -1713,11 +1713,11 @@ test('a capture that stops answering times out, so pause cannot hang, and a seco
 
 // Every write of an event fails with this error (all of them, or the ones that match) until the returned release() is called.
 function holdEvents(t, code, match = /./) {
-  const real = fs.appendFileSync;
-  const held = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
-    if (String(file).endsWith('events.jsonl') && match.test(String(data))) throw Object.assign(new Error('held'), { code, syscall: 'open' });
-    return real(file, data, ...rest);
-  });
+  const calls = process.env.CALL_MD_MEETINGS_DIR; // of this test, with its one call
+  const held = holdLog(t, () => {
+    const ids = fs.readdirSync(calls).filter((name) => P.isMeetingId(name));
+    return ids.length === 1 ? path.join(calls, ids[0]) : null;
+  }, { code, match });
   return () => held.mock.restore();
 }
 const marksOf = (m) => eventsOf(m).filter((e) => ['paused', 'resumed', 'muted'].includes(e.t));
@@ -1922,12 +1922,7 @@ test('marks that cannot be written even at Stop leave a warning, and nothing is 
 test('a mark after a line that was cut short by a full disk is still read', async (t) => {
   const ctx = setup({ timing: { eventRetryMs: 20 } });
   const m = await started(ctx);
-  const real = fs.appendFileSync;
-  const cut = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
-    if (!String(file).endsWith('events.jsonl')) return real(file, data, ...rest);
-    if (cut.mock.callCount() === 0) real(file, String(data).slice(0, 12), ...rest);
-    throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'write' });
-  });
+  const cut = holdLog(t, () => m.dir, { code: 'ENOSPC', cut: 12 });
   await ctx.rec.setMuted('me', true);
   cut.mock.restore();
   await until(() => marksOf(m).length === 1, 1000, 'the mark');

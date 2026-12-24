@@ -25,7 +25,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { trayMenu, sendingLine, flatItems } = require('../lib/menus');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const FAST = {
@@ -460,11 +460,7 @@ for (const later of ['in the same session', 'in the same session, with its video
     await tick(30);
     const m = first.rec.m;
     const c = client();
-    const append = fs.appendFileSync;
-    const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
-      if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
-      return append(file, ...rest);
-    });
+    const held = holdLog(t, () => m.dir);
     await first.rec.setMuted('me', true);
     await tick(1100);
     const began = performance.now();

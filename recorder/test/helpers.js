@@ -7,6 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
+const assert = require('node:assert/strict');
 
 /**
  * No test ever writes to the real ~/Call.md: every test file that loads this
@@ -900,4 +901,43 @@ async function until(check, ms = 2000, what = 'the condition') {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };
+/**
+ * Refuses what is written into one call's events.jsonl, through the very file Call.md has opened for it. No other file
+ * is touched. dir: gives the call's folder once it is known. match: only these lines. cut: how much of the first
+ * refused write still gets in. restore() fails when nothing was ever refused, so a hold that misses can't pass.
+ */
+function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
+  const { openSync, closeSync, writeFileSync } = fs;
+  const opened = new Set();
+  let folder = null, refused = 0;
+  const ours = (file) => typeof file === 'string' && path.basename(file) === 'events.jsonl' && Boolean(folder ??= dir()) &&
+    fs.realpathSync.native(path.dirname(file)) === fs.realpathSync.native(folder);
+  const mocks = [
+    t.mock.method(fs, 'openSync', (file, ...rest) => {
+      const fd = openSync(file, ...rest);
+      if (ours(file)) opened.add(fd);
+      return fd;
+    }),
+    t.mock.method(fs, 'closeSync', (fd) => {
+      opened.delete(fd);
+      return closeSync(fd);
+    }),
+    t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
+      if (!opened.has(file) || !match.test(String(data))) return writeFileSync(file, data, ...rest);
+      if (cut && !refused) writeFileSync(file, String(data).slice(0, cut), ...rest);
+      refused++;
+      throw Object.assign(new Error('held'), { code, syscall: 'write' });
+    }),
+  ];
+  return {
+    mock: {
+      callCount: () => refused,
+      restore() {
+        for (const { mock } of mocks) mock.restore();
+        assert.ok(refused > 0, 'a write into the log was refused');
+      },
+    },
+  };
+}
+
+module.exports = { holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };

@@ -287,8 +287,14 @@ function meetingDir(dataDir, meetingId) {
   return userPath(path.join(meetingsRoot(), meetingId));
 }
 
+// The old deletions/ records do not bind a capture's files or assets.
+// Never admit them as tombstone checkpoints, even for a matching id.
+function deletionDir(dataDir) {
+  return userPath(path.join(dataDir, 'deletions-v2'));
+}
+
 function deletionFile(dataDir, id) {
-  return userPath(path.join(dataDir, 'deletions', hash('sha256', id) + '.json'));
+  return path.join(deletionDir(dataDir), hash('sha256', id) + '.json');
 }
 
 function deletionFolder(id) {
@@ -421,6 +427,7 @@ module.exports = {
   meetingDir,
   callReadFlags,
   readCallFile,
+  deletionDir,
   deletionFile,
   deletionFolder,
   meetingRelPath,

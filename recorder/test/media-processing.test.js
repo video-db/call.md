@@ -2510,6 +2510,36 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
   }
 }
 
+test('Delete ignores legacy journals on launch and reconnect and requires fresh confirmation', async t => {
+  const f = actionFixture(t, 'title');
+  const info = { ...f.read(), title: 'RC 2.2.1 test legacy journal' };
+  store.writeJson(f.info, info);
+  const legacy = path.join(f.rec.d.dataDir, 'deletions', require('node:crypto').hash('sha256', id) + '.json');
+  store.writeJson(legacy, {
+    id, identity: JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]),
+    owner: info.media_owner, step: 'media', removed: [],
+  });
+  const original = fs.readFileSync(legacy);
+  const next = f.make();
+  const resumed = [];
+  next.resumeMeeting = call => { resumed.push(call); };
+  next.resumeExportPolls({ resumeDeletions: true });
+  next.deletes.retry();
+  await Promise.all(next.deletes.running.values());
+  assert.deepEqual(resumed, [id]);
+  assert.deepEqual(f.requests, []);
+  assert.equal(next.deletes.state(id), undefined);
+  const rows = next.deletes.rows(await require('../lib/app-data').listCalls(next.d.dataDir));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].deletion, undefined);
+  assert.equal(rows[0].title, info.title);
+  assert.ok(!(await next.deletes.start(id, false)).accepted);
+  assert.deepEqual(f.requests, []);
+  assert.ok((await next.deletes.start(id, true, { proof: rows[0].deleteProof })).ok);
+  assert.deepEqual(f.requests, [['deleteAsset', 'a1', video.videoId]]);
+  assert.deepEqual(fs.readFileSync(legacy), original);
+});
+
 test('Launch skips deletion journals and still resumes saved calls by default', t => {
   const f = actionFixture(t, 'title');
   const resumed = [];
@@ -3032,7 +3062,7 @@ for (const restart of [false, true]) for (const change of ['added', 'replaced'])
     fs.writeFileSync(target, 'personal');
     f.replies.deleteAsset = undefined;
     const rec = restart ? f.make() : f.rec;
-    if (restart) rec.resumeExportPolls();
+    if (restart) rec.resumeExportPolls({ resumeDeletions: true });
     else rec.deletes.retry();
     await until(() => !rec.deletes.running.has(id));
     assert.ok(rec.deletes.state(id));
@@ -3059,7 +3089,7 @@ test('Delete verifies the directory before suppressing or aborting a replacement
   next.writing.set(id, { abort() { aborted = true; } });
   const resumed = [];
   next.resumeMeeting = call => { resumed.push(call); };
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   assert.deepEqual(resumed, [id]);
   assert.equal(aborted, false);
   next.writing.delete(id);
@@ -3164,7 +3194,7 @@ test('Delete releases a replacement after a delayed journal probe without delayi
   });
   const resumed = [];
   next.resumeMeeting = call => { resumed.push(call); };
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   assert.deepEqual(resumed, [other]);
   assert.equal(next.deletes.rowState(id), undefined);
   await until(() => next.deletes.delayed.has(journal));
@@ -3200,7 +3230,7 @@ test('Delete binds the video before a crash immediately after confirmation', asy
   const replacement = { ...original, export: { ...original.export, video_id: 'other-video' } };
   store.writeJson(f.info, replacement);
   const next = f.make();
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   await Promise.all(next.deletes.running.values());
   assert.deepEqual(removed(f), []);
   assert.deepEqual(f.read(), replacement);
@@ -3220,7 +3250,7 @@ for (const restart of [false, true]) {
     assert.equal(fs.readFileSync(frozen(f), 'utf8'), before);
     f.replies.deleteAsset = undefined;
     const rec = restart ? f.make() : f.rec;
-    if (restart) rec.resumeExportPolls();
+    if (restart) rec.resumeExportPolls({ resumeDeletions: true });
     else await rec.deletes.start(id);
     await Promise.all(rec.deletes.running.values());
     assert.deepEqual(removed(f), [video.videoId, video.videoId]);
@@ -3282,7 +3312,7 @@ test('Delete keeps verified notes read-only on permanent media failure and relau
   assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
   const next = f.make();
   next.pages.fetch = f.rec.pages.fetch;
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   await Promise.all(next.deletes.running.values());
   const notes = next.deletes.detail(id);
   assert.equal(next.deletes.rows([])[0].deletion, 'media');
@@ -3353,7 +3383,7 @@ for (const boundary of ['page', 'media', 'asset', 'local']) {
     const next = f.make();
     let pages = 0;
     next.pages.fetch = async () => { pages++; return new Response(null, { status: 204 }); };
-    next.resumeExportPolls();
+    next.resumeExportPolls({ resumeDeletions: true });
     await Promise.all(next.deletes.running.values());
     assert.equal(pages, boundary === 'page' ? 1 : 0);
     assert.deepEqual(removed(f), boundary === 'local' ? [] : boundary === 'asset' ? [asset.assetId] : [video.videoId, asset.assetId]);

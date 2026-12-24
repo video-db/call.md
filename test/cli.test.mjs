@@ -200,7 +200,7 @@ test('Offline refresh respects prepared', () => {
   const data = tmp();
   const { id, dir } = meeting(data, { id: '2026-10-30-1030-sample', title: 'Sample', startedAt: '2026-10-30T05:00:00Z' });
   const file = path.join(dir, 'info.json');
-  const journal = path.join(data, 'deletions', createHash('sha256').update(id).digest('hex') + '.json');
+  const journal = path.join(data, 'deletions-v2', createHash('sha256').update(id).digest('hex') + '.json');
   fs.mkdirSync(path.dirname(journal), { mode: 0o700 });
   fs.writeFileSync(journal, JSON.stringify({ id, phase: 'prepared' }), { mode: 0o600 });
   for (const extra of [{}, { page_creation: { page: 'other' } }]) {

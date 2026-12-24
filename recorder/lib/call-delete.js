@@ -108,7 +108,7 @@ class CallDeletes {
   constructor(rec) {
     this.rec = rec;
     this.attempt = 0;
-    this.dir = path.join(rec.d.dataDir, 'deletions');
+    this.dir = P.deletionDir(rec.d.dataDir);
     this.views = new Map();
     this.heldRows = new Map();
     this.pending = new Map();

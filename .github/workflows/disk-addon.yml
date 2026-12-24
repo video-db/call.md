@@ -14,8 +14,8 @@ jobs:
         include:
           - { target: win32-x64, os: windows-2022 }
           - { target: linux-x64, os: ubuntu-24.04 }
-          # The earlier image, only to compare: its build is a development one and never ships.
-          - { target: linux-x64, os: ubuntu-22.04, dev: true }
+          # The newest image, only to compare: its build is a development one and never ships.
+          - { target: linux-x64, os: ubuntu-26.04, dev: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:

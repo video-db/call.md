@@ -1115,8 +1115,25 @@ for (const what of ['mix', 'clip']) for (const code of ['EBUSY', 'EISDIR']) {
       return read(file, ...args);
     });
     const ask = () => what === 'clip' ? f.rec.clip({ meeting: id, start: '00:20', end: '01:20' }) : f.rec.checkExport(id);
-    const waiting = await ask();
-    assert.equal(waiting.status, 'pending');
+    // One try a check, and an answer at once: only the next check tries again.
+    const reads = () => held.mock.calls.filter(call => call.arguments[0] === events).length;
+    let waiting;
+    for (let i = 1; i <= 2; i++) {
+      const began = performance.now();
+      waiting = await ask();
+      assert.ok(performance.now() - began < 1000, 'it does not wait for the file');
+      assert.equal(reads(), i);
+      assert.equal(waiting.status, 'pending');
+    }
+    if (what === 'mix') {
+      const start = t.mock.method(f.rec, 'startMix');
+      t.mock.method(f.rec.pages, 'update', () => {});
+      const began = performance.now();
+      await f.rec.review(id, { open: false, spend: false });
+      assert.ok(performance.now() - began < 1000, 'opening the call does not wait for it either');
+      assert.equal(start.mock.callCount(), 1);
+      assert.deepEqual([...f.rec.exportPolls.keys()], [id], 'the one check that goes on');
+    }
     if (what === 'clip') assert.equal(waiting.message, "The clip isn't ready yet. Ask again in a moment.");
     assert.equal(sent.length, 0, 'nothing is made without them');
     assert.ok(logged.mock.calls.some(({ arguments: [, , extra] }) => extra?.error === code));

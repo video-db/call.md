@@ -449,9 +449,10 @@ test('signed out at the next launch: no capture process is started, and the file
   await again.rec.shutdown();
 });
 
-for (const later of ['in the same session', 'at the next launch', 'at the next launch, after a last try at Quit', 'with another call in its folder']) {
+for (const later of ['in the same session', 'in the same session, with its video reported before that', 'at the next launch', 'at the next launch, after a last try at Quit', 'with another call in its folder']) {
   test(`a call whose event log stays held through Stop: the capture stops, Stop is short, and the rest follows ${later}`, async (t) => {
     const atQuit = later.endsWith('Quit');
+    const reported = later.endsWith('before that');
     const first = setup({ timing: { eventRetryMs: atQuit ? 60_000 : 20 } }); // Stop's own waits are the real ones
     t.after(() => first.rec.shutdown());
     first.rec.start({ title: 'Held log' });
@@ -478,6 +479,13 @@ for (const later of ['in the same session', 'at the next launch', 'at the next l
     c.fileReady({ durationSeconds: 600 });
     await tick(150);
     assert.equal(infoOf(m.dir).status, 'recording', 'not finished while the log is held');
+    if (reported) {
+      const before = Object.fromEntries(fs.readdirSync(m.dir).map((name) => [name, fs.readFileSync(path.join(m.dir, name), 'utf8')]));
+      for (let i = 0; i < 2; i++) c.delivered({ sessionId: 'cap-1', videoId: 'm-held' });
+      await tick(150);
+      assert.deepEqual(Object.fromEntries(fs.readdirSync(m.dir).map((name) => [name, fs.readFileSync(path.join(m.dir, name), 'utf8')])), before, 'nothing is written yet');
+      assert.ok(first.rec.delivery.job('cap-1'), 'and the video is not forgotten');
+    }
     let rec = first.rec;
     let sender = c;
     if (later.startsWith('at the next launch')) {
@@ -507,6 +515,10 @@ for (const later of ['in the same session', 'at the next launch', 'at the next l
       assert.deepEqual(fs.readdirSync(m.dir), ['info.json']);
       assert.equal(fs.readFileSync(path.join(m.dir, 'info.json'), 'utf8'), other);
       return;
+    } else if (reported) {
+      held.mock.restore();
+      await until(() => infoOf(m.dir).export?.status === 'ready' && !first.rec.delivery.job('cap-1'), 3000, 'the recording');
+      assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
     } else {
       held.mock.restore();
       await until(() => relays(c).length === 1, 2000, 'the token for the file');
@@ -515,12 +527,14 @@ for (const later of ['in the same session', 'at the next launch', 'at the next l
       assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
       assert.equal(first.notes.filter((n) => /closed while recording/.test(n.body)).length, 0);
     }
-    assert.equal(infoOf(m.dir).status, 'processing');
+    assert.equal(infoOf(m.dir).status, reported ? 'complete' : 'processing');
     for (const file of ['transcript.md', 'metrics.md', 'summary.md']) assert.ok(fs.existsSync(path.join(m.dir, file)), file);
-    sender.delivered({ sessionId: 'cap-1', videoId: 'm-held' });
+    if (!reported) sender.delivered({ sessionId: 'cap-1', videoId: 'm-held' });
     await until(() => infoOf(m.dir).export.status === 'ready', 2000, 'the recording');
     assert.equal(infoOf(m.dir).export.video_id, 'm-held');
-    assert.equal(eventsIn(m.dir).filter((e) => e.t === 'ended').length, 1);
+    await tick(50);
+    const order = eventsIn(m.dir).map((e) => e.t).filter((kind) => ['muted', 'ended', 'exported'].includes(kind));
+    assert.deepEqual(order, [...(later === 'at the next launch' ? [] : ['muted']), 'ended', 'exported'], 'the recording comes last, each once');
   });
 }
 

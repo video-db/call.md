@@ -372,6 +372,71 @@ test('signed out at the next launch: no capture process is started, and the file
   await again.rec.shutdown();
 });
 
+for (const later of ['in the same session', 'at the next launch', 'with another call in its folder']) {
+  test(`a call whose event log stays held through Stop: the capture stops, Stop is short, and the rest follows ${later}`, async (t) => {
+    const first = setup({ timing: { eventRetryMs: 20 } }); // Stop's own waits are the real ones
+    t.after(() => first.rec.shutdown());
+    first.rec.start({ title: 'Held log' });
+    await first.rec.startPromise;
+    await tick(30);
+    const m = first.rec.m;
+    const c = client();
+    const append = fs.appendFileSync;
+    const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
+      if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return append(file, ...rest);
+    });
+    await first.rec.setMuted('me', true);
+    await tick(1100);
+    const began = performance.now();
+    const stop = await first.rec.stop('user');
+    const took = performance.now() - began;
+    assert.equal(stop.saved, false);
+    assert.equal(first.rec.status, 'idle');
+    assert.deepEqual(c.capturing(), { mic: false, system_audio: false });
+    assert.ok(did(c, 'stop'), 'the capture was told to stop');
+    assert.equal(FakeCaptureClient.files[0].stage, 'finalizing', 'and is closing its file');
+    assert.ok(took < 3000, `Stop took ${Math.round(took)} ms, of which at most 1500 for the log`);
+    c.fileReady({ durationSeconds: 600 });
+    await tick(150);
+    assert.equal(infoOf(m.dir).status, 'recording', 'not finished while the log is held');
+    let rec = first.rec;
+    let sender = c;
+    if (later === 'at the next launch') {
+      await first.rec.shutdown();
+      held.mock.restore();
+      rec = setup({ dataDir: first.dataDir, keepCapture: true }).rec;
+      t.after(() => rec.shutdown());
+      assert.deepEqual(rec.resumeExportPolls(), [m.id]);
+      await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+      sender = client();
+    } else if (later === 'with another call in its folder') {
+      fs.renameSync(m.dir, `${m.dir}-moved`);
+      fs.mkdirSync(m.dir);
+      const other = JSON.stringify({ meeting_id: m.id, title: 'Another', status: 'recording', started_at: new Date().toISOString(), capture_session_id: 'cap-other' });
+      fs.writeFileSync(path.join(m.dir, 'info.json'), other);
+      held.mock.restore();
+      await tick(100);
+      assert.deepEqual(fs.readdirSync(m.dir), ['info.json']);
+      assert.equal(fs.readFileSync(path.join(m.dir, 'info.json'), 'utf8'), other);
+      return;
+    } else {
+      held.mock.restore();
+      await until(() => relays(c).length === 1, 2000, 'the token for the file');
+      const events = eventsIn(m.dir);
+      assert.deepEqual(events.filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t), ['muted', 'ended'], 'with the mark, once');
+      assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
+      assert.equal(first.notes.filter((n) => /closed while recording/.test(n.body)).length, 0);
+    }
+    assert.equal(infoOf(m.dir).status, 'processing');
+    for (const file of ['transcript.md', 'metrics.md', 'summary.md']) assert.ok(fs.existsSync(path.join(m.dir, file)), file);
+    sender.delivered({ sessionId: 'cap-1', videoId: 'm-held' });
+    await until(() => infoOf(m.dir).export.status === 'ready', 2000, 'the recording');
+    assert.equal(infoOf(m.dir).export.video_id, 'm-held');
+    assert.equal(eventsIn(m.dir).filter((e) => e.t === 'ended').length, 1);
+  });
+}
+
 test('Call.md itself closed mid-call: the meeting is recovered, waits for its file instead of a mix, and says the recording stopped early [FILE-24]', async () => {
   const first = setup();
   first.rec.start({ title: 'Cut short' });

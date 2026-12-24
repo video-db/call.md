@@ -2377,6 +2377,7 @@ class Recorder {
       eventsHeld: false,
       eventPart: false, // a failed write may have left part of a line
       finished: false, // Stop is done with the call's files
+      finishLate: false, // Stop could not write the last events: the call is finished when they are written
       captureQueue: Promise.resolve(), // pause, resume and mute reach the capture one command at a time
       captureFailures: 0,
       captureDown: false, // the capture process ended; a restart is under way
@@ -2795,11 +2796,11 @@ class Recorder {
         this.delivery.retryStop(m.captureSessionId, { ended_at, duration_sec, muted_spans, watchers });
       }
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: String(error) });
-      if (m.unwritten.length) this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length });
+      // Their retries go on. Once they are written the call is finished from its events, as a launch would.
+      m.finishLate = m.unwritten.length > 0;
+      if (m.finishLate) this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length });
     } finally {
-      m.finished = true;
-      clearTimeout(m.eventTimer);
-      m.unwritten = [];
+      m.finished = !m.finishLate;
       try {
         store.writeJson(this.paths.current, {});
       } catch (error) {
@@ -3245,7 +3246,14 @@ class Recorder {
     clearTimeout(m.eventTimer);
     m.eventTimer = null;
     if (!m.dir) m.unwritten = []; // a start that failed: its folder is gone
+    let unfinished = null;
     try {
+      if (m.finishLate && !(unfinished = this.unfinishedInfo(m))) {
+        m.finishLate = false;
+        m.finished = true;
+        m.unwritten = [];
+        return null;
+      }
       while (m.unwritten.length) {
         store.appendLine(path.join(m.dir, 'events.jsonl'), m.unwritten[0], { afterPart: m.eventPart });
         m.eventPart = false;
@@ -3265,7 +3273,25 @@ class Recorder {
     }
     if (m.eventsHeld) this.log('info', 'the waiting events of the recording were written');
     m.eventsHeld = false;
+    if (m.finishLate) {
+      m.finishLate = false;
+      m.finished = true;
+      try {
+        this.resumeMeeting(m.id, 0, unfinished);
+      } catch (error) {
+        this.log('warn', 'could not finish the recording after its events', { error: error.code || error.name }); // the next launch does
+      }
+    }
     return null;
+  }
+
+  /** After Stop: the call's record while the folder still holds this call, not finished; null otherwise. Throws while the record is held. */
+  unfinishedInfo(m) {
+    if (this.closed) return null;
+    const info = store.readInfo(this.pages.file(m.id));
+    if (info === store.READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+    const same = info?.status === 'recording' && info.capture_session_id === m.info.capture_session_id && info.started_at === m.info.started_at;
+    return same ? info : null;
   }
 
   saveInfo(m) {

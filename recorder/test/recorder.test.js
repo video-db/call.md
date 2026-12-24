@@ -1809,7 +1809,7 @@ test('marks that wait are written at Stop, in order and before "ended"', async (
   await ctx.rec.shutdown();
 });
 
-test('marks that cannot be written even at Stop leave a warning, and nothing is written after Stop', async (t) => {
+test('marks that cannot be written even at Stop leave a warning, and nothing is written once Call.md quits', async (t) => {
   const ctx = setup({ timing: { eventRetryMs: 10, eventStopMs: [5, 5] } });
   const m = await started(ctx);
   const release = holdEvents(t, 'EBUSY');
@@ -1820,11 +1820,11 @@ test('marks that cannot be written even at Stop leave a warning, and nothing is 
   const [line] = ctx.logs.filter((l) => l.msg === 'events of the recording could not be written');
   assert.deepEqual(line, { level: 'warn', msg: 'events of the recording could not be written', count: line.count });
   assert.ok(line.count >= 2);
+  await ctx.rec.shutdown();
   release();
   const size = fs.statSync(path.join(m.dir, 'events.jsonl')).size;
   await tick(60);
   assert.equal(fs.statSync(path.join(m.dir, 'events.jsonl')).size, size);
-  await ctx.rec.shutdown();
 });
 
 test('a mark after a line that was cut short by a full disk is still read', async (t) => {

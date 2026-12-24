@@ -538,7 +538,7 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
     enabled: () => state.added.codex, save: (on) => context.trySettings({ local_mcp: { codex: on } }),
     revokeGrant: () => pin.revoke('codex'),
   });
-  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpCopyPath', 'isLocalMcpCopy', 'removeLocalMcpCopy', 'localMcpFiles', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
+  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpCopyPath', 'removeLocalMcpCopy', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
   const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
   return { seen, pin, tokens, state, dir, act, env, context };
 }
@@ -595,7 +595,7 @@ test('Connect, run: Add gives the Claude app its own token in its own copy of th
 async function addedClaude() {
   const r = pageRun();
   const { mcpbFiles } = await import('../../scripts/build-mcpb.mjs');
-  const { files } = mcpbFiles();
+  const { files } = mcpbFiles(undefined, { version: '2.2.0' });
   fs.writeFileSync(r.context.LOCAL_MCPB, r.context.Diagnostics.zip(files));
   const add = () => r.act({ type: 'local-mcp-add', app: 'claude' });
   const off = () => r.act({ type: 'local-mcp-off', app: 'claude' });
@@ -652,13 +652,69 @@ for (const kind of ['no revocation', 'different token', 'unrelated file', 'modif
   });
 }
 
-test('Claude Turn off recognizes the generated copy after an app update', async () => {
-  const r = await addedClaude();
+async function updateClaudeBundle(r) {
   const { mcpbFiles } = await import('../../scripts/build-mcpb.mjs');
   const { files } = mcpbFiles(undefined, { version: '2.2.1' });
   fs.writeFileSync(r.context.LOCAL_MCPB, r.context.Diagnostics.zip(files));
+  r.context.localMcpTokens = LM.createTokens({ file: path.join(r.dir, 'local-mcp.json') });
+}
+
+test('Claude Turn off recognizes the generated copy after an app update', async () => {
+  const r = await addedClaude();
+  r.tokens.issue('codex');
+  r.tokens.revoke('codex');
+  await updateClaudeBundle(r);
   assert.equal((await r.off()).ok, true);
   assert.equal(fs.existsSync(r.copy), false);
+});
+
+test('Claude Add again replaces the previous archive digest after an app update', async () => {
+  const r = await addedClaude();
+  await updateClaudeBundle(r);
+  assert.equal((await r.add()).ok, true);
+  assert.ok(r.installedToken() === r.token);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(fs.existsSync(r.copy), false);
+});
+
+test('Claude Turn off after an update revokes access but preserves an edited extension', async () => {
+  const r = await addedClaude();
+  r.pin.set(ID, 'claude');
+  const files = r.context.Diagnostics.unzip(fs.readFileSync(r.copy));
+  files.LICENSE = Buffer.from('replacement');
+  const edited = r.context.Diagnostics.zip(files);
+  fs.writeFileSync(r.copy, edited);
+  await updateClaudeBundle(r);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(r.tokens.who(r.token), null);
+  assert.equal(r.pin.get('claude'), null);
+  assert.equal(r.state.added.claude, false);
+  assert.ok(fs.readFileSync(r.copy).equals(edited));
+});
+
+test('Claude Add rolls back when the saved digest cannot be read back', async () => {
+  const r = pageRun();
+  const file = path.join(r.dir, 'local-mcp.json');
+  r.context.localMcpTokens = LM.createTokens({
+    file, write: (path, value) => {
+      const saved = { ...value };
+      delete saved.claudeCopy;
+      r.context.store.writeJson(path, saved);
+    },
+  });
+  assert.equal((await r.act({ type: 'local-mcp-add', app: 'claude' })).ok, false);
+  assert.equal(r.tokens.get('claude'), null);
+  assert.equal(r.seen.openedPath.length, 0);
+  assert.equal(fs.existsSync(path.join(r.dir, 'extension', 'call-md.mcpb')), false);
+});
+
+test('Claude Turn off preserves a legacy copy without a saved digest', async () => {
+  const r = await addedClaude();
+  fs.writeFileSync(path.join(r.dir, 'local-mcp.json'), JSON.stringify({ claude: r.token }));
+  await updateClaudeBundle(r);
+  assert.equal((await r.off()).ok, true);
+  assert.equal(r.tokens.who(r.token), null);
+  assert.ok(fs.existsSync(r.copy));
 });
 
 function busyCopy(r, onAttempt) {

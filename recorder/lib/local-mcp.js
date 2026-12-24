@@ -86,16 +86,18 @@ function createPin({ now = Date.now } = {}) {
  * back, so a caller never reports a change that didn't happen.
  */
 function createTokens({ file, read = readJsonStrict, write = (f, v) => store.writeJson(f, v) } = {}) {
+  const copyDigest = (token, bytes) => crypto.createHmac('sha256', token).update(bytes).digest('hex');
   const load = () => {
     const v = read(file);
     const out = {};
     if (v && typeof v === 'object') for (const a of ASSISTANTS) if (typeof v[a] === 'string' && /^[0-9a-f]{48}$/.test(v[a])) out[a] = v[a];
+    if (out.claude && typeof v.claudeCopy === 'string' && /^[0-9a-f]{64}$/.test(v.claudeCopy)) out.claudeCopy = v.claudeCopy;
     return out;
   };
   const save = (next) => {
     write(file, next);
     const back = load();
-    if (ASSISTANTS.some((a) => (back[a] || null) !== (next[a] || null))) throw new Error('the tokens file was not saved');
+    if (back.claudeCopy !== next.claudeCopy || ASSISTANTS.some((a) => back[a] !== next[a])) throw new Error('the tokens file was not saved');
   };
   return {
     /** That assistant's token: the one it has, or a new one. */
@@ -107,7 +109,13 @@ function createTokens({ file, read = readJsonStrict, write = (f, v) => store.wri
       save(next);
       return next[who];
     },
+    rememberClaudeCopy(token, bytes) {
+      const all = load();
+      if (!all.claude || all.claude !== token) throw new Error('the Claude connection changed');
+      save({ ...all, claudeCopy: copyDigest(token, bytes) });
+    },
     get(who) {
+      if (!ASSISTANTS.includes(who)) return null;
       try {
         return load()[who] || null;
       } catch {
@@ -116,15 +124,19 @@ function createTokens({ file, read = readJsonStrict, write = (f, v) => store.wri
     },
     /** That assistant's token or null, read strictly: throws when the file can't be read, so a change can stop first. */
     current(who) {
+      if (!ASSISTANTS.includes(who)) return null;
       return load()[who] || null;
     },
     revoke(who) {
+      if (!ASSISTANTS.includes(who)) return;
       const all = load();
       if (!all[who]) return;
       const next = { ...all };
       delete next[who];
+      if (who === 'claude') delete next.claudeCopy;
       save(next);
-      return all[who]; // Only a successful revocation identifies the extension copy to remove.
+      // Only a confirmed revocation can authorize deletion of the exact archive made by Add.
+      if (who === 'claude' && all.claudeCopy) return bytes => copyDigest(all.claude, bytes) === all.claudeCopy;
     },
     /** Whose token this is, or null (also when the file can't be read). Compared in constant time. */
     who(token) {

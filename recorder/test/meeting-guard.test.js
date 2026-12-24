@@ -265,3 +265,22 @@ test('metadata writers and the offline CLI use guarded commits, including mixed 
     if (name === 'cli') assert.deepEqual([...code.matchAll(/store\.writeJson\(([^,]+),/g)].map(m => m[1]), ['L.upcoming']);
   }
 });
+
+test('identical private Markdown can skip replacement and every changed file is synced', t => {
+  const { a } = setup();
+  const sync = t.mock.method(fs, 'fsyncSync');
+  const write = (name, data) => {
+    const start = sync.mock.callCount();
+    G.withMutation(A, c => G.replace(c, path.join(a.dir, name), data, () => G.check(c)));
+    return sync.mock.callCount() - start;
+  };
+  const durable = write('info.json', '{}');
+  assert.equal(durable, process.platform === 'win32' ? 2 : 5);
+  for (const file of [G.MARKER + '.stage', 'page-ack.json', 'summary.md']) assert.equal(write(file, '{}'), durable);
+  for (const file of ['transcript.md', 'metrics.md', 'coach-review.md']) {
+    assert.equal(write(file, 'first'), durable);
+    // Windows rewrites to re-establish the private inherited ACL.
+    assert.equal(write(file, 'first'), process.platform === 'win32' ? durable : 0);
+    assert.equal(write(file, 'changed'), durable);
+  }
+});

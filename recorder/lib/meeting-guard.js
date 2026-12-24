@@ -149,10 +149,22 @@ function sweepStages(id, capture) {
   return true;
 }
 
+const markdownViews = new Set(['transcript.md', 'metrics.md', 'coach-review.md']);
+
 // Never admit an unbound directory to the sweep. No private payload bytes
 // exist until both the record and the directory move have been verified.
 function replace(c, file, data, before, capture = c.source, intent = false) {
   if (active.get(c.key) !== c || !capture) fail();
+  // Skip only byte-identical private Markdown. On Windows, rewrite to
+  // establish the owner-only ACL through the private staging directory.
+  const view = !intent && markdownViews.has(path.basename(file)) && fingerprint(path.dirname(file)) === c.source;
+  const existing = view ? stat(file) : null;
+  if (existing?.isFile() && existing.nlink === 1n && process.platform !== 'win32' &&
+      existing.uid === BigInt(process.getuid()) && !(existing.mode & 0o077n) &&
+      fs.readFileSync(file).equals(Buffer.from(data))) {
+    before();
+    return;
+  }
   const nonce = randomUUID();
   const temp = path.join(c.stageRoot, '.callmd-init-' + nonce);
   const dir = path.join(c.stageRoot, '.callmd-stage-' + c.key + '-' + nonce);

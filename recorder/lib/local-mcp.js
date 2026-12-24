@@ -124,6 +124,7 @@ function createTokens({ file, read = readJsonStrict, write = (f, v) => store.wri
       const next = { ...all };
       delete next[who];
       save(next);
+      return all[who]; // Only a successful revocation identifies the extension copy to remove.
     },
     /** Whose token this is, or null (also when the file can't be read). Compared in constant time. */
     who(token) {

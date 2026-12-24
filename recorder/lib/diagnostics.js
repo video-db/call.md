@@ -223,8 +223,8 @@ function zip(files, now = new Date()) {
   return Buffer.concat([...locals, ...centrals, end]);
 }
 
-/** The files back out of a zip this module wrote (for the tests). */
-function unzip(buf) {
+/** Read our own zip format. Bound extraction when inspecting a file that may have been replaced. */
+function unzip(buf, budget) {
   const out = {};
   let at = 0;
   while (buf.readUInt32LE(at) === 0x04034b50) {
@@ -232,9 +232,21 @@ function unzip(buf) {
     const nameLen = buf.readUInt16LE(at + 26);
     const name = buf.subarray(at + 30, at + 30 + nameLen).toString('utf8');
     const start = at + 30 + nameLen;
-    out[name] = zlib.inflateRawSync(buf.subarray(start, start + size));
+    if (budget !== undefined) {
+      budget -= 30 + nameLen;
+      if (budget <= 0 || Object.hasOwn(out, name) || name === '__proto__') throw new Error('unexpected archive entry');
+    }
+    out[name] = zlib.inflateRawSync(buf.subarray(start, start + size), { maxOutputLength: budget });
+    if (budget !== undefined) budget -= out[name].length;
     if (crc32(out[name]) !== buf.readUInt32LE(at + 14)) throw new Error(`bad crc for ${name}`);
     at = start + size;
+  }
+  if (budget !== undefined) {
+    const end = buf.length - 22;
+    if (buf.readUInt32LE(end) !== 0x06054b50 || buf.readUInt32LE(end + 16) !== at ||
+        buf.readUInt32LE(end + 12) + at !== end || buf.readUInt16LE(end + 10) !== Object.keys(out).length) {
+      throw new Error('unexpected archive directory');
+    }
   }
   return out;
 }

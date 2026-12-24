@@ -4193,17 +4193,15 @@ async function appAction(msg) {
       if (msg.app === 'chatgpt') return removeCodexEntry();
       // Revoked first: its token answers nothing from now on, whatever else fails. Its grant goes with it.
       localMcpPin.revoke('claude');
+      let revoked;
       try {
-        localMcpTokens.revoke('claude');
+        revoked = localMcpTokens.revoke('claude');
       } catch (error) {
         log('warn', 'could not revoke the Claude app\'s token', { reason: 'credential' });
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
       try {
-        const copy = localMcpCopyPath();
-        if (!fs.lstatSync(path.dirname(copy), { throwIfNoEntry: false })?.isSymbolicLink()) {
-          fs.rmSync(copy, { force: true });
-        }
+        if (revoked) await removeLocalMcpCopy(revoked);
       } catch {
         log('warn', 'could not remove the revoked extension copy', { reason: 'cleanup' });
       }
@@ -6314,22 +6312,76 @@ function refreshCodexEntry() {
   if (getSettings().local_mcp?.codex) changeCodexEntry('refresh');
 }
 const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
-function localMcpCopyPath() {
-  return path.join(DATA, 'extension', 'call-md.mcpb');
+function localMcpCopyPath(root = DATA) {
+  return path.join(root, 'extension', 'call-md.mcpb');
 }
 /**
  * A copy of the extension made for one assistant: its token in the manifest's environment, in the data folder (this
  * account only). The extension in the app has no token, so it reaches nothing until Add makes this copy.
  */
-function localMcpBundle(token) {
+function localMcpFiles(token) {
   const files = Diagnostics.unzip(fs.readFileSync(LOCAL_MCPB));
   const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
   manifest.server.mcp_config.env = { ...(manifest.server.mcp_config.env || {}), CALL_MD_ASSISTANT_TOKEN: token };
   files['manifest.json'] = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+  return files;
+}
+function localMcpBundle(token) {
+  const files = localMcpFiles(token);
   const file = localMcpCopyPath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   store.writeFileAtomic(file, Diagnostics.zip(files));
   return file;
+}
+function isLocalMcpCopy(bytes, revoked, limit) {
+  const files = Diagnostics.unzip(bytes, limit);
+  const expected = localMcpFiles(revoked);
+  const names = Object.keys(expected);
+  if (Object.keys(files).length !== names.length || names.some(name => !Object.hasOwn(files, name))) return false;
+  const manifest = JSON.parse(files['manifest.json']);
+  const template = JSON.parse(expected['manifest.json']);
+  if (manifest.name !== 'call-md' || manifest.server?.mcp_config?.env?.CALL_MD_ASSISTANT_TOKEN !== revoked) return false;
+  // After an update the bundled server can differ. Require the same generated manifest apart from its version.
+  if (manifest.version !== template.version) {
+    if (typeof manifest.version !== 'string' || !manifest.version) return false;
+    template.version = manifest.version;
+    return files['manifest.json'].equals(Buffer.from(`${JSON.stringify(template, null, 2)}\n`));
+  }
+  return names.every(name => files[name].equals(expected[name]));
+}
+// Turn off owns the Claude queue until the last attempt. A replacement never inherits a retry.
+async function removeLocalMcpCopy(revoked) {
+  const delays = [50, 150, 350];
+  const limit = 4 * 1024 * 1024;
+  let file, original, verified;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const copy = localMcpCopyPath(fs.realpathSync(DATA));
+      if (file && file !== copy) return;
+      file = copy;
+      if (!fs.lstatSync(path.dirname(file)).isDirectory()) return;
+      const stat = fs.lstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit) return;
+      if (fs.realpathSync(file) !== file) return;
+      const bundle = fs.statSync(LOCAL_MCPB, { bigint: true });
+      if (stat.dev === bundle.dev && stat.ino === bundle.ino) return;
+      original ||= stat;
+      const same = s => s.dev === original.dev && s.ino === original.ino && s.ctimeNs === original.ctimeNs;
+      if (!same(stat)) return;
+      const bytes = fs.readFileSync(file);
+      if (!verified) {
+        if (!isLocalMcpCopy(bytes, revoked, limit)) return;
+        verified = bytes;
+      } else if (!verified.equals(bytes)) return;
+      if (!same(fs.lstatSync(file, { bigint: true }))) return;
+      fs.unlinkSync(file);
+      return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (!['EPERM', 'EBUSY'].includes(error.code) || attempt === delays.length) throw error;
+      await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+    }
+  }
 }
 /** Add failed after the token was made: the token and the copy go again, so nothing half-added is left. */
 function localMcpUndoAdd(who, file) {

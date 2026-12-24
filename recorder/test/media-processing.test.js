@@ -10,7 +10,7 @@ const { Recorder } = require('../lib/recorder');
 const V = require('../lib/videodb');
 const P = require('../lib/paths');
 const store = require('../lib/store');
-const { useMeetingsDir, tick, until } = require('./helpers');
+const { useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
 
 const id = '2026-11-03-1000-sync';
 const stream = 'https://example.invalid/mix.m3u8';
@@ -3189,6 +3189,31 @@ for (const kind of ['session', 'copied']) for (const step of ['the words arrive'
     await tick(20);
     assert.deepEqual(contents(dir), base);
     assert.equal(page.mock.callCount(), calls);
+  });
+}
+
+for (const how of DRIVES) {
+  test('the first words of a call are added on a drive that ' + how, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    const started = Date.parse(f.read().started_at);
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', src: 'them', ts: started + 45000, start: started + 40000, end: started + 45000, text: 'later words' });
+    f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+    f.replies.label = { named: true, indexed: true, sceneIndexed: true };
+    const drive = onDrive(t, how);
+    let asked = false;
+    const make = f.rec.newClient;
+    f.rec.newClient = key => ({ ...make(key), videoWords: async (collection, videoId, guard) => {
+      guard();
+      asked = true;
+      drive.change();
+      return [{ word: 'FIRST', start: 1, end: 2 }, { word: 'words.', start: 2, end: 3 }];
+    } });
+    t.mock.method(f.rec.pages, 'update', () => {});
+    await f.rec.review(id, { open: false, spend: false });
+    await until(() => asked && !f.rec.headFills.size, 3000, 'the first words');
+    for (const name of ['events.jsonl', 'transcript.md']) assert.match(contents(dir)[name], /FIRST words/, name);
+    assert.equal(f.read().transcript_head.lines, 1);
   });
 }
 

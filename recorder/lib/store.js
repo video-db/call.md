@@ -6,6 +6,7 @@ const fs = require('fs');
 const { randomUUID } = require('node:crypto');
 const path = require('path');
 const { userPath } = require('./paths');
+const drive = require('./drive');
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -47,7 +48,10 @@ function stillThere(capture) {
   return !!info;
 }
 
-function matchesFile(opened, stat) {
+// file lies in a call's folder. Where the drive isn't proved to keep numbers (drive.js) they say nothing about it.
+// The capture is checked beside this everywhere, and a temp's name is used once.
+function matchesFile(opened, stat, file) {
+  if (stat.isFile() && !drive.steady(path.dirname(path.dirname(file)))) return true;
   return stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
     stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs;
 }
@@ -87,7 +91,7 @@ function removeLeftTemps(dir) {
     if (path.dirname(tmp) !== dir) continue;
     try {
       const stat = statOf(tmp);
-      if (stat && matchesFile(opened, stat)) fs.unlinkSync(tmp);
+      if (stat && matchesFile(opened, stat, tmp)) fs.unlinkSync(tmp);
       leftTemps.delete(tmp);
     } catch {
       // still held: the save after this one tries again
@@ -130,7 +134,7 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
   const stillOurs = expected => {
     if (!stillThere(check)) return false;
     const stat = statOf(tmp);
-    if (!stat || !matchesFile(opened, stat) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
+    if (!stat || !matchesFile(opened, stat, tmp) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
     return true;
   };
   let saved = false;
@@ -260,7 +264,7 @@ function appendJsonLine(file, value, capture) {
         const ours = retrying(() => {
           const stat = statOf(file);
           if (!stillThere(capture)) return false;
-          if (!stat || !matchesFile(opened, stat)) throw notOurs(file);
+          if (!stat || !matchesFile(opened, stat, file)) throw notOurs(file);
           return true;
         });
         if (!ours) return false;

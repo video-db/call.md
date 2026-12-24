@@ -10,7 +10,7 @@ const md = require('../lib/export-md');
 const store = require('../lib/store');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir } = require('./helpers');
+const { useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 const sources = S.summarySources([
   { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
   { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
@@ -1137,6 +1137,51 @@ for (const kind of ['summary', 'coach']) {
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
   });
 }
+
+for (const how of DRIVES) {
+  for (const kind of ['summary', 'coach']) {
+    const answer = kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' };
+    const write = (rec, id) => kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id);
+
+    test('a ' + kind + ' is saved on a drive that ' + how, async t => {
+      let drive;
+      const { rec, id, dir } = fixture(t, { meeting: { capture_session_id: 'first' }, generate: async () => { drive.change(); return answer; } });
+      rec.renderReview = () => {};
+      drive = onDrive(t, how);
+      await write(rec, id);
+      assert.equal(store.readJson(path.join(dir, kind + '.json'))?.status, 'ready');
+      if (kind === 'summary') assert.match(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), /Ship Friday/);
+      assert.deepEqual(fs.readdirSync(dir).filter(name => name.startsWith('.')), []);
+      assert.deepEqual(fs.readdirSync(path.dirname(dir)).filter(name => name.startsWith('.')), [], 'nothing is left of trying the drive out');
+    });
+
+    for (const other of [{ capture_session_id: 'second' }, { started_at: '2026-12-10T09:00:30.000Z' }]) {
+      test('another ' + Object.keys(other)[0] + ' in the folder gets no ' + kind + ' of the first call on a drive that ' + how, async t => {
+        let drive, before;
+        const { rec, id, dir, calls } = fixture(t, { meeting: { capture_session_id: 'first' }, generate: async () => {
+          drive.change();
+          replaceCall(dir, other);
+          before = snapshot(dir);
+          return answer;
+        } });
+        rec.renderReview = () => {};
+        drive = onDrive(t, how);
+        await write(rec, id);
+        assert.equal(calls(), 1);
+        assert.deepEqual(snapshot(dir), before);
+      });
+    }
+  }
+}
+
+test('a call opens on a drive that gives folders and files no number', async t => {
+  const { rec, id } = fixture(t, { meeting: { capture_session_id: 'first' } });
+  rec.deletes = { state: () => null };
+  rec.pages = { state: () => ({}), update() {} };
+  onDrive(t, DRIVES[0]);
+  const reply = await rec.review(id, { open: false, spend: false });
+  assert.equal(reply.ok, true, reply.message);
+});
 
 test('a write that fails half way leaves no private temp on such a disk', t => {
   const { rec, id, dir } = fixture(t);

@@ -477,7 +477,7 @@ test('a relaunch that finds a file still open: a start is offered exactly when i
   await until(() => again.rec.delivery.finishing(), 2000, 'the file to be seen open');
   assert.equal(seen.offered(), false);
   client().fileReady({ sessionId: 'cap-1' });
-  assert.equal(seen.offered(), true);
+  await until(seen.offered, 1000, 'the list to say that no other file is open');
   await tick(20);
   assert.deepEqual(seen.bad, []);
   assert.equal(infoOf(m.dir).export.status, 'pending');

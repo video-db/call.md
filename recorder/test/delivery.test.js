@@ -928,6 +928,43 @@ test('several files: one is ready before the list could be read: the time limit 
   await d.shutdown();
 });
 
+// Which file is sent once the time is up is as in 2.2.0: these pass on its sources too.
+for (const [what, longCloses] of [['the long file closes just after: it is sent', true], ['the long file stays open: the longest closed one is sent at a later look', false]]) {
+  test(`several files, a short one closed when the time is up: ${what}`, async () => {
+    const { d, seen, client, files: [short, long] } = twoFiles({ timing: { finishWaitMs: 200, lookEveryMs: 150 } });
+    Object.assign(short, { stage: 'awaiting_token', durationSeconds: 300 });
+    await until(() => d.job('cap-1').state === 'finishing', 1000, 'the long file to be seen open');
+    await until(() => d.job('cap-1').state === 'waiting', 1000, 'the time to be up');
+    await tick(20);
+    assert.deepEqual(relays(client), [], 'the look that finds the time up sends nothing');
+    if (longCloses) closes(client, long, 3600);
+    await until(() => relays(client).length === 1, 1000, 'the token');
+    assert.equal(relays(client)[0].recordingId, (longCloses ? long : short).recordingId);
+    assert.deepEqual(seen.failed, []);
+    await d.shutdown();
+  });
+}
+
+test('several files, and the list can only be read once the time is up: that first list sends nothing, and the long file that closes after it is sent', async () => {
+  const { d, client, files: [short, long] } = twoFiles({ timing: { finishWaitMs: 150, lookEveryMs: 100 } });
+  Object.assign(short, { stage: 'awaiting_token', durationSeconds: 300 });
+  const list = client.listFiles.bind(client);
+  let read = 0;
+  const since = Date.now();
+  client.listFiles = () => {
+    if (Date.now() - since < 280) throw new Error('busy');
+    read += 1;
+    return list();
+  };
+  await until(() => read === 1, 2000, 'the first list');
+  await tick(20);
+  assert.deepEqual(relays(client), []);
+  closes(client, long, 3600);
+  await until(() => relays(client).length === 1, 1000, 'the token');
+  assert.equal(relays(client)[0].recordingId, long.recordingId);
+  await d.shutdown();
+});
+
 for (const [route, complete] of [
   ['the event', (client, f) => said(client, 'processing-complete', f, { stage: 'complete', durationSeconds: 300, result: RESULT })],
   ['the list', (client, f) => Object.assign(f, { stage: 'complete', durationSeconds: 300, result: RESULT })],

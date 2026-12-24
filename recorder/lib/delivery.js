@@ -223,7 +223,10 @@ class Delivery {
     this.tell('onUnheard');
   }
 
-  /** The same without a list to go by, or for a file it does not list. */
+  /**
+   * The same without a list to go by, or for a file it does not list. justUp: the next list to show a file open only notes
+   * that the time is up, and the one after it chooses the file to send. The longest may close in between.
+   */
   giveWay(client, sessionIds = [...this.closing.keys()]) {
     for (const sessionId of sessionIds) {
       const entry = this.closing.get(sessionId);
@@ -234,7 +237,7 @@ class Delivery {
       }
       this.timeIsUp(sessionId);
       const job = this.jobs.get(sessionId);
-      if (job && !job.terminal && job.state === 'finishing') this.setJob(sessionId, { state: 'waiting', stuck: true });
+      if (job && !job.terminal && job.state === 'finishing') this.setJob(sessionId, { state: 'waiting', stuck: true, justUp: true });
       else this.tellFinishing();
     }
   }
@@ -796,13 +799,13 @@ class Delivery {
       if (!e || job.several) {
         // The file to follow: one VideoDB already has, else the longest, once every file of this meeting is closed.
         const done = entries.find((x) => x.stage === 'complete' && resultOf(x.result));
-        const closing = entries.some(isOpen) && !job.stuck;
+        const closing = entries.some(isOpen) && (!job.stuck || job.justUp);
         // A file the capture program stopped sending for good (0.3.10: retryable false) is no candidate while another can still go.
         const usable = entries.filter((x) => !isOpen(x) && num(x.durationSeconds) !== null && !(x.stage === 'failed' && (x.recordingId === job.gaveUp || (this.cap && x.retryable === false))));
         const longest = usable.sort((a, b) => num(b.durationSeconds) - num(a.durationSeconds))[0] || null;
         e = done || (closing ? entries.find(isOpen) : longest) || entries.find((x) => !isOpen(x)) || entries[0];
         if (!done && closing) {
-          if (this.overdue(client, job)) this.setJob(sessionId, { state: 'waiting', stuck: true });
+          if (this.overdue(client, job)) this.setJob(sessionId, { state: 'waiting', stuck: true, justUp: false });
           else if (job.state !== 'finishing') this.setJob(sessionId, { state: 'finishing' });
           continue;
         }
@@ -847,8 +850,8 @@ class Delivery {
         continue;
       }
       if (isOpen(e)) {
-        if (job.stuck) continue; // given up on in this process (above)
-        if (this.overdue(client, job)) this.setJob(sessionId, { recordingId, state: 'waiting', stuck: true });
+        if (job.stuck && !job.justUp) continue; // given up on in this process (above)
+        if (this.overdue(client, job)) this.setJob(sessionId, { recordingId, state: 'waiting', stuck: true, justUp: false });
         else if (job.state !== 'finishing') this.setJob(sessionId, { recordingId, state: 'finishing' });
         continue;
       }
@@ -856,7 +859,7 @@ class Delivery {
       const moved = state !== job.state && !(job.state === 'retrying' && state === 'sending');
       // Both phases use the same native progress meter. Tell the page once when the file arrives.
       const uploaded = !job.uploaded && (stage === 'uploaded' || stage === 'processing');
-      this.setJob(sessionId, { recordingId, lengthSec, partial, stuck: false, ...(moved ? { state } : {}), ...(uploaded ? { uploaded: true } : {}) }, { quiet: !moved && !uploaded });
+      this.setJob(sessionId, { recordingId, lengthSec, partial, stuck: false, justUp: false, ...(moved ? { state } : {}), ...(uploaded ? { uploaded: true } : {}) }, { quiet: !moved && !uploaded });
       // A token when the file waits for one, and once for a capture process that never got one for it
       // (a new process takes a file up only when it is handed a token).
       const last = this.asked.get(recordingId);

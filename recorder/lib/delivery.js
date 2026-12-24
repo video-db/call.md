@@ -150,7 +150,7 @@ class Delivery {
     this.opening = null;
     this.releasing = null;
     this.closed = false;
-    this.toldFinishing = false; // what publish() last showed of finishing()
+    this.toldHold = 0; // what publish() last showed of finishing() and startHeld()
     this.closing = new Map(); // session id -> { since, ms }: a meeting with a file that is still being closed, and how long that may take
     this.unlisted = new Set(); // session ids whose time was up with no list to go by: a new recording still waits (startHeld)
     this.closingIn = null; // the capture process that closes them
@@ -217,9 +217,9 @@ class Delivery {
 
   /** The bar and the menus offer Record only when a start is accepted: they hear of the change at once, whatever caused it. */
   tellFinishing() {
-    const now = this.startHeld();
-    if (now === this.toldFinishing) return;
-    this.toldFinishing = now;
+    const now = this.finishing() ? 2 : this.startHeld() ? 1 : 0;
+    if (now === this.toldHold) return;
+    this.toldHold = now;
     this.tell('publish');
     if (!now) this.release().catch(() => {}); // the meeting's own file may have arrived before its last one was closed
   }

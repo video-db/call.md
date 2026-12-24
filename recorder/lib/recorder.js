@@ -437,6 +437,9 @@ function isRetryableRenameError(error) {
   return true;
 }
 
+const STILL_SAVING = 'The last recording is still being saved. Try again in a few seconds.';
+// Its time is up and nobody can say whether its file is closed: only a new capture process helps, and that ends the one closing it.
+const STILL_SAVING_REOPEN = 'The last recording is still saving. To record now, quit and reopen Call.md. That may cut it short.';
 const NEXT_BOTH_OFF = 'Turn on the microphone or the computer audio to record.';
 
 const DISPLAY_FIXED_TEXT = 'The display stays until the call ends. Change it before the next one.';
@@ -813,14 +816,26 @@ class Recorder {
     }
   }
 
-  /** The capture program is still closing the last recording's file: the one reason a start is refused with nothing recording. */
+  /** The capture program is still closing the last recording's file, within its time: the bar and the menus say Saving. */
   fileClosing() {
-    return this.delivery.startHeld();
+    return this.delivery.finishing();
+  }
+
+  /**
+   * Past that time, with no list to tell whether the file is closed (delivery.js startHeld): a start is still refused, and says
+   * how to record now. The bar and the menus look ready, so that they never say Saving without end.
+   */
+  fileUnlisted() {
+    return !this.quitting && !this.m && !this.pending && !this.startPromise && !this.stopPromise && !this.fileClosing() && this.delivery.startHeld();
+  }
+
+  stillSaving() {
+    return this.fileUnlisted() ? STILL_SAVING_REOPEN : STILL_SAVING;
   }
 
   /** Whether a start would be accepted now, for the ones that wait for it (main.js startWaiting). */
   startable() {
-    return !this.quitting && !this.m && !this.pending && !this.startPromise && !this.stopPromise && !this.fileClosing();
+    return !this.quitting && !this.m && !this.pending && !this.startPromise && !this.stopPromise && !this.delivery.startHeld();
   }
 
   start(opts = {}) {
@@ -835,8 +850,8 @@ class Recorder {
     if (this.nextMuted.me && this.nextMuted.them) return refuse('nothing', NEXT_BOTH_OFF, 'both sides off');
     const support = platformSupport(this.d.platform, this.d.arch);
     if (!support.supported) return refuse('unsupported', support.reason);
-    if (this.stopPromise || (this.m && this.m.stopping) || this.fileClosing()) {
-      return refuse('stopping', 'The last recording is still being saved. Try again in a few seconds.', this.fileClosing() ? 'closing the last recording file' : 'stopping');
+    if (this.stopPromise || (this.m && this.m.stopping) || this.delivery.startHeld()) {
+      return refuse('stopping', this.stillSaving(), this.fileUnlisted() ? 'the last recording file is not listed' : this.fileClosing() ? 'closing the last recording file' : 'stopping');
     }
     if (this.startPromise || this.pending) {
       return this.status === 'signin'
@@ -877,6 +892,11 @@ class Recorder {
     if (this.warming) await this.warming.catch(() => {});
     if (this.listing) await this.listing.catch(() => {});
     let key = await pending.race(this.d.auth.credential());
+    // A start that waited (main.js startWaited), and the person began, finished or called off a sign-in of their own just now.
+    if (opts.signIns !== undefined && (this.d.auth.pending || this.d.auth.signIns !== opts.signIns)) {
+      pending.cancel('signin');
+      throw new Error('The person signed in by themselves.');
+    }
     if (!key) {
       if (this.d.auth.status().signedIn) throw new Error('Could not renew your VideoDB sign-in. Try recording again in a moment.');
       this.setStatus('signin');
@@ -1779,7 +1799,7 @@ class Recorder {
     if (this.quitting || this.closed || this.d.quitWaiting?.() || this.m || this.pending) return { ok: false };
     if (!key) return say(this.credentialMessage('Sign in with VideoDB first, then choose a window.'));
     // Only one capture process may run: one closing a recording file is waited for.
-    if (this.fileClosing()) return say('The last recording is still being saved. Try again in a few seconds.');
+    if (this.delivery.startHeld()) return say(this.stillSaving());
     // Open at once with the last lists, as Record.md draws its picker from what it already has; the capture
     // process lists again meanwhile, and the chooser follows.
     const displaysOnly = this.displaysOnly();

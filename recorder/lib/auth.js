@@ -198,6 +198,7 @@ class Auth {
   constructor(deps) {
     this.d = deps;
     this.pending = null;
+    this.signIns = 0; // sign-ins that ended, whichever way: a start that waits compares it (main.js startWaited)
     this.flow = null; // the browser sign-in under way: its page, and how to stop it
     this.refreshing = null;
     this.retry = null;
@@ -404,6 +405,7 @@ class Auth {
       .finally(() => {
         if (this.flow === flow) this.flow = null;
         this.pending = null;
+        this.signIns += 1; // with pending, so that at every moment one of the two tells of it
       });
     return this.pending;
   }
@@ -775,6 +777,7 @@ class Auth {
     if (generation !== this.generation) throw signInError('cancelled', MESSAGES.cancelled);
     if (!identity) throw signInError('bad_key', MESSAGES.badKey);
     this.retry = null;
+    this.signIns += 1;
     this.d.save({
       issuer: null,
       client_id: null,

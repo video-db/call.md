@@ -390,7 +390,7 @@ function watchOffers(t, ctx) {
   let last = ctx.rec.snapshot();
   ctx.rec.d.ui.state = (snap) => { last = snap; };
   const offered = () => last.status === 'idle' && !last.closing;
-  const accepted = () => !ctx.rec.m && !ctx.rec.startPromise && !ctx.rec.stopPromise && !ctx.rec.delivery.startHeld();
+  const accepted = () => !ctx.rec.m && !ctx.rec.startPromise && !ctx.rec.stopPromise && !ctx.rec.delivery.finishing();
   const bad = [];
   const timer = setInterval(() => {
     if (offered() !== accepted()) bad.push({ offered: offered(), accepted: accepted(), job: ctx.rec.delivery.summary() });
@@ -443,22 +443,21 @@ for (const [what, change] of [
   ['the capture program answers but cannot list its files', (c) => { const list = c.listFiles.bind(c); c.listFiles = () => { throw new Error('busy'); }; return () => { c.listFiles = list; }; }],
   ['the person is signed out and the file is not listed', (c, ctx) => { const files = FakeCaptureClient.files.splice(0); ctx.account.signedIn = false; return () => { FakeCaptureClient.files.push(...files); }; }],
 ]) {
-  test(`a new recording waits past the time limit while nobody can say the file is closed: ${what}`, async (t) => {
+  test(`a new recording waits past the time limit while nobody can say the file is closed: ${what}`, async () => {
     const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
-    const seen = watchOffers(t, ctx);
     const { c } = await recordAndStop(ctx);
     const undo = change(c, ctx);
+    assert.equal(ctx.rec.start({ title: 'Too soon' }).message, 'The last recording is still being saved. Try again in a few seconds.');
     await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
     await tick(100);
-    assert.equal(seen.offered(), false);
-    assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
+    assert.equal(ctx.rec.snapshot().closing, false, 'the bar and the menus no longer say Saving');
+    assert.deepEqual(ctx.rec.start({ title: 'Too soon' }), { ok: false, status: 'stopping', message: 'The last recording is still saving. To record now, quit and reopen Call.md. That may cut it short.' });
     assert.ok(!did(c, 'shutdown'), 'the capture program goes on closing it');
     undo();
     ctx.account.signedIn = true;
-    await until(seen.offered, 2000, 'the list to be read');
+    await until(() => ctx.rec.startable(), 2000, 'the list to be read');
     assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
     await ctx.rec.startPromise;
-    assert.deepEqual(seen.bad, []);
     await ctx.rec.shutdown();
   });
 
@@ -477,17 +476,20 @@ for (const [what, change] of [
     assert.equal(infoOf(m.dir).export.status, 'pending', 'the next launch takes the file up');
   });
 
-  test(`the same wait ends when the capture program closes the file or ends: ${what}`, async (t) => {
+  test(`the same wait ends when the capture program closes the file or ends: ${what}`, async () => {
     for (const how of ['closed', 'ended']) {
       const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
-      const seen = watchOffers(t, ctx);
       const { c } = await recordAndStop(ctx);
+      const { recordingId } = FakeCaptureClient.files[0];
       change(c, ctx);
       await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
-      assert.equal(seen.offered(), false);
-      if (how === 'closed') c.binaryManager.emit('local-recording-ready', { recordingId: 'live-cap-1', sessionId: 'cap-1', durationSeconds: 60 });
+      assert.equal(ctx.rec.startable(), false);
+      let told = 0;
+      ctx.rec.d.ui.state = () => { told += 1; };
+      if (how === 'closed') c.binaryManager.emit('local-recording-ready', { recordingId, sessionId: 'cap-1', durationSeconds: 60 });
       else c.crash();
-      await until(seen.offered, 1000, 'a start to be offered');
+      await until(() => ctx.rec.startable(), 1000, 'a start to be accepted');
+      assert.ok(told > 0, 'and what waits for it hears so');
       await ctx.rec.shutdown();
     }
   });

@@ -18,6 +18,7 @@ const { Recorder } = require('../lib/recorder');
 const CC = require('../lib/callcard');
 const Q = require('../lib/prompts');
 const { Auth } = require('../lib/auth');
+const { header, sendingLine } = require('../lib/menus');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
@@ -32,17 +33,33 @@ const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 
 const quitWaits = (context) => vm.runInContext('Boolean(quitPending)', context);
 
-/** main.js with a real recorder: only its windows, menus and questions are left out. */
-async function app(t, settings = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-after-'));
+/**
+ * main.js with a real recorder: only its windows, menus and questions are left out.
+ * from: Call.md opened again after that run, with the same data and the same capture program's files.
+ */
+async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, from = null } = {}) {
+  const dataDir = from ? from.dataDir : fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-after-'));
   useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settingsFile = path.join(dataDir, 'settings.json');
   patchSettings(settingsFile, settings);
-  FakeCaptureClient.reset();
+  if (!from) FakeCaptureClient.reset();
   FakeCaptureClient.local = true;
   const seen = { exits: [], signIns: 0, signedIn: true, cards: [], flashes: [], logs: [], starts: [] };
   const log = (level, msg, extra) => seen.logs.push({ level, msg, ...(extra || {}) });
   const noop = () => {};
+  // As lib/auth.js: one sign-in at a time, pending until it ended, and counted then.
+  const auth = {
+    pending: null, signIns: 0, pageOwner: () => 'owner-a', billingUrl: () => null,
+    status: () => ({ signedIn: seen.signedIn, email: 'alex@example.com' }),
+    credential: async () => { await seen.gate; return seen.signedIn ? 'key-123' : null; },
+    signIn: () => {
+      if (auth.pending) return auth.pending;
+      seen.signIns += 1;
+      auth.pending = Promise.resolve(seen.page ? seen.page.promise : {}).finally(() => { auth.pending = null; auth.signIns += 1; });
+      return auth.pending;
+    },
+    cancel: () => seen.page?.reject(Object.assign(new Error('cancelled'), { code: 'cancelled' })),
+  };
   const context = vm.createContext({
     setTimeout, clearTimeout, setImmediate, clearInterval, setInterval: () => ({ unref() {} }),
     CC, IS_MAC: true, counting: false, log, report(error) { throw error; }, track: noop,
@@ -50,7 +67,7 @@ async function app(t, settings = {}) {
     heldCall: null, waitingCall: null, waitingStart: null, idleWaiters: [], CARD_WAIT_MS: 150, showControls: noop, stopping: null, meetingsJobTick: noop,
     putCard: (card) => seen.cards.push(card), showDetected: (card) => seen.cards.push(card), dropCard: (which) => { if (typeof which === 'function') seen.cards.splice(0, seen.cards.length, ...seen.cards.filter((c) => !which(c))); },
     recordAction: (source, extra) => context.startRecording({ source, ...extra }),
-    flash: (f) => seen.flashes.push(f.text), auth: { status: () => ({ signedIn: seen.signedIn }), pending: false }, startSignIn: () => { seen.signIns += 1; }, cancelSignIn: noop, sendWidget: noop,
+    flash: (f) => { seen.flashes.push(f.text); seen.flash = f; }, widgetShown: () => seen.barShown !== false, auth, AUTH_MESSAGES: {}, startSignIn: () => { seen.signIns += 1; }, sendWidget: noop,
     // onRecorderState
     lastStatus: 'idle', lastClosing: false, minimiseOn: () => false, minimiseWas: false, qaFullBar: false, barSmall: false, endDuring: noop, duringTicker: null, duringStep: noop,
     DURING_TICK_MS: 1000, stopAgentRuns: noop, setPill: (slot, card) => context.questions.set(slot, card), widget: null, setWidgetVisible: noop, tipCallTimes: noop, capturingKeys: false,
@@ -64,7 +81,7 @@ async function app(t, settings = {}) {
   });
   vm.runInContext(`onExpired = ${main.match(/^    onExpired: (\(message[^]*?^    \}),$/m)[1]}`, context);
   vm.runInContext(main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('/** Stops and saves a recording (waiting up to QUIT_WAIT_MS)')), context);
-  for (const fn of ['onMeeting', 'cardAction', 'holdCall', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'onRecorderState', 'act', 'startRecording', 'startWhenIdle', 'startWaiting', 'stopAction', 'recordMeeting', 'beginQuit']) {
+  for (const fn of ['onMeeting', 'cardAction', 'holdCall', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'onRecorderState', 'act', 'startRecording', 'startWhenIdle', 'startWaited', 'startWaiting', 'stopAction', 'recordMeeting', 'beginQuit', 'cancelSignIn']) {
     const source = main.match(new RegExp(`(async )?function ${fn}\\([\\s\\S]*?\\n\\}`));
     if (source) vm.runInContext(source[0], context);
   }
@@ -75,7 +92,7 @@ async function app(t, settings = {}) {
   const { sdk } = fakeSdk({ freshTokens: true });
   const rec = new Recorder({
     dataDir, sdk, CaptureClient: FakeCaptureClient, log, platform: 'darwin', arch: 'arm64', windowRecording: false,
-    auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: seen.signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => { seen.signIns += 1; return {}; } },
+    auth,
     getSettings: () => loadSettings(settingsFile), patchSettings: (p) => patchSettings(settingsFile, p),
     ui: {
       state: (snap) => context.onRecorderState(snap), pill: noop, flash: noop, caption: noop,
@@ -85,7 +102,7 @@ async function app(t, settings = {}) {
     quitWaiting: () => quitWaits(context), recordingChanged: (...args) => context.recordingChanged(...args),
     recordingStarted: () => context.callOffQuit('a recording started'), saveInterrupted: () => context.cancelFailedQuit('saving failed'),
     notify: noop, openExternal: noop, openReview: noop, fetch: async () => ({ ok: true, json: async () => ({}) }),
-    timing: FAST, deliveryTiming: SEND_FAST,
+    timing: FAST, deliveryTiming: { ...SEND_FAST, finishWaitMs },
   });
   clearInterval(rec.ticker);
   t.after(async () => {
@@ -104,14 +121,18 @@ async function app(t, settings = {}) {
     seen.starts.push({ ok: r.ok, eventId: opts.eventId, source: opts.source });
     return r;
   };
+  const accepted = () => seen.starts.filter((s) => s.ok);
+  if (from) {
+    rec.resumeExportPolls();
+    return { context, rec, seen, accepted, settingsFile, dataDir };
+  }
   rec.start({ title: 'First call', source: 'widget' });
   await rec.startPromise;
   await until(() => rec.status === 'recording', 1000, 'the first recording');
   seen.starts.length = 0;
   const first = rec.m;
   const client = first.capture.client;
-  const accepted = () => seen.starts.filter((s) => s.ok);
-  return { context, rec, seen, first, client, accepted, settingsFile };
+  return { context, rec, seen, first, client, accepted, settingsFile, dataDir };
 }
 
 const DETECTED = { app: 'us.zoom.xos', microphone: true, camera: false };
@@ -327,6 +348,99 @@ for (const [what, { begin, waits }] of Object.entries(WAITS)) {
   }
 }
 
+const LOST = ['VideoDB is temporarily unavailable. Sign in again.', { refused: false }];
+const signedOutByDrop = (a) => { a.seen.signedIn = false; a.context.onExpired(...LOST); };
+
+test('a held call that ends while the person is signed out is dropped', async (t) => {
+  const a = await app(t, { call_action: 'record' });
+  await a.rec.stop('user');
+  a.client.emit('meeting-detected', DETECTED);
+  signedOutByDrop(a);
+  assert.ok(a.context.waitingCall, 'a short drop keeps it');
+  a.client.emit('meeting-ended', {});
+  assert.equal(a.context.waitingCall, null);
+  a.client.fileReady({ sessionId: 'cap-1' });
+  a.seen.signedIn = true;
+  a.rec.publish();
+  await tick(80);
+  assert.deepEqual([a.seen.starts, a.seen.cards, a.seen.signIns], [[], [], 0]);
+});
+
+const failed = (code) => Object.assign(new Error(code), { code });
+/** The person opens the sign-in page by themselves: the menu, the card or Settings. */
+const openPage = (a) => { a.seen.page = Promise.withResolvers(); a.context.auth.signIn().catch(() => {}); };
+const signInThere = (a) => { a.seen.signedIn = true; a.seen.page.resolve({}); };
+const closeFile = (a) => a.client.fileReady({ sessionId: 'cap-1' });
+/** A start that waits for the last recording, and a sign-in lost to a short drop. */
+async function waitSignedOut(t) {
+  const a = await app(t);
+  await a.rec.stop('user');
+  a.context.recordMeeting('e-next', 'reminder');
+  signedOutByDrop(a);
+  assert.ok(a.context.waitingStart, 'a short drop keeps it');
+  return a;
+}
+async function nothingStarts(a, pages) {
+  await until(() => a.rec.startable(), 2000, 'the start to be let go');
+  a.seen.signedIn = true; // signed in some other time or way
+  a.rec.publish();
+  await tick(100);
+  assert.deepEqual([a.rec.status, a.rec.m, a.context.waitingStart, a.seen.signIns], ['idle', null, null, pages]);
+  assert.deepEqual(a.seen.flashes, [LOST[0]], 'and nothing more is said');
+}
+
+for (const [how, answer] of [
+  ['signs in there', signInThere],
+  ['cancels it', (a) => a.context.cancelSignIn()],
+  ['closes it until it runs out', (a) => a.seen.page.reject(failed('signin_timeout'))],
+]) {
+  test(`the file closes with the person signed out: the start that waited opens the sign-in page once, and they ${how}`, async (t) => {
+    const a = await waitSignedOut(t);
+    a.seen.page = Promise.withResolvers();
+    a.seen.page.promise.catch(() => {});
+    closeFile(a);
+    await until(() => a.rec.status === 'signin', 2000, 'the sign-in page');
+    await tick(60);
+    assert.equal(a.seen.signIns, 1);
+    answer(a);
+    if (how !== 'signs in there') return nothingStarts(a, 1);
+    await until(() => a.rec.status === 'recording', 2000, 'the recording');
+    assert.deepEqual([a.accepted().length, a.seen.signIns], [1, 1]);
+  });
+}
+
+for (const [how, during, after = () => {}] of [
+  ['signs in before the file closes', async (a) => { openPage(a); signInThere(a); await tick(20); closeFile(a); }],
+  ['signs in the moment the file closes', (a) => { openPage(a); signInThere(a); closeFile(a); }],
+  ['still has the page open when the file closes, and signs in then', (a) => { openPage(a); closeFile(a); }, signInThere],
+  ['cancels that before the file closes', async (a) => { openPage(a); a.context.cancelSignIn(); assert.equal(a.context.waitingStart, null); await tick(20); closeFile(a); }],
+  ['refuses it on the page before the file closes', async (a) => { openPage(a); a.seen.page.reject(failed('denied')); await tick(20); closeFile(a); }],
+]) {
+  test(`a start waits, and the person opens the sign-in page by themselves and ${how}: nothing starts`, async (t) => {
+    const a = await waitSignedOut(t);
+    await during(a);
+    await until(() => !a.context.waitingStart, 2000, 'the start to be let go');
+    await tick(60);
+    assert.deepEqual(a.seen.starts, []);
+    after(a);
+    await nothingStarts(a, 1);
+  });
+}
+
+for (const [how, then] of [['signs in', signInThere], ['opens the page', () => {}], ['cancels it', (a) => a.context.cancelSignIn()]]) {
+  test(`the start that waited has begun, its own sign-in page is not open yet, and the person ${how} by themselves: nothing starts`, async (t) => {
+    const a = await waitSignedOut(t);
+    const gate = Promise.withResolvers();
+    a.seen.gate = gate.promise;
+    closeFile(a);
+    await until(() => a.rec.status === 'starting', 2000, 'the start');
+    openPage(a);
+    then(a);
+    gate.resolve();
+    await nothingStarts(a, 1);
+  });
+}
+
 test('Stop and record with a detected call waiting too: one recording, the one asked for', async (t) => {
   const a = await app(t, { call_action: 'record' });
   a.context.recordMeeting('e-next', 'reminder');
@@ -490,6 +604,75 @@ test('Quit was chosen while a detected call was about to be recorded: it is not'
   const step = main.match(/async function recordActionNow\([\s\S]*?\n\}/)[0];
   assert.match(step, /await askMicrophoneFirst\(\);\n  if \(source === 'call-detected' && \(quitting \|\| quitPending\)\) return null;[^\n]*\n  const r = startRecording\(/, 'checked after the last wait, right before the start');
 });
+
+// ------------------------------------------------------------------ past the time limit, and the capture program can't list its files
+
+const REOPEN = 'The last recording is still saving. To record now, quit and reopen Call.md. That may cut it short.';
+const unlisted = (a) => { a.client.listFiles = () => { throw new Error('busy'); }; };
+
+test('the capture program can not list its files: past the time limit the bar looks ready, Record says how to record now, and that works', async (t) => {
+  const a = await app(t, {}, { finishWaitMs: 200 });
+  unlisted(a);
+  await a.rec.stop('user');
+  assert.equal(barShows(a), 'stopping', 'Saving, within the limit');
+  a.context.recordAction('hotkey', {});
+  assert.equal(a.seen.flashes.at(-1), REFUSED);
+  await until(() => !a.rec.fileClosing(), 2000, 'the time to be up');
+  assert.equal(barShows(a), 'idle');
+  const menu = { status: a.rec.status, signedIn: true, closing: a.context.closingShown(), sending: a.rec.snapshot().sending };
+  assert.deepEqual([header(menu), sendingLine(menu)], ['Ready to record', 'Processing the last recording'], 'as in 2.2.0');
+  for (const press of [() => a.context.recordAction('widget', {}), () => a.context.recordMeeting('e-next', 'coming_up')]) {
+    a.seen.flashes.length = 0;
+    press();
+    assert.deepEqual(a.seen.flashes, [REOPEN], 'said at once');
+    assert.deepEqual({ ...a.seen.flash }, { kind: 'hint', tag: 'Recording', text: REOPEN, ms: 12000 }, 'with no button');
+  }
+  a.seen.barShown = false;
+  a.context.recordAction('hotkey', {});
+  assert.deepEqual({ ...a.seen.flash }, { kind: 'hint', text: REOPEN, ms: 12000 }, 'a notification says the same words');
+  a.seen.barShown = true;
+  assert.equal(a.rec.start({ source: 'cli' }).message, REOPEN, 'and to the plugin');
+  assert.deepEqual(a.accepted(), []);
+
+  a.context.requestQuit({ fromMenu: true });
+  assert.equal(quitWaits(a.context), true);
+  a.context.requestQuit({ fromMenu: true });
+  const card = a.context.questions.get('quit-now');
+  assert.equal(card.text, 'Call.md closes by itself once it is ready. Quit now, and it finishes the next time Call.md opens.');
+  a.context.answerQuitNow('quit-now', card.intent);
+  assert.deepEqual(a.seen.exits, ['quit-now']);
+  await a.rec.shutdown();
+
+  const b = await app(t, {}, { from: a });
+  await until(() => b.rec.startable(), 2000, 'a start to be possible');
+  b.context.recordAction('widget', {});
+  await until(() => b.rec.status === 'recording', 2000, 'the recording');
+  assert.equal(b.accepted().length, 1);
+  const info = JSON.parse(fs.readFileSync(path.join(a.first.dir, 'info.json'), 'utf8'));
+  assert.notEqual(info.export.status, 'failed', 'and the last recording is still expected');
+});
+
+for (const when of ['before', 'after']) {
+  test(`the same, and a call starts ${when} the time is up: as in 2.2.0, automatic recording says why not, and asking shows the card`, async (t) => {
+    for (const call_action of ['record', 'ask']) {
+      const a = await app(t, { call_action }, { finishWaitMs: 100 });
+      unlisted(a);
+      await a.rec.stop('user');
+      if (when === 'before') a.client.emit('meeting-detected', DETECTED);
+      await until(() => !a.rec.fileClosing(), 2000, 'the time to be up');
+      if (when === 'after') a.client.emit('meeting-detected', DETECTED);
+      if (call_action === 'record') {
+        await until(() => a.seen.flashes.length, 1000, 'the message');
+        assert.deepEqual(a.seen.cards, []);
+      } else {
+        await until(() => a.seen.cards.length === 1, 1000, 'the card');
+        a.context.cardAction(a.seen.cards[0], 'record');
+      }
+      assert.deepEqual([a.seen.flashes, a.accepted(), a.context.waitingCall], [[REOPEN], [], null]);
+      await a.rec.shutdown();
+    }
+  });
+}
 
 // ------------------------------------------------------------------ a call with several files
 

@@ -2293,7 +2293,11 @@ async function askMicrophoneFirst() {
 
 function startRecording(opts) {
   const r = recorder.start(opts);
-  if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') flash({ kind: 'hint', text: r.message, ms: 9000 });
+  if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') {
+    // A longer line, so it stays longer. As a notification it is the same words, without the tag.
+    const how = recorder.fileUnlisted() ? { ...(widgetShown() ? { tag: 'Recording' } : {}), ms: 12_000 } : { ms: 9000 };
+    flash({ kind: 'hint', text: r.message, ...how });
+  }
   return r;
 }
 
@@ -2303,16 +2307,16 @@ function startRecording(opts) {
  */
 function startWhenIdle(opts, { stop = null, timeoutMs = 30_000 } = {}) {
   dropWaitingStart();
-  if (recorder.startable()) return Promise.resolve(startRecording(opts));
+  if (recorder.startable() || recorder.fileUnlisted()) return Promise.resolve(startRecording(opts)); // the second: refused, and says how to record now
   return new Promise((resolve) => {
-    const wait = { opts, since: Date.now(), timer: null, resolve };
+    const wait = { opts, signIns: auth.signIns, since: Date.now(), timer: null, resolve };
     waitingStart = wait;
     const arm = () => {
       if (waitingStart !== wait) return;
       wait.timer = setTimeout(() => {
         waitingStart = null;
         log('info', 'a start waited too long for the last recording to be saved', { ms: Date.now() - wait.since });
-        resolve(recorder.status === 'idle' || recorder.status === 'stopping' ? startRecording(opts) : null);
+        resolve(recorder.status === 'idle' || recorder.status === 'stopping' ? startWaited(wait) : null);
       }, timeoutMs);
     };
     if (stop) stop.then(arm, arm);
@@ -2320,9 +2324,24 @@ function startWhenIdle(opts, { stop = null, timeoutMs = 30_000 } = {}) {
   });
 }
 
-/** The last recording is saved: the start that waited begins, and the detected call is asked about or recorded as if noticed now. */
+/**
+ * Begins the start that waited, or lets it go: once the person signed in by themselves meanwhile, called that off, or still
+ * has that page open, a recording would come unannounced. Signed out otherwise, the start opens its own sign-in page.
+ */
+function startWaited(wait) {
+  if (auth.pending || auth.signIns !== wait.signIns) {
+    log('info', 'the start that waited was let go: a sign-in of its own');
+    return null;
+  }
+  return startRecording({ ...wait.opts, signIns: wait.signIns });
+}
+
+/**
+ * The last recording is saved: the start that waited begins, and the detected call is asked about or recorded as if noticed now.
+ * The same when nobody can say whether it is (recorder.fileUnlisted): the start is refused then, with how to record now.
+ */
 function startWaiting() {
-  if (!recorder.startable()) return;
+  if (!recorder.startable() && !recorder.fileUnlisted()) return;
   const wait = waitingStart;
   const call = waitingCall;
   waitingStart = null;
@@ -2330,7 +2349,7 @@ function startWaiting() {
   if (wait) {
     clearTimeout(wait.timer);
     log('info', 'a start waited for the last recording to be saved', { ms: Date.now() - wait.since });
-    wait.resolve(startRecording(wait.opts));
+    wait.resolve(startWaited(wait));
   }
   if (call) {
     log('info', 'a detected call waited for the last recording to be saved', { ms: Date.now() - call.since });
@@ -3598,6 +3617,7 @@ function signInErrorCode(error) {
  * sign in again.
  */
 function cancelSignIn() {
+  dropWaitingStart(); // else it would open the page again, or record after another sign-in
   const waiting = auth.pending;
   // 'signin': the start it waited for is called off quietly, as the question below says what happened.
   if (recorder.status === 'signin' && (recorder.m || recorder.startPromise)) act(recorder.stop('signin'), 'cancel the recording');

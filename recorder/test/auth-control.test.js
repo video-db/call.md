@@ -388,6 +388,26 @@ test('an API key entered while the browser sign-in waits finishes that sign-in (
   server.close();
 });
 
+test('a sign-in can be told at every moment: pending until it ended, and counted from then on', async () => {
+  for (const [how, end] of [['signed in', async () => ({ email: 'alex@example.com' })], ['cancelled', (auth) => { auth.cancel(); return new Promise(() => {}); }], ['ran out', async () => { throw new Error('signin_timeout'); }]]) {
+    const { auth } = makeAuth('http://127.0.0.1:9');
+    const before = auth.signIns;
+    auth.runSignIn = async () => { await null; return end(auth); };
+    let done = false;
+    auth.signIn().then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 50 && !done; i += 1) {
+      assert.notEqual(Boolean(auth.pending), auth.signIns !== before, `${how}: one of the two`);
+      await null;
+    }
+    assert.deepEqual([done, auth.pending, auth.signIns], [true, null, before + 1], how);
+  }
+  const { server, base } = await fakeOAuth();
+  const { auth } = makeAuth(base);
+  await auth.useApiKey('sk-videodb-test-key-1234');
+  assert.equal(auth.signIns, 1, 'and an API key counts too');
+  server.close();
+});
+
 test('a second click on Sign in opens the same sign-in page again, without a second sign-in', async () => {
   const { server, base, seen } = await fakeOAuth();
   const opened = [];

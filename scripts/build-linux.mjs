@@ -24,8 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { extensionLine } from './build-mcpb.mjs';
 import { assemble, sha256Of } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
+import { checkArchiveNames, checkProduct, probeAddon, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
@@ -114,6 +115,15 @@ export function checkLinuxPackage(deb, run = runner(() => {})) {
   if (required.size) throw new Error(`Linux package listing missing: ${[...required].join(', ')}`);
 }
 
+/** Every path in the package, from the same listing. A link's target is left out. */
+export function linuxPackageNames(listing) {
+  return listing.split('\n').filter(Boolean).map((line) => {
+    const match = line.match(/^\S+\s+\S+\s+\d+\s+\S+\s+\S+\s(.+)$/);
+    if (!match) throw new Error(`Unreadable Linux package entry: ${line}`);
+    return line[0] === 'l' ? match[1].split(' -> ')[0] : match[1].split(' link to ')[0];
+  });
+}
+
 // dpkg keeps the modes of existing directories on upgrade. Keep the builder's
 // launcher, sandbox and AppArmor setup, and repair only the two package roots.
 export function linuxPostInstall(template) {
@@ -184,6 +194,8 @@ async function main(args) {
     say(`   electron ${config.electron || electron}, videodb ${config.videodb}`);
     say(analyticsKeyLine(analytics, config));
     say(extensionLine(extension));
+    const key = `linux-${ARCH}`;
+    stageAddon({ root: PLUGIN_ROOT, release: release.RELEASE, key, appDir });
     say('3. Electron for Linux and the package');
     const project = path.join(work, 'package');
     fs.mkdirSync(paths.userPath(path.join(project, 'placeholder')), { recursive: true });
@@ -218,6 +230,16 @@ async function main(args) {
     for (const part of ['call-md', 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/package.json', 'resources/install-update']) {
       if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Linux app has no ${part}`);
     }
+    const packedApp = path.join(unpacked, 'resources', 'app');
+    checkProduct({ dir: unpacked, appDir: packedApp, key, release: release.RELEASE });
+    // The same in the finished package, unpacked as dpkg would, and used from there.
+    checkArchiveNames(linuxPackageNames(run('dpkg-deb', ['--contents', built], { env: { ...process.env, LC_ALL: 'C' } })));
+    const inside = path.join(work, 'inside');
+    fs.mkdirSync(paths.userPath(inside));
+    run('dpkg-deb', ['--extract', built, inside]);
+    const debApp = path.join(inside, 'opt', 'Call.md', 'resources', 'app');
+    checkProduct({ dir: inside, appDir: debApp, key, release: release.RELEASE });
+    probeAddon({ runtimeDir: path.join(debApp, 'runtime'), key, release: release.RELEASE });
     fs.mkdirSync(paths.userPath(out), { recursive: true });
     const deb = path.join(out, packageName(PLUGIN_VERSION));
     fs.rmSync(paths.userPath(deb), { force: true });

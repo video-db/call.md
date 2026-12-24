@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { machineOf } from './disk-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(here, '..', '..');
@@ -23,6 +24,7 @@ export const schedule = require('../../recorder/lib/schedule.js');
 /** The switches of this release (recorder/lib/release.json): whether it records a window, and a pinned capture program. */
 export const release = require('../../recorder/lib/release.js');
 export const WINDOW_RECORDING = release.WINDOW_RECORDING;
+const diskNative = require('../../recorder/lib/disk-native.js');
 
 const usable = (v) => typeof v === 'string' && v.trim() !== '' && !v.includes('${');
 
@@ -483,24 +485,59 @@ export function checkDataDir(dataDir) {
 //   node_modules/          Electron and the VideoDB SDK with its capture program. On macOS,
 //                          Electron.app is removed once ~/Applications/Call.md.app is built from it
 //                          (see buildMacApp), so only one copy of it stays on disk
+//   native/                the disk addon, when this release has one for this computer
 //   .installed.json        written last, once everything is in place
+// <data>/runtimes/<key>.2, .3 …  repairs of it. A folder with its .installed.json is never written to again:
+//                          a repair is a new folder, used from the next start on
 
 /**
- * What a runtime is installed for: the recorder's pinned packages, and the
- * capture program this release pins for this computer, when it pins one.
+ * What a runtime is installed for: the recorder's pinned packages, and the capture
+ * program and disk addon this release pins for this computer, when it pins them.
  * The app's starter (recorder/boot/boot.js) works out the same value.
  */
-export function lockHash({ pin = release.capturePin(), platform = process.platform, arch = process.arch } = {}) {
+export function lockHash({ pin = release.capturePin(), disk = release.RELEASE, platform = process.platform, arch = process.arch } = {}) {
   const lock = fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'));
-  return crypto.createHash('sha256').update(lock).update(release.captureIdentity({ pin, platform, arch })).digest('hex');
+  return crypto.createHash('sha256').update(lock).update(release.captureIdentity({ pin, platform, arch })).update(release.diskIdentity({ release: disk, platform })).digest('hex');
 }
+
+/** The packages and the capture program alone: runtimes that differ only in their disk addon share it, and it is what .deps.json holds. */
+export const packagesHash = () => lockHash({ disk: {} });
 
 export function runtimesRoot(dataDir) {
   return path.join(dataDir, 'runtimes');
 }
 
+/** <key> is 1, its repairs <key>.2, <key>.3 …; 0 for another key's folder. */
+function generation(name, key) {
+  if (name === key) return 1;
+  return name.startsWith(`${key}.`) && /^[1-9]\d*$/.test(name.slice(key.length + 1)) ? Number(name.slice(key.length + 1)) : 0;
+}
+
+/** The folders of one key that have a marker, latest repair first. */
+function markedRuntimes(dataDir, key) {
+  let names = [];
+  try {
+    names = fs.readdirSync(paths.userPath(runtimesRoot(dataDir)));
+  } catch {
+    // none yet
+  }
+  return names
+    .map((name) => ({ dir: path.join(runtimesRoot(dataDir), name), n: generation(name, key) }))
+    .filter(({ dir, n }) => n && fs.existsSync(paths.userPath(path.join(dir, '.installed.json'))))
+    .sort((a, b) => b.n - a.n);
+}
+
+/** The runtime for a key: its latest finished repair. Only the marker counts: damage inside never selects another folder. */
 export function runtimeDirFor(dataDir, hash = lockHash()) {
-  return path.join(runtimesRoot(dataDir), hash.slice(0, 16));
+  const latest = markedRuntimes(dataDir, hash.slice(0, 16)).find(({ dir }) => (store.readJson(path.join(dir, '.installed.json')) || {}).lock_sha256 === hash);
+  return latest ? latest.dir : path.join(runtimesRoot(dataDir), hash.slice(0, 16));
+}
+
+/** Where the installer works: <key> until it was finished once, then the next repair's folder. */
+export function runtimeCandidate(dataDir, hash = lockHash()) {
+  const key = hash.slice(0, 16);
+  const [latest] = markedRuntimes(dataDir, key);
+  return path.join(runtimesRoot(dataDir), latest ? `${key}.${latest.n + 1}` : key);
 }
 
 /** The programs a runtime needs, for this platform. */
@@ -528,17 +565,75 @@ function dataDirOfRuntime(dir) {
 }
 
 /**
- * What is wrong with a runtime folder, in plain words; [] when it is complete. On macOS the
- * Electron part is also there when Call.md.app was built from this runtime's Electron for this
- * data folder (Electron.app itself is removed then, see buildMacApp).
+ * The programs a runtime folder lacks (keys of runtimeFiles). On macOS the Electron part is also there
+ * when Call.md.app was built from this runtime's Electron for this data folder (Electron.app itself is
+ * removed then, see buildMacApp).
  */
+export function missingParts(dir, dataDir = dataDirOfRuntime(dir)) {
+  return Object.entries(runtimeFiles(dir))
+    .filter(([part, file]) => !fs.existsSync(paths.userPath(file)) && !(part === 'electron' && process.platform === 'darwin' && macAppState(dataDir, dir).usable))
+    .map(([part]) => part);
+}
+
+export const partProblems = (parts) => parts.map((part) => PART_NAMES[part]);
+
+/**
+ * A finished runtime with the packages and capture program this version needs, whatever its disk addon: a new
+ * runtime is copied from it, with nothing to download. The most complete one, then the latest. Or null.
+ */
+export function reusableRuntime(dataDir) {
+  const want = packagesHash();
+  let names = [];
+  try {
+    names = fs.readdirSync(paths.userPath(runtimesRoot(dataDir)));
+  } catch {
+    // none yet
+  }
+  const [best] = names
+    .map((name) => path.join(runtimesRoot(dataDir), name))
+    .filter((dir) => !/\.old-\d+$/.test(dir) && (store.readJson(path.join(dir, '.deps.json')) || {}).lock_sha256 === want)
+    .map((dir) => ({ dir, missing: missingParts(dir, dataDir), marker: store.readJson(path.join(dir, '.installed.json')) }))
+    .filter(({ missing, marker }) => marker && !missing.includes('sdk'))
+    .sort((a, b) => a.missing.length - b.missing.length || Date.parse(b.marker.installed_at) - Date.parse(a.marker.installed_at));
+  return best ? best.dir : null;
+}
+
+/** What is wrong with a runtime folder, in plain words; [] when it is complete. The disk addon is apart: see diskProblem. */
 export function runtimeProblems(dir, hash = lockHash(), dataDir = dataDirOfRuntime(dir)) {
   const marker = store.readJson(path.join(dir, '.installed.json'));
   if (!marker) return ['not installed'];
   if (marker.lock_sha256 !== hash) return ['installed for another version'];
-  return Object.entries(runtimeFiles(dir))
-    .filter(([part, file]) => !fs.existsSync(paths.userPath(file)) && !(part === 'electron' && process.platform === 'darwin' && macAppState(dataDir, dir).usable))
-    .map(([part]) => PART_NAMES[part]);
+  return partProblems(missingParts(dir, dataDir));
+}
+
+/** The computer a program file is for ("darwin-arm64", ...), from its header, or null. */
+function programKey(file) {
+  let fd = null;
+  try {
+    fd = fs.openSync(paths.userPath(file), 'r');
+    const head = Buffer.alloc(4096);
+    return machineOf(head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+/**
+ * Which disk addon a runtime needs ("darwin-arm64", ...): the one for the Electron that loads it. That is not
+ * always this Node's own: under an Intel Node on Apple silicon, Electron installs itself for Apple silicon.
+ */
+export function diskKey(dir) {
+  const { app, usable: built } = process.platform === 'darwin' ? macAppState(dataDirOfRuntime(dir), dir) : {};
+  return (built && programKey(path.join(app, 'Contents', 'MacOS', 'Electron'))) || programKey(runtimeFiles(dir).electron) || `${process.platform}-${process.arch}`;
+}
+
+/** 'missing' or 'digest' when a runtime's disk addon needs a repair, else null. Reads the file, never loads it. */
+export function diskProblem(dir) {
+  const [platform, arch] = diskKey(dir).split('-');
+  const health = diskNative.check({ runtimeDir: dir, platform, arch });
+  return health === 'missing' || health === 'digest' ? health : null;
 }
 
 /**
@@ -582,6 +677,7 @@ export function recorderRunsHere(dataDir) {
  * Remove runtime folders this version does not use. Only call it while no recorder
  * runs (one could be running from them). An install still in progress is left alone,
  * and a folder still in use is kept (Windows cannot rename one, so it is never half deleted).
+ * What a repair replaced stays until the recorder has come up from the repair.
  */
 export function removeOldRuntimes(dataDir, keep) {
   const removed = [];
@@ -592,8 +688,12 @@ export function removeOldRuntimes(dataDir, keep) {
   } catch {
     // none yet
   }
+  const last = lastLaunch(dataDir);
+  const cameUp = Boolean(last && last.up_at && last.runtime && path.resolve(last.runtime) === path.resolve(keep));
+  const key = path.basename(keep).split('.')[0];
   for (const dir of candidates) {
     if (path.resolve(dir) === path.resolve(keep)) continue;
+    if (!cameUp && generation(path.basename(dir), key) && fs.existsSync(paths.userPath(path.join(dir, '.installed.json')))) continue;
     if (!/\.old-\d+$/.test(dir) && !fs.existsSync(paths.userPath(path.join(dir, '.installed.json')))) {
       try {
         if (Date.now() - fs.statSync(paths.userPath(dir)).mtimeMs < 30 * 60_000) continue;
@@ -618,6 +718,30 @@ export function removeOldRuntimes(dataDir, keep) {
 }
 
 // ----------------------------------------------------------------- install
+
+const DISK_REPAIRS = 3; // by itself, for one runtime key: something keeps removing the file then
+
+function diskRepairFile(dataDir) {
+  return path.join(dataDir, 'disk-repair.json');
+}
+
+/**
+ * The installed runtime works, but its disk addon is missing or damaged, and a repair may be tried now:
+ * at most once an hour and three times in all, or at once with force (ensure, doctor).
+ */
+export function diskRepairDue(dataDir, { force = false } = {}) {
+  const rt = runtimeState(dataDir);
+  if (!rt.ready || !diskProblem(rt.dir)) return false;
+  const last = store.readJson(diskRepairFile(dataDir));
+  if (force || !last || last.lock_sha256 !== rt.marker.lock_sha256) return true;
+  return !(last.tries >= DISK_REPAIRS) && !(Date.now() - Date.parse(last.at) < INSTALL_RETRY_MS);
+}
+
+export function markDiskRepair(dataDir, error = null) {
+  const hash = lockHash();
+  const last = store.readJson(diskRepairFile(dataDir));
+  store.writeJson(diskRepairFile(dataDir), { lock_sha256: hash, tries: (last && last.lock_sha256 === hash && last.tries) + 1 || 1, ok: !error, error, at: new Date().toISOString() });
+}
 
 const INSTALL_RETRY_MS = 60 * 60 * 1000;
 
@@ -1225,6 +1349,19 @@ export function appBlockedNotice(dataDir) {
   return `${APP_MANAGEMENT_ERROR}. ${APP_MANAGEMENT_HINT}`;
 }
 
+/** After a repair: launch.json names the repaired folder, for the next start by macOS or a restart on Windows. */
+export function repointLaunch(dataDir, runtime) {
+  const file = path.join(dataDir, 'launch.json');
+  const pointer = store.readJson(file);
+  if (!pointer || typeof pointer.runtime !== 'string' || path.dirname(path.resolve(pointer.runtime)) !== path.dirname(path.resolve(runtime))) return;
+  if (!generation(path.basename(pointer.runtime), path.basename(runtime).split('.')[0])) return;
+  try {
+    store.writeJson(file, { ...pointer, runtime });
+  } catch {
+    // the next start by the plugin writes it
+  }
+}
+
 /** Where the recorder and its runtime are, for the starter inside the macOS app (see recorder/boot/boot.js). */
 export function writeLaunchPointer(dataDir, runtime = null) {
   try {
@@ -1314,7 +1451,7 @@ export function lastLaunch(dataDir) {
 
 function markLaunch(dataDir, result) {
   try {
-    store.writeJson(launchStateFile(dataDir), { ok: Boolean(result.ok), error: result.error || null, app: result.app || null, branded: result.branded, brand_error: result.brandError || null, at: new Date().toISOString() });
+    store.writeJson(launchStateFile(dataDir), { ok: Boolean(result.ok), error: result.error || null, app: result.app || null, runtime: result.runtime || null, branded: result.branded, brand_error: result.brandError || null, at: new Date().toISOString() });
   } catch {
     // only used for messages
   }
@@ -1367,7 +1504,7 @@ export async function startRecorder(dataDir, { waitMs, log = () => {} } = {}) {
       if (!launchPending(dataDir)) {
         removeOldRuntimes(dataDir, rt.dir);
         const launched = await launchRecorder(dataDir, { log });
-        markLaunch(dataDir, launched);
+        markLaunch(dataDir, { ...launched, runtime: rt.dir });
         if (!launched.ok) return { state: 'failed', message: `Could not open the recorder: ${launched.error}. Run the doctor command for details.` };
       }
     } finally {
@@ -1438,7 +1575,7 @@ export async function restartIfOutdated(dataDir, { waitMs = 12_000, live = null,
     if (isAlive(info.pid)) return 'failed';
     removeOldRuntimes(dataDir, rt.dir);
     const launched = await launchRecorder(dataDir, { log });
-    markLaunch(dataDir, launched);
+    markLaunch(dataDir, { ...launched, runtime: rt.dir });
     if (!launched.ok) return 'failed';
     const ready = Date.now() + Math.max(waitMs, firstStart(dataDir, rt.dir) ? FIRST_LAUNCH_WAIT_MS : 0);
     while (Date.now() < ready) {
@@ -1552,6 +1689,7 @@ export async function ensureRecorder(dataDir, { waitMs, reopen = true, retryInst
   if (standalone) return ensureStandalone(dataDir, standalone, { waitMs, reopen });
   const node = nodeSupport();
   if (!node.ok) return { state: 'failed', message: node.message };
+  if (retryInstall && diskRepairDue(dataDir, { force: true })) spawnWorker(dataDir, ['--force']);
   let live = await liveRecorder(dataDir);
   if (live && recorderOutdated(live.endpoint)) {
     const r = await restartIfOutdated(dataDir, { live });
@@ -1597,7 +1735,10 @@ export async function sessionCheck(dataDir) {
   const noticeOr = (fallback) => fallback || twice.notice || appBlockedNotice(dataDir);
   const live = await liveRecorder(dataDir, { timeoutMs: 1500 });
   if (live) {
-    if (!recorderOutdated(live.endpoint)) return { state: 'running', alive: true, line: `Recorder: running.${twice.line}`, notice: noticeOr(null) };
+    if (!recorderOutdated(live.endpoint)) {
+      if (diskRepairDue(dataDir)) spawnEnsure(dataDir);
+      return { state: 'running', alive: true, line: `Recorder: running.${twice.line}`, notice: noticeOr(null) };
+    }
     spawnEnsure(dataDir);
     const inst = installStatus(dataDir);
     return {

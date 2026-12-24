@@ -24,8 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { extensionLine } from './build-mcpb.mjs';
 import { assemble, sha256Of, APP_ICON } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
+import { checkProduct, openInstaller, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
@@ -183,6 +184,8 @@ async function main(args) {
     say(`   electron ${config.electron || electron}, videodb ${config.videodb}`);
     say(analyticsKeyLine(analytics, config));
     say(extensionLine(extension));
+    const key = `win32-${ARCH}`;
+    stageAddon({ root: PLUGIN_ROOT, release: release.RELEASE, key, appDir });
     say('3. Electron for Windows and the installer');
     const electronDist = await electronZip(electron, say);
     const project = path.join(work, 'installer');
@@ -210,6 +213,13 @@ async function main(args) {
     for (const part of [`${MAC_APP_NAME}.exe`, 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/bin/capture.exe']) {
       if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Windows app has no ${part}`);
     }
+    const packedApp = path.join(unpacked, 'resources', 'app');
+    checkProduct({ dir: unpacked, appDir: packedApp, key, release: release.RELEASE });
+    const { getPath7za } = require(path.join(BUILDER_TOOLS, 'node_modules/app-builder-lib/out/toolsets/7zip.js'));
+    const inside = path.join(work, 'inside');
+    fs.mkdirSync(paths.userPath(inside));
+    checkProduct({ ...openInstaller({ exe: built, to: inside, sevenZip: await getPath7za(), run }), key, release: release.RELEASE });
+    say('   the disk addon is the pinned one, in the app and in the finished installer; it still has to be used on Windows itself before a release');
     fs.mkdirSync(paths.userPath(out), { recursive: true });
     const exe = path.join(out, installerName(PLUGIN_VERSION));
     fs.rmSync(paths.userPath(exe), { force: true });

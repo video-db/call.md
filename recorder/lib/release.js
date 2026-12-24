@@ -13,6 +13,8 @@
  *                     It replaces the package's own only on the platforms it
  *                     lists, and comes from the same download address. The
  *                     checksum is checked before anything is unpacked.
+ *   disk              The optional disk addon: its version, build recipe and the SHA-256 of its
+ *                     four builds. Read and checked by disk-native.js.
  *   servers           Which VideoDB servers this build talks to: null for the
  *                     real ones, or "dev" for a copy the team runs against
  *                     VideoDB's development servers. Only these two exist: the
@@ -35,6 +37,7 @@
 const fs = require('fs');
 const { userPath, isTestRun } = require('./paths');
 const path = require('path');
+const { diskPin } = require('./disk-native');
 
 const RELEASE = require('./release.json');
 
@@ -258,7 +261,18 @@ function captureIdentity({ pin = capturePin(), platform = process.platform, arch
   return mine ? `\ncapture ${mine.version} ${mine.checksum}` : '';
 }
 
-module.exports = { devServers, RELEASE, WINDOW_RECORDING, PLATFORMS, SERVER_SETS, SERVERS_FILE_ENV, SIGN_IN, servers, serverSet, serversFromFile, signInMode, oauthClientId, capturePin, pinFor, captureConfig, captureVersion, captureIdentity };
+/**
+ * What the pinned disk addon adds to a runtime's identity, or ''. The pin alone: a damaged or missing file
+ * is still the same runtime. Every build for the platform, so an Intel Node and the Apple silicon Electron it
+ * installs agree on the runtime. boot/boot.js builds the same text on its own.
+ */
+function diskIdentity({ release = RELEASE, platform = process.platform } = {}) {
+  const pin = diskPin(release);
+  const sums = pin ? PLATFORMS.filter((key) => key.startsWith(`${platform}-`)).map((key) => pin.targets[key].sha256).filter(Boolean) : [];
+  return sums.length ? `\ndisk ${pin.version} ${sums.join(' ')}` : '';
+}
+
+module.exports = { devServers, RELEASE, WINDOW_RECORDING, PLATFORMS, SERVER_SETS, SERVERS_FILE_ENV, SIGN_IN, servers, serverSet, serversFromFile, signInMode, oauthClientId, capturePin, pinFor, captureConfig, captureVersion, captureIdentity, diskIdentity };
 // SERVERS: the servers this copy runs against. OAUTH_CLIENT_ID: its client ID for Sign in with VideoDB.
 Object.defineProperties(module.exports, {
   SERVERS: { enumerable: true, get: activeServers },

@@ -3,7 +3,8 @@
 // Test harness only: npm for the installer tests (CALL_MD_NPM_CLI). "npm ci" lays down a tiny
 // runtime: a videodb package with a capture installer shaped like the real one, and an electron
 // package whose install.js makes Electron.app (with a fuse wire) and electron.exe.
-// SIM_NPM=fail|integrity, SIM_NPM_SLEEP_MS, SIM_ELECTRON=fail|stall and SIM_CAPTURE_URL change what happens.
+// SIM_NPM=fail|integrity|silent (the cause only in npm's own log, like npm 10 offline), SIM_NPM_SLEEP_MS, SIM_ELECTRON=fail|stall and SIM_CAPTURE_URL change what happens.
+// SIM_ELECTRON_ARCH=arm64|x64 gives Electron.app a program header for that Mac.
 
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +19,14 @@ if (process.env.SIM_NPM === 'fail') {
 }
 if (process.env.SIM_NPM === 'integrity') {
   console.error('npm error code EINTEGRITY\nnpm error sha512-abc integrity checksum failed when using sha512');
+  process.exit(1);
+}
+
+if (process.env.SIM_NPM === 'silent') {
+  const dir = process.env.npm_config_logs_dir;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '2026-01-01T00_00_00_000Z-debug-0.log'), '149 http fetch GET https://registry.npmjs.org/ws/-/ws-8.23.2.tgz attempt 3 failed with ENOTFOUND\n150 verbose exit 1\n');
+  console.error('npm error Exit handler never called!\nnpm error This is an error with npm itself. Please report this error at:\nnpm error   <https://github.com/npm/cli/issues>');
   process.exit(1);
 }
 
@@ -60,8 +69,8 @@ class Installer {
       fs.mkdirSync(path.dirname(bin), { recursive: true });
       fs.writeFileSync(bin, 'capture');
     } catch (error) {
-      console.error('Installation failed:', error.message);
-      process.exit(1);
+      // Like the real one: it says so and carries on.
+      console.warn(\`VideoDB Capture binary download failed (\${error.message}).\`);
     }
   }
 }
@@ -86,7 +95,8 @@ const framework = path.join(app, 'Frameworks', 'Electron Framework.framework');
 fs.mkdirSync(path.join(app, 'MacOS'), { recursive: true });
 fs.mkdirSync(path.join(framework, 'Versions', 'A'), { recursive: true });
 fs.writeFileSync(path.join(app, 'Info.plist'), '<plist/>');
-fs.writeFileSync(path.join(app, 'MacOS', 'Electron'), 'electron');
+const cpu = { arm64: 0x0c, x64: 0x07 }[process.env.SIM_ELECTRON_ARCH];
+fs.writeFileSync(path.join(app, 'MacOS', 'Electron'), cpu ? Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1]), Buffer.alloc(64)]) : 'electron');
 fs.writeFileSync(path.join(framework, 'Versions', 'A', 'Electron Framework'), Buffer.concat([Buffer.alloc(64, 7), Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX', 'latin1'), Buffer.from([1, 9]), Buffer.from('101100011', 'latin1'), Buffer.alloc(64, 7)]));
 fs.symlinkSync(path.join('Versions', 'A', 'Electron Framework'), path.join(framework, 'Electron Framework'));
 fs.writeFileSync(path.join(dist, 'electron.exe'), '#!/bin/sh\\nexec node ${JSON.stringify(path.join(SIM, 'recorder.mjs'))} "$@"\\n');

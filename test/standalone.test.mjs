@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { tmpDir, removeAll, simEnv, appIn, inSim, runHook, readJson, starts, waitFor, wait, alive, ROOT, HOOK, INSTALLER } from './sim/helpers.mjs';
 import { PLUGIN_VERSION, UPDATE_HOW, REINSTALL_HINT, APP_IDENTITY_REQUIREMENT, MAC_BUNDLE_ID } from '../scripts/lib/common.mjs';
 import { assemble, pack, archiveName, PLUGIN_PARTS, sha256Of } from '../scripts/build-standalone.mjs';
+import { putAddons } from './sim/disk-addons.mjs';
 import { stopTestRecordersAfterAll } from './lib-stop-recorders.mjs';
 
 stopTestRecordersAfterAll('callmd-(test-apps|plugin-data-)');
@@ -397,6 +398,9 @@ function releaseFixture() {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
     fs.copyFileSync(path.join(ROOT, file), path.join(cwd, file));
   }
+  // The builds need the four disk addons and their pins.
+  const pins = path.join(cwd, 'recorder', 'lib', 'release.json');
+  fs.writeFileSync(pins, JSON.stringify(putAddons(cwd, JSON.parse(fs.readFileSync(pins, 'utf8'))), null, 2));
   const git = (...args) => execFileSync('git', args, { cwd });
   git('init', '-q', '-b', 'release/' + PLUGIN_VERSION);
   git('remote', 'add', 'origin', cwd);

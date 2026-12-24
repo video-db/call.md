@@ -5676,7 +5676,7 @@ test('Calls Delete stops on an uncertain page, even after a restart', async t =>
   assert.equal((await rec.deletes.start(m.id, true)).ok, false);
   assert.equal(rec.deletes.state(m.id), undefined);
   const next = reopenPages(t, ctx);
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   assert.equal(next.deletes.state(m.id), undefined);
   assert.equal(fs.existsSync(next.deletes.file(m.id)), false);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);

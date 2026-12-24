@@ -791,13 +791,13 @@ test('filtering out the live row shows No calls match and never enables Record a
   assert.equal(content.querySelector('.empty .record').disabled, false);
 });
 
-test('Calls menus omit Delete in every state and only offer an existing page link', () => {
-  const menu = (state, extra) => UI.callMenuItems({ state, ...extra }).map(item => [item.label, item.hint || '', !!item.disabled]);
-  const rename = ['Rename', '', false], missing = ['Copy link', 'No page yet', true];
-  assert.deepEqual(menu('ready', { hasPage: true }), [rename, ['Copy link', '', false]]);
-  for (const state of ['ready', 'none']) assert.deepEqual(menu(state), [rename, missing]);
-  assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
-  assert.deepEqual(menu('failed'), [rename]);
+test('Calls menus match each state and only offer an existing page link', () => {
+  const menu = (state, extra) => UI.callMenuItems({ state, ...extra }, true).map(item => [item.label, item.hint || '', !!item.disabled]);
+  const rename = ['Rename', '', false], remove = ['Delete', '', false], missing = ['Copy link', 'No page yet', true];
+  assert.deepEqual(menu('ready', { hasPage: true }), [rename, ['Copy link', '', false], remove]);
+  for (const state of ['ready', 'none']) assert.deepEqual(menu(state), [rename, missing, remove]);
+  assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing, ['Delete', 'When ready', true]]);
+  assert.deepEqual(menu('failed'), [rename, remove]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
   const unavailable = ['Rename', '', true];
   assert.deepEqual(menu('ready', { deletion: 'deleting' }), [unavailable, ['Delete', 'Deleting', true]]);
@@ -829,9 +829,12 @@ test('inline title editing survives progress, refuses blank input, cancels on Es
   assert.equal(app.doc.querySelector('.settled .status-slot').getAttribute('aria-hidden'), 'true');
 });
 
-test('Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
+test('With Delete off, IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0];
+  const flag = 'const DELETE_ENABLED = false;';
+  for (const state of ['ready', 'failed', 'processing', 'none', 'live']) {
+    assert.ok(!UI.callMenuItems({ state }, false).some(item => item.icon === 'trash'));
+  }
   const action = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
   const watch = main.match(/^function watchMeetingsNetwork\(\)\s*\{[^]*?^\}/m)[0];
   const calls = [];
@@ -883,7 +886,7 @@ test('Delete uses the action notice only for refused or unanswered confirmations
     [() => { throw new Error('Unavailable'); }, 'That action couldn’t be completed. Please try again.'],
     [() => ({ ok: false, accepted: true }), null],
   ]) {
-    const app = mountListApp({ calls: [call] }, respond);
+    const app = mountListApp({ deleteEnabled: true, calls: [call] }, respond);
     await new Promise(resolve => setImmediate(resolve));
     await app.doc.querySelector('.row-more').click();
     await app.doc.querySelector('.row-menu .danger').click();
@@ -1074,7 +1077,7 @@ function deleteFixture(t) {
   const paths = P.layout(dataDir);
   assert.equal(paths.meetings, path.join(root, 'meetings'));
   const id = '2026-01-12-1400-sample';
-  const title = 'Synthetic planning session';
+  const title = 'RC 2.2.1 test planning session';
   const dir = P.meetingDir(dataDir, id);
   const info = path.join(dir, 'info.json');
   fs.mkdirSync(dir, { recursive: true });
@@ -1133,11 +1136,11 @@ test('Delete I/O: unlocked control removes only the confirmed entry', async t =>
 test('Delete I/O: first metadata read busy on confirmation leaves a journal, visible failure or diagnostic', async t => {
   const f = deleteFixture(t);
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const source = main.match(/^const DELETE_ENABLED = .*;$/m)[0] + '\n' + main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
   const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
   const call = { id: f.id, title: f.title, state: 'ready' };
   let reply, request;
-  const app = mountListApp({ calls: [call] }, async msg => {
+  const app = mountListApp({ deleteEnabled: true, calls: [call] }, async msg => {
     request = { ...msg };
     reply = await dispatch(msg);
     return reply;
@@ -1232,7 +1235,7 @@ test('Busy tombstone stays retryable', async t => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, f.id);
   assert.equal(rows[0].deletion, 'local');
-  assert.equal(UI.callMenuItems(rows[0]).find(item => item.icon === 'trash').hint, 'Try again');
+  assert.equal(UI.callMenuItems(rows[0], true).find(item => item.icon === 'trash').hint, 'Try again');
   const replacement = { id: f.id, title: 'New recording' };
   assert.deepEqual(d.rows([replacement]), [replacement]);
   assert.ok(fs.existsSync(f.journal) && fs.existsSync(f.frozen));
@@ -1355,7 +1358,7 @@ test('Delete rejects special metadata before opening it', async t => {
 
 test('Delete confirmation cannot follow a replacement capture', async t => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const source = main.match(/^const DELETE_ENABLED = .*;$/m)[0] + '\n' + main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
   for (const change of ['capture', 'directory', 'page', 'video', 'track', 'unchanged']) {
     const f = deleteFixture(t);
     const info = JSON.parse(fs.readFileSync(f.info));
@@ -1369,7 +1372,7 @@ test('Delete confirmation cannot follow a replacement capture', async t => {
     const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
     const calls = await require('../lib/app-data').listCalls(f.rec.d.dataDir);
     let result;
-    const app = mountListApp({ calls }, async msg => (result = await dispatch(msg)));
+    const app = mountListApp({ deleteEnabled: true, calls }, async msg => (result = await dispatch(msg)));
     await tick();
     await app.doc.querySelector('.row-more').click();
     await app.doc.querySelector('.row-menu .danger').click();
@@ -1403,16 +1406,16 @@ test('Busy prepared source stays retryable after unlock', async t => {
   unlock();
   const rows = d.rows(await require('../lib/app-data').listCalls(f.rec.d.dataDir));
   assert.equal(rows[0].deletion, 'page');
-  assert.equal(UI.callMenuItems(rows[0]).find(item => item.icon === 'trash').hint, 'Try again');
+  assert.equal(UI.callMenuItems(rows[0], true).find(item => item.icon === 'trash').hint, 'Try again');
   assert.equal(d.detail(f.id).readOnly, true);
   assert.match(d.detail(f.id).summary, /Original notes/);
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const source = main.match(/^const DELETE_ENABLED = .*;$/m)[0] + '\n' + main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
   const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
   const stale = await dispatch({ type: 'delete-call', id: f.id, confirmed: false, deleteProof: 'stale' });
   assert.equal(stale.accepted, false);
   let result;
-  const app = mountListApp({ calls: rows }, async msg => (result = await dispatch(msg)));
+  const app = mountListApp({ deleteEnabled: true, calls: rows }, async msg => (result = await dispatch(msg)));
   await tick();
   await app.doc.querySelector('.row-more').click();
   await app.doc.querySelector('.row-menu .danger').click();
@@ -1546,6 +1549,10 @@ for (const [boundary, label] of [
   test('Delete I/O: restart completes the local checkpoint ' + label, async t => {
     const f = deleteFixture(t);
     crashDelete(f, boundary);
+    if (boundary === 'unlinked') {
+      assert.deepEqual(fs.readdirSync(f.tomb), []);
+      assert.equal(JSON.parse(fs.readFileSync(f.journal)).phase, 'cleanup');
+    }
     await relaunchDelete(f);
     assert.equal(fs.existsSync(f.tomb), false);
     assert.equal(fs.existsSync(f.journal), false);
@@ -1899,7 +1906,7 @@ test('a held deletion row shows Deleting without actions while other rows remain
   assert.equal(first.querySelector('.status-slot').textContent, 'Deleting');
   assert.equal(first.getAttribute('aria-disabled'), 'true');
   assert.equal(first.querySelector('.row-more').disabled, true);
-  assert.deepEqual(UI.callMenuItems(held), []);
+  assert.deepEqual(UI.callMenuItems(held, true), []);
   assert.equal(second.querySelector('.row-more').disabled, false);
   await second.querySelector('.row-more').click();
   assert.ok(app.doc.querySelector('.row-menu'));

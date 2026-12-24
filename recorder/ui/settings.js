@@ -544,7 +544,8 @@ function showUpdate(u) {
   const button = updateButton;
   button.dataset.state = remaining > 0 ? 'current' : state === 'current' ? 'idle' : state;
   button.classList.toggle('tonal', ready && u.busy && !u.queued);
-  button.disabled = Boolean(u?.queued);
+  button.hidden = state === 'unavailable';
+  button.disabled = button.hidden || Boolean(u?.queued);
   button.textContent = state === 'checking' ? 'Checking…'
     : downloading ? `Downloading ${u.version}`
     : preparing ? 'Preparing…'

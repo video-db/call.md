@@ -1,0 +1,1 @@
+- Settings hides Check for updates when updates are unavailable.

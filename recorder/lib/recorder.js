@@ -4594,6 +4594,11 @@ class Recorder {
     if (this.closed || this.exportPolls.has(meetingId)) return;
     const poll = { began: Date.now(), timer: null, checking: false, mix };
     this.exportPolls.set(meetingId, poll);
+    // The wait can end hours later, when another call is in the folder. A drive that is away can still come back.
+    const file = path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json');
+    let origin = null;
+    const pin = () => origin ||= store.readInfo(file) && pinWriting(this, meetingId);
+    pin();
     const schedule = (delay) => {
       if (this.closed) return this.exportPolls.delete(meetingId);
       poll.timer = setTimeout(run, delay);
@@ -4602,6 +4607,7 @@ class Recorder {
     };
     const run = async () => {
       poll.checking = true;
+      pin();
       const result = await this.checkExport(meetingId, { mix }).catch((e) => {
         this.log('warn', 'export check failed', { meetingId, error: String(e) });
         return null;
@@ -4619,7 +4625,13 @@ class Recorder {
         if (result.video_id) return schedule(this.t.exportSlowMs);
         // A recording file on its way from this computer is waited for as long as the capture program keeps trying.
         if (this.delivering(meetingId) !== false) return schedule(this.t.exportSlowMs);
-        const terminal = this.exportFailed(meetingId, 'timeout');
+        if (!origin?.current()) {
+          // The call that is there now gets a wait of its own.
+          origin = null;
+          poll.began = Date.now();
+          return schedule(this.t.exportSlowMs);
+        }
+        const terminal = this.exportFailed(meetingId, 'timeout', origin);
         if (!terminal) return schedule(this.t.exportSlowMs);
         this.exportPolls.delete(meetingId);
         return null;
@@ -6042,7 +6054,8 @@ class Recorder {
     }
     // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
     if (index >= 30) return; // preserve the previous limit for non-recording recovery
-    if (recent && this.saveRecord(id)) this.saveVideo(id);
+    const saving = recent && this.saveRecord(id) && pinWriting(this, id, info);
+    if (saving) this.saveVideo(id, { origin: saving });
     if (recent && !rename && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
       this.labelVideo(id, labelVideoId);
     }

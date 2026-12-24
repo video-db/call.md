@@ -3657,6 +3657,47 @@ for (const held of [false, true]) {
   });
 }
 
+test('the wait for a recording that runs out never fails another call in the folder, which gets its own wait', async t => {
+  const f = fixture(t);
+  Object.assign(f.rec.t, { exportFastMs: 5, exportSlowMs: 200, exportGiveUpMs: 1 });
+  fs.writeFileSync(path.join(path.dirname(f.info), 'events.jsonl'), '');
+  let taken, looks = 0;
+  f.replies.lookup = () => {
+    looks++;
+    taken ||= takeFolder(f, 'later');
+    return { ready: false, status: 'pending', streams: [] };
+  };
+  t.mock.method(f.rec, 'mixStep', () => ({ status: 'pending' }));
+  f.rec.pollExport(id);
+  await until(() => taken, 3000, 'the other call');
+  await tick(60);
+  assert.equal(f.read().export.status, 'pending');
+  assert.deepEqual(typesIn(path.dirname(f.info)), []);
+  await until(() => f.read().export.status === 'failed', 3000, 'the end of its own wait');
+  assert.deepEqual(typesIn(path.dirname(f.info)), ['export_failed']);
+  assert.ok(looks > 1);
+});
+
+test('a video save resumed at launch that runs out never fails the save of another call in the folder', async t => {
+  const f = fixture(t, true);
+  delete f.rec.saveVideo;
+  Object.assign(f.rec.t, { exportFastMs: 200, saveVideoWaitMs: 1 });
+  t.mock.method(f.rec.pages, 'update', () => {});
+  const original = f.read();
+  let base;
+  f.replies.download = () => {
+    fs.renameSync(path.dirname(f.info), path.dirname(f.info) + '-original');
+    store.writeJson(f.info, { ...anotherStart(original), title: 'B' });
+    base = fs.readFileSync(f.info, 'utf8');
+    return pending('first-call');
+  };
+  f.rec.resumeExportPolls();
+  await until(() => base && !f.rec.savePolls.size, 3000, 'the end of the save');
+  await tick(30);
+  assert.equal(fs.readFileSync(f.info, 'utf8'), base);
+});
+
+
 test('an event that cannot be read back is written once, and the log says so once, without a title or a path', async t => {
   const f = fixture(t);
   const dir = path.dirname(f.info), events = path.join(dir, 'events.jsonl');

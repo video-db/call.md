@@ -542,6 +542,7 @@ test('an interrupted summary is not written again when summaries are off, the ca
   const closing = fixture(t, { meeting: ended() });
   closing.rec.quitting = true;
   for (const ctx of [off, old, closing]) {
+    useMeetingsDir(path.dirname(ctx.dir));
     store.writeJson(path.join(ctx.dir, 'summary.json'), interruptedSummary);
     ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
     await settled(ctx);

@@ -4,7 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { userPath } = require('./paths');
+const { userPath, isMeetingId } = require('./paths');
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -36,8 +36,16 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
 
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
-  userPath(file);
-  ensureDir(path.dirname(file));
+  const dir = path.dirname(userPath(file));
+  const id = path.basename(dir);
+  if (isMeetingId(id) && path.basename(file) !== 'info.json') {
+    const gate = require('./meeting-guard');
+    return gate.withMutation(id, c => {
+      if (gate.fingerprint(dir) !== c.source) throw Object.assign(new Error('Meeting changed'), { code: 'ESTALE' });
+      gate.replace(c, file, data, () => gate.check(c));
+    });
+  }
+  ensureDir(dir);
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(userPath(tmp), data, { mode });
@@ -58,6 +66,7 @@ function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
 }
 
 function writeJson(file, value, mode = FILE_MODE, renameOptions) {
+  if (renameOptions?.meeting) return require('./meeting-info').commit(file, value, renameOptions.meeting);
   writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
 }
 
@@ -65,7 +74,12 @@ function writeJson(file, value, mode = FILE_MODE, renameOptions) {
 const READ_BUSY = Symbol('read busy');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
+function commitInfo(file, value, options = {}) {
+  return module.exports.writeJson(file, value, FILE_MODE, { tries: 1, meeting: options });
+}
+
 function readJsonStrict(file) {
+  if (path.basename(file) === 'info.json') return require('./meeting-info').read(userPath(file));
   return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
 }
 
@@ -113,8 +127,15 @@ function readText(file, fallback = '') {
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
 function appendJsonLine(file, value) {
   userPath(file);
-  ensureDir(path.dirname(file));
-  fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
+  const dir = path.dirname(file);
+  const id = path.basename(dir);
+  const append = () => fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
+  if (isMeetingId(id)) {
+    const gate = require('./meeting-guard');
+    return gate.withMutation(id, append, gate.fingerprint(dir));
+  }
+  ensureDir(dir);
+  append();
 }
 
 /** Parse a JSONL file, skipping blank or half-written lines. */
@@ -148,6 +169,7 @@ module.exports = {
   sleepSync,
   writeFileAtomic,
   writeJson,
+  commitInfo,
   readJson,
   readJsonStrict,
   READ_BUSY,

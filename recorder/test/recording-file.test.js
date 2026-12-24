@@ -25,7 +25,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { trayMenu, sendingLine, flatItems } = require('../lib/menus');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { abandonedRecording, fakeSdk, FakeCaptureClient, httpError, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const FAST = {
@@ -380,6 +380,7 @@ test('Call.md itself closed mid-call: the meeting is recovered, waits for its fi
   const m = first.rec.m;
   assert.equal(infoOf(m.dir).status, 'recording');
   // Call.md dies here: no stop, no shutdown. The capture program closes what it has when it next starts.
+  abandonedRecording(m.dir);
 
   const again = setup({ dataDir: first.dataDir, keepCapture: true });
   assert.deepEqual(again.rec.resumeExportPolls(), [m.id]);
@@ -1054,7 +1055,7 @@ test('an interrupted save retains its marker and cancels Quit', async (t) => {
   ctx.rec.start({});
   await ctx.rec.startPromise;
   const m = ctx.rec.m;
-  ctx.rec.saveInfo = () => { throw new Error('disk full'); };
+  ctx.rec.finishRecording = () => { throw new Error('disk full'); };
   await menu.quit();
   await menu.answerQuit('quit-stop');
   await ctx.rec.stopPromise;
@@ -5706,13 +5707,51 @@ test('Calls Rename during recording, Stop and processing keeps files in place an
   await until(() => infoOf(dir).label?.indexed && !rec.pages.hasWork(m.id));
   assert.match(state.video.name, /^Processing edit/);
   const indexed = state.indexed.length;
-  state.updateError = Object.assign(new Error('Try later'), { status: 503 });
+  const update = state.video.update;
+  const attempts = [];
+  state.video.update = async payload => {
+    attempts.push(infoOf(dir).label_attempts);
+    if (attempts.length === 1) throw httpError(503, 'Try later');
+    return update(payload);
+  };
   assert.ok(rec.renameCall(m.id, 'Final title').ok);
   assert.equal(infoOf(dir).title, 'Final title');
-  await until(() => rec.labelRetries.has(m.id));
-  state.updateError = null;
   await until(() => state.video.name.startsWith('Final title') && titles.at(-1) === 'Final title');
+  assert.equal(attempts.length, 2);
+  assert.equal(Object.keys(attempts[0]).length, 1);
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.equal(infoOf(dir).label_attempts, undefined);
   assert.equal(state.indexed.length, indexed);
   assert.equal(m.dir, dir);
   assert.ok(before.every(name => files().includes(name)));
+});
+
+test('Delete accepted during name update backoff stops the retry and retains the attempt', async t => {
+  const { rec, state, m } = await readyPageCall(t);
+  await until(() => infoOf(m.dir).label?.indexed);
+  rec.t.labelRetryMs = [50];
+  const file = rec.pages.file(m.id);
+  const before = store.readJsonStrict(file);
+  const video = before.export.video_id;
+  store.commitInfo(file, { ...before, title: 'Updated', video_title_pending: video }, { base: before });
+  const started = Promise.withResolvers();
+  const indexed = state.indexed.length;
+  let sends = 0;
+  state.video.update = async () => {
+    sends++;
+    started.resolve();
+    throw httpError(503, 'Unavailable');
+  };
+  const name = rec.labelVideo(m.id, video, { renameOnly: true });
+  await started.promise;
+  await tick(1);
+  const evidence = infoOf(m.dir).label_attempts;
+  assert.equal(Object.keys(evidence).length, 1);
+  const deleting = rec.deletes.start(m.id, true);
+  assert.equal(rec.deletes.state(m.id), 'deleting');
+  assert.equal((await deleting).ok, false);
+  await name;
+  assert.equal(sends, 1);
+  assert.equal(state.indexed.length, indexed);
+  assert.deepEqual(infoOf(m.dir).label_attempts, evidence);
 });

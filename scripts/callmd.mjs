@@ -711,13 +711,13 @@ const commands = {
       if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
       if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
       if (link.conflict) {
-        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) store.commitInfo(file, { ...info, page_pending: { ...info.page_pending, conflict: true } }, { base: info, strict: true });
         return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
       }
       const { url } = link;
       if (url && readOnlyPage(info)) return print(url, { ok: true, meeting_id: id, url, opened: false, skipped: true });
       if (refresh && !url && !info?.page_pending) return print('That meeting has no review page, so there was nothing to update.', { ok: true, skipped: true, meeting_id: id });
-      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.writeJson(file, { ...info, page_pending: {} });
+      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.commitInfo(file, { ...info, page_pending: {} }, { base: info, strict: true });
       const message = info?.page_removed ? "This call's page is taken down" : 'The page will update when Call.md opens again.';
       return print([url, message].filter(Boolean).join('\n'), { ok: true, meeting_id: id, url, opened: false, message });
     }

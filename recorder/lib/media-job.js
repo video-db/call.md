@@ -194,7 +194,7 @@ class MediaJob {
       now.export = { status: 'ready', video_id: result.videoId, stream_url: streamUrl, player_url: playerUrl, length_sec: lengthSec };
       if (now.status === 'processing') now.status = 'complete';
     } else throw new MediaPaused();
-    store.writeJson(this.file, now);
+    store.commitInfo(this.file, now, { requires: ['media_owner', 'export', 'media_pending'] });
   }
 
   // Persist intent before a chargeable request. If the process disappears
@@ -204,7 +204,7 @@ class MediaJob {
     if (Object.hasOwn(info, 'media_pending')) throw new MediaPaused();
     info.media_pending = randomUUID();
     try {
-      store.writeJson(this.file, info);
+      store.commitInfo(this.file, info, { intent: true, requires: ['media_owner', 'export', 'media_pending'] });
     } catch {
       throw new MediaPaused();
     }
@@ -238,7 +238,7 @@ class MediaJob {
         delete info.media_pending;
         let saved = false;
         try {
-          store.writeJson(this.file, info);
+          store.commitInfo(this.file, info, { requires: ['media_owner', 'export', 'media_pending'] });
           saved = true;
         } catch {
           // A local fault does not count against the service's attempt limit.

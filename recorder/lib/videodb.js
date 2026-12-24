@@ -611,7 +611,7 @@ class VideoDB {
     }
   }
 
-  async labelVideo(collectionId, videoId, { name = null, desiredName, metadata = null, index = true, languageCode = null, guard = () => {} } = {}) {
+  async labelVideo(collectionId, videoId, { name = null, desiredName, metadata = null, index = true, languageCode = null, guard = () => {}, reserve, sendName = (_, send) => send() } = {}) {
     const coll = await this.conn.getCollection(collectionId);
     guard();
     const video = await coll.getVideo(videoId);
@@ -627,18 +627,19 @@ class VideoDB {
       const payload = { ...(resolved ? { name: resolved } : {}), ...(cleanMeta ? { metadata: cleanMeta } : {}) };
       if (Object.keys(payload).length) {
         if (cleanMeta && this.sdk && this.sdk.Video && video instanceof this.sdk.Video && this.conn && this.conn.vhttp && typeof this.conn.vhttp.patch === 'function') {
-          await this.conn.vhttp.patch(['video', videoId], payload);
+          await sendName(payload, () => this.conn.vhttp.patch(['video', videoId], payload));
           if (resolved) video.name = resolved;
           video.metadata = { ...(video.metadata || {}), ...cleanMeta };
           named = Boolean(resolved);
         } else if (typeof video.update === 'function') {
-          await video.update(payload);
+          await sendName(payload, () => video.update(payload));
           named = Boolean(resolved);
         }
       }
     }
     if (index && typeof video.indexSpokenWords === 'function') {
       guard();
+      reserve?.('index', languageCode);
       const r = await video.indexSpokenWords(languageCode || undefined);
       indexed = !r || r.success !== false;
     }
@@ -735,11 +736,12 @@ class VideoDB {
   }
 
   /** A clip of the exported recording between two offsets (seconds). */
-  async clip(collectionId, videoId, start, end, guard = () => {}) {
+  async clip(collectionId, videoId, start, end, guard = () => {}, reserve) {
     const coll = await this.conn.getCollection(collectionId);
     guard();
     const video = await coll.getVideo(videoId);
     guard();
+    reserve?.('clip', [start, end]);
     const streamUrl = await video.generateStream([[start, end]]);
     return playbackLinks({ streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) });
   }

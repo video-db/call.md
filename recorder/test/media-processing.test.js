@@ -2401,7 +2401,8 @@ test('Delete retains failed mix audio even when a server video replaces the mix'
   f.rec.exportFailed(id, 'mix_failed');
   assert.deepEqual(f.read().export.tracks, tracks);
   f.rec.labelVideo = () => {};
-  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), page_removed: true });
+  store.writeJson(f.info, { ...f.read(), page_removed: true });
+  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, store.readJsonStrict(f.info));
   assert.ok((await f.rec.deletes.start(id, true)).ok);
   assert.deepEqual(removed(f), [video.videoId, 'old-video', 'audio-one', 'audio-two']);
   assert.equal(f.read(), null);
@@ -2602,7 +2603,8 @@ test('a later server recording does not erase uncertainty about a legacy failed 
   const f = fixture(t, true);
   const exp = { status: 'failed', reason: 'mix_failed', source: 'mix' };
   f.rec.labelVideo = f.rec.renderReview = () => {};
-  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), export: exp, page_removed: true });
+  store.writeJson(f.info, { ...f.read(), export: exp, page_removed: true });
+  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, store.readJsonStrict(f.info));
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
   assert.equal(f.rec.deletes.state(id), 'media');
   assert.equal(f.read().export.video_id, video.videoId);

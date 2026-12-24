@@ -1230,6 +1230,15 @@
       where.append(glyph(m.windowApp, true), doc.createTextNode(app.name));
       parts.push(where);
     }
+    if (m.readOnly) {
+      const row = S.state.calls.find(call => call.id === S.selected);
+      if (row?.deletion) {
+        const status = listStatus(row, S.state.platform);
+        const slot = el('span', 'status-slot ' + status.kind, status.text);
+        if (status.tip) slot.append(infoMark(status.tip));
+        parts.push(slot);
+      }
+    }
     const nodes = [];
     parts.forEach((part, i) => {
       if (i > 0) nodes.push(el('span', '', '·'));
@@ -1285,7 +1294,7 @@
   }
   function renderCall() {
     const m = S.model;
-    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
+    const signature = JSON.stringify([m.readOnly, m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
     if (signature === S.detailStamp) return;
     S.detailStamp = signature;
     const restoreFocus = keepFocus($('content'));
@@ -1763,6 +1772,7 @@
       const row = S.state.calls.find(call => call.id === S.selected);
       if (row && !!row.deletion !== !!S.model?.readOnly) refreshCall();
       else if (!S.model?.readOnly) page.rail.updateAsk(ctx);
+      else if (row && row.deletion !== previous.find(call => call.id === S.selected)?.deletion) renderCallHeader(S.model);
     }
     $('content').setAttribute('aria-busy', 'false');
   }

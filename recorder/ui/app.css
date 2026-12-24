@@ -420,6 +420,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .tab-content li { margin: 6px 0; }
 .call-meta > span { display: inline-flex; align-items: center; }
 .call-meta .app-glyph.small { vertical-align: 0; }
+.call-meta .status-slot .info { color: inherit; margin-left: 2px; }
 /* An action item's tick box: 16x16 hit target over a 15x15 tonal-ember box once ticked (no green on the call page except Share's Link copied). */
 .tick { position: relative; flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin: 2.5px -1px -1px 0; padding: 0 1px 1px 0; border-radius: 4px; color: #fff; }
 .tick::before { content: ''; position: absolute; inset: 0 1px 1px 0; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--faint); transition: background-color var(--t-micro) var(--ease-out), box-shadow var(--t-micro) var(--ease-out); pointer-events: none; }

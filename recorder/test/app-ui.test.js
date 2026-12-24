@@ -98,7 +98,13 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
   assert.equal(UI.listStatus({ state: 'ready' }).text, '', 'a ready call needs no pill');
+  assert.deepEqual(UI.listStatus({ deletion: 'deleting' }), { text: 'Deleting', kind: 'deleting' });
+  assert.equal(UI.listStatus({ deletion: 'page' }).tip, 'Nothing deleted yet');
   assert.equal(UI.listStatus({ state: 'ready', deletion: 'media' }).tip, 'Page removed. Still in VideoDB');
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.equal(UI.listStatus({ deletion: 'local' }, platform).tip,
+      platform === 'darwin' ? 'Removed online. Folder still on this Mac' : 'Removed online. Folder still on this computer');
+  }
 });
 
 test('player embeds require an allowed HTTPS host, embed path and a video id', () => {

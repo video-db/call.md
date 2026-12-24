@@ -17,7 +17,7 @@ function reserve(dir, held) {
 }
 
 function ensureDir(dir, existing = false) {
-  if (reserved.has(dir) || path.basename(dir).startsWith('.deleting-')) throw new Error('Call unavailable');
+  if (reserved.has(dir) || path.basename(dir).startsWith('.callmd-deleting-')) throw new Error('Call unavailable');
   if (existing && isMeetingId(path.basename(dir))) {
     if (!fs.lstatSync(userPath(dir)).isDirectory()) throw new Error('Call unavailable');
     return;
@@ -79,7 +79,7 @@ const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 
 
 function readContents(file) {
   const parent = path.basename(path.dirname(file));
-  return isMeetingId(parent) || parent.startsWith('.deleting-') || parent === 'media'
+  return isMeetingId(parent) || parent.startsWith('.callmd-deleting-') || parent === 'media'
     ? readCallFile(file) : fs.readFileSync(userPath(file), 'utf8');
 }
 

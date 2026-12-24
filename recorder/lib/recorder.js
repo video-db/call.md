@@ -2455,18 +2455,20 @@ class Recorder {
     // Reserve its name until both writers have released their jobs.
     // A completed folder removal can still have a journal. Probe its own
     // path, including for the timestamp fallback, under one allocation budget.
+    store.ensureDir(P.meetingsRoot());
     const deadline = mono() + 500;
     const reserved = candidate => {
       if (mono() >= deadline) throw new Error('Meeting folder unavailable');
       return this.writing?.has(candidate) ||
         fs.lstatSync(P.meetingDir(this.d.dataDir, candidate), { throwIfNoEntry: false }) ||
         fs.lstatSync(this.deletes.tombstone(candidate), { throwIfNoEntry: false }) ||
-        fs.lstatSync(this.deletes.file(candidate), { throwIfNoEntry: false });
+        fs.lstatSync(this.deletes.file(candidate), { throwIfNoEntry: false }) ||
+        fs.lstatSync(this.deletes.file(candidate) + '.finish', { throwIfNoEntry: false }) ||
+        fs.lstatSync(this.deletes.file(candidate) + '.rollback', { throwIfNoEntry: false });
     };
     const id = P.newMeetingId(m.title, new Date(m.startedAt), reserved);
     if (reserved(id) || mono() >= deadline) throw new Error('Meeting folder unavailable');
     const dir = P.meetingDir(this.d.dataDir, id);
-    store.ensureDir(path.dirname(dir));
     fs.mkdirSync(dir, { mode: store.DIR_MODE });
     store.reserve(dir, false);
     m.id = id;

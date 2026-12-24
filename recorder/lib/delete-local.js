@@ -3,9 +3,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { hash, randomUUID } = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { exclusive: exclusiveMove } = require('./delete-move');
 const P = require('./paths');
-const store = require('./store');
+const G = require('./meeting-guard');
+const R = require('./delete-reservation');
 const J = require('./delete-journal');
 const { check, stat, fingerprint } = J;
 
@@ -17,7 +18,7 @@ function stamp(s) {
 }
 
 function inventory(dir) {
-  return fs.readdirSync(dir).map(name => [name, stamp(stat(path.join(dir, name)))]);
+  return fs.readdirSync(dir).filter(name => name !== G.MARKER).map(name => [name, stamp(stat(path.join(dir, name)))]);
 }
 
 // The renderer only receives an opaque reference to the listed capture.
@@ -28,7 +29,7 @@ function deleteProof(directory, info, next) {
 
 function confirmation(id, dir, info) {
   const s = stat(dir);
-  check(s?.isDirectory() && !stat(P.deletionFolder(id)));
+  check(s?.isDirectory() && !stat(P.deletionFolder(id)) && !stat(path.join(dir, G.MARKER)));
   const files = inventory(dir);
   const raw = P.readCallFile(path.join(dir, 'info.json'), null);
   check(JSON.stringify(JSON.parse(raw)) === JSON.stringify(info));
@@ -46,20 +47,19 @@ function confirmation(id, dir, info) {
 
 // No path from a checkpoint is used for an unlink. Enumerate the actual
 // directory, then match every survivor to the original direct children.
-function inspect(entry) {
+function inspect(entry, marked = true) {
   const source = P.meetingDir(null, entry.id), target = P.deletionFolder(entry.id);
   const s = stat(source);
   if (s && fingerprint(s) !== entry.directory) throw new Replacement();
   const t = stat(target);
   check(!(s && t));
   const partial = entry.phase === 'cleanup';
-  if (!s && !t) {
-    check(partial);
-    return {};
-  }
+  check(s || t);
   const dir = s ? source : target;
   check(!s || ['prepared', 'restoring'].includes(entry.phase));
   check((s || t).isDirectory() && fingerprint(s || t) === entry.directory);
+  if (marked) R.verifyMarker(dir, entry);
+  else check(!stat(path.join(dir, G.MARKER)));
   const originals = new Map(entry.files);
   const files = inventory(dir);
   check(partial || files.length === originals.size);
@@ -74,33 +74,15 @@ function inspect(entry) {
   return { dir, info, files, isolated: !!t };
 }
 
-// libuv's POSIX rename can replace an unrelated empty directory. Use
-// RENAME_EXCL / RENAME_NOREPLACE and fail closed if unavailable. Windows
-// MoveFileEx already refuses to replace a directory.
-function exclusiveMove(from, to) {
-  if (process.platform === 'win32') return fs.renameSync(from, to);
-  const mac = process.platform === 'darwin';
-  const args = mac ? ['--disable-gems', '-rfiddle', '-e',
-    'f=Fiddle::Function.new(Fiddle::Handle::DEFAULT["renamex_np"],[Fiddle::TYPE_VOIDP,Fiddle::TYPE_VOIDP,Fiddle::TYPE_INT],Fiddle::TYPE_INT); exit(f.call(ARGV[0],ARGV[1],4)==0 ? 0 : Fiddle.last_error)']
-    : ['-I', '-S', '-c',
-      'import os,sys,ctypes as c; f=c.CDLL(None,use_errno=True).renameat2; sys.exit(0 if f(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),1)==0 else c.get_errno())'];
-  const result = spawnSync(mac ? '/usr/bin/ruby' : '/usr/bin/python3', [...args, from, to], {
-    env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore', timeout: 450,
-  });
-  if (result.status !== 0) {
-    const code = [1, 13, 16].includes(result.status) ? 'EBUSY' : 'unknown';
-    throw Object.assign(new Error('Could not move call'), { code });
-  }
-}
-
-function move(entry, current, isolate) {
+function move(entry, current, isolate, end) {
   const before = current();
-  if (before.isolated === isolate) return;
+  if (before.isolated === isolate) return J.syncParent(before.dir);
   let failure;
   try {
-    module.exports.exclusiveMove(before.dir, isolate ? P.deletionFolder(entry.id) : P.meetingDir(null, entry.id));
+    module.exports.exclusiveMove(before.dir, isolate ? P.deletionFolder(entry.id) : P.meetingDir(null, entry.id), end);
   } catch (error) { failure = error; }
   if (current().isolated !== isolate) throw failure || new Error('Move unconfirmed');
+  J.syncParent(before.dir);
 }
 
 function display({ dir, files, info }) {
@@ -126,28 +108,40 @@ function display({ dir, files, info }) {
     summary: model.summary || fallback || '', transcript: segments.length ? '' : text('transcript.md') };
 }
 
-function index(file, id, remove = false) {
-  const raw = store.readIndex(file);
-  const kept = raw.split('\n').filter(line => !line.startsWith('| ') || !line.includes('](' + id + ') |')).join('\n');
-  if (kept === raw) return;
-  check(remove);
-  store.writeFileAtomic(file, kept);
-  index(file, id);
+// Only the meeting column is a link. Do not match a title or a note
+// mentioning the same path, and preserve other rows and line endings.
+function withoutCall(text, id) {
+  return text.split('\n').filter(line => {
+    const cells = line.split('|');
+    return !(cells[0] === '' && cells[2]?.trim().startsWith('[') && cells[2].trim().endsWith('](' + id + ')'));
+  }).join('\n');
+}
+
+function indexed(entry, current, remove, action) {
+  return G.withIndex(entry.id, ctx => {
+    const snapshot = current();
+    check(snapshot.isolated && ctx.target === entry.capture);
+    G.updateIndexLocked(ctx, text => {
+      const kept = withoutCall(text, entry.id);
+      check(remove || text === kept);
+      return kept;
+    });
+    ctx.releaseIndex();
+    return action(ctx);
+  });
 }
 
 function finish(rec, entry, file, current) {
   const { id } = entry;
-  const snapshot = current();
   if (entry.phase === 'local') {
-    const notes = display(snapshot);
-    current();
-    index(rec.paths.index, id, true);
-    current();
-    J.save(file, entry, { display: notes, phase: 'cleanup' });
+    const notes = display(current());
+    indexed(entry, current, true, () => {
+      current();
+      J.save(file, entry, { display: notes, phase: 'cleanup' });
+    });
   }
-  index(rec.paths.index, id);
-  const { dir, files } = current();
-  if (dir) {
+  indexed(entry, current, false, () => {
+    const { dir, files } = current();
     files.sort(([a], [b]) => Number(a === 'info.json') - Number(b === 'info.json'));
     for (const [name, value] of files) {
       current();
@@ -156,15 +150,18 @@ function finish(rec, entry, file, current) {
       fs.unlinkSync(target);
     }
     check(!current().files.length);
-    fs.rmdirSync(dir);
-  }
-  J.sweep(file, entry);
-  index(rec.paths.index, id);
-  check(!current().dir);
-  fs.unlinkSync(file);
+    J.syncParent(path.join(dir, G.MARKER));
+    R.sweep(file, entry);
+  });
+  indexed(entry, current, false, ctx => {
+    check(!current().files.length);
+    R.sweep(file, entry);
+    J.receipt(file, entry, 'finish');
+    R.release(ctx, file, entry);
+  });
   rec.indexRecording(id, {});
   rec.sessions.delete(entry.session);
   if (rec.lastMeeting?.id === id) rec.lastMeeting = null;
 }
 
-module.exports = { Replacement, deleteProof, confirmation, inspect, move, exclusiveMove, display, finish };
+module.exports = { Replacement, deleteProof, confirmation, inspect, move, exclusiveMove, display, finish, withoutCall };

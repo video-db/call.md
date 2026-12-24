@@ -781,7 +781,7 @@
   async function deleteCall({ id, deleteProof }, confirmed) {
     try {
       const reply = await invoke({ type: 'delete-call', id, confirmed, ...(deleteProof && { deleteProof }) });
-      if (!reply?.ok && !reply?.accepted) actionFailure(confirmed ? reply?.reason : undefined);
+      if (!reply?.ok && !reply?.accepted && !reply?.pending) actionFailure(confirmed ? reply?.reason : undefined);
     } catch {
       actionFailure();
     } finally { await refreshState(); }

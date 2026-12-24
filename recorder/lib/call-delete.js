@@ -7,6 +7,8 @@ const P = require('./paths');
 const store = require('./store');
 const J = require('./delete-journal');
 const local = require('./delete-local');
+const G = require('./meeting-guard');
+const R = require('./delete-reservation');
 const { callInfo } = require('./app-data');
 const { MediaJob, MediaPaused, MediaReceipt, revision } = require('./media-job');
 const { isAuthError } = require('./videodb');
@@ -118,6 +120,7 @@ class CallDeletes {
     this.deferred = new Map();
     this.delayed = new Map();
     this.blocked = new Set();
+    this.detached = new Set();
     this.running = new Map();
   }
 
@@ -167,6 +170,7 @@ class CallDeletes {
   state(id) {
     if (!P.isMeetingId(id)) return;
     const file = this.file(id);
+    if (this.detached.has(file)) return;
     if (this.heldRows.has(file)) return this.heldRows.get(file).step;
     return this.probes.has(file) || this.blocked.has(file) ? 'deleting' : this.rowState(id);
   }
@@ -180,7 +184,7 @@ class CallDeletes {
   // If the delayed pass finds a replacement, it still needs to resume.
   waitForProbe(id) {
     const file = this.file(id);
-    if (!this.probes.has(file) && !this.blocked.has(file)) return;
+    if (this.detached.has(file) || (!this.probes.has(file) && !this.blocked.has(file))) return;
     if (this.deferred.has(file)) return;
     const { promise, resolve } = Promise.withResolvers();
     this.deferred.set(file, resolve);
@@ -221,8 +225,8 @@ class CallDeletes {
     this.bounded(P.meetingsRoot(), undefined, background, () => {
       if (!J.stat(P.meetingsRoot())) return;
       for (const name of fs.readdirSync(P.meetingsRoot())) {
-        if (!/^\.deleting-[a-f0-9]{64}$/.test(name)) continue;
-        const file = path.join(this.dir, name.slice(10) + '.json');
+        if (!/^\.callmd-deleting-[a-f0-9]{64}$/.test(name)) continue;
+        const file = path.join(this.dir, name.slice('.callmd-deleting-'.length) + '.json');
         if (!known.has(file)) this.probe(file);
         known.add(file);
       }
@@ -240,8 +244,8 @@ class CallDeletes {
       }
       for (const name of names) {
         const tmp = J.stage.exec(name);
-        if (!tmp && !/^[a-f0-9]{64}\.json$/.test(name)) continue;
-        const file = path.join(this.dir, tmp ? tmp[1] + '.json' : name);
+        if (!tmp && !/^[a-f0-9]{64}\.json(?:\.finish|\.rollback)?$/.test(name)) continue;
+        const file = path.join(this.dir, tmp ? tmp[1] + '.json' : name.replace(/\.(finish|rollback)$/, ''));
         if (!known.has(file)) this.probe(file);
         else if (tmp && !this.probes.has(file) && !J.read(file)) J.sweep(file);
         known.add(file);
@@ -259,6 +263,17 @@ class CallDeletes {
     return local.inspect(entry);
   }
 
+  forget(entry) {
+    const file = this.file(entry.id);
+    this.pending.delete(entry.id);
+    this.heldRows.delete(file);
+    this.blocked.delete(file);
+    this.detached.delete(file);
+    this.views.delete(entry.generation);
+    store.reserve(P.meetingDir(null, entry.id), false);
+    this.release(file);
+  }
+
   probe(file, id, background = false, generation = this.pending.get(id)?.generation ?? this.heldRows.get(file)?.generation) {
     if (this.running.has(id)) return;
     this.bounded(file, id, background, () => {
@@ -274,11 +289,35 @@ class CallDeletes {
       if (generation && generation !== entry.generation) throw failed('unknown');
       generation = entry.generation;
       if (this.running.has(id)) return;
+      if (R.cleanupOnly(entry)) {
+        try {
+          G.withDelete(id, ctx => {
+            if (ctx.source && ctx.source !== entry.capture) {
+              // Old private evidence cannot hold up a replacement even
+              // if unlinking the receipt itself needs another attempt.
+              this.forget(entry);
+              this.detached.add(file);
+            }
+            R.recover(ctx, file, entry);
+          });
+        } catch (error) {
+          if (!this.detached.has(file) && entry.receipt === 'finish') this.heldRows.set(file, entry);
+          throw error;
+        }
+        this.forget(entry);
+        if (entry.receipt === 'finish') {
+          const attempt = ++this.attempt;
+          this.rec.log('info', 'call delete resumed', { attempt });
+          this.rec.log('info', 'call delete step', { attempt, step: 'local', outcome: 'ok' });
+          this.rec.log('info', 'call delete finished', { attempt, outcome: 'ok' });
+        }
+        this.rec.d.callsChanged?.();
+        return;
+      }
       // Keep the final generation and identity reads inside this deadline.
       // The consumer admits the verified entry synchronously.
-      this.verifyJournal(file, entry);
       try {
-        local.inspect(entry);
+        G.withDelete(id, () => this.current(file, entry));
       } catch (error) {
         if (error instanceof local.Replacement) throw error;
         if (store.TRANSIENT_IO.has(error.code)) this.heldRows.set(file, entry);
@@ -286,7 +325,7 @@ class CallDeletes {
         throw error;
       }
       return entry;
-    }, () => this.probe(file, id, true, generation), end => J.preflight(file, end));
+    }, () => this.probe(file, id, true, generation), end => J.preflight(J.location(file) || file, end));
   }
 
   // One bounded foreground read and one delayed pass. Do not keep polling a
@@ -447,24 +486,28 @@ class CallDeletes {
     };
     if (!P.isMeetingId(id)) return reject();
     const file = this.file(id);
-    if (this.probes.has(file)) return reject(failed('busy'));
+    if (this.probes.has(file)) return { ok: false, pending: true };
     this.cancel(file);
-    let publicationError;
+    const pending = error => {
+      this.probeFailure(error.cause || error);
+      this.delayed.set(file, setTimeout(() => this.probe(file, id, true), 2500).unref());
+      return { ok: false, pending: true };
+    };
     const admit = prepared => {
       if (prepared) {
         if (this.writer(id)) throw failed('active_writer');
         if (this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
-        this.verifyTargets(prepared, local.inspect(prepared));
-        J.sweep(file);
-        try {
-          J.save(file, prepared);
-        } catch (error) {
-          if (!prepared.serial) throw error;
-          publicationError = error;
-        }
+        J.within(performance.now() + 500, () => G.withDelete(id, ctx => {
+          R.confirm(ctx, file, prepared, marked => {
+            const snapshot = local.inspect(prepared, marked);
+            this.verifyTargets(prepared, snapshot);
+            return snapshot;
+          });
+        }));
         entry = prepared;
       }
       this.blocked.delete(file);
+      this.detached.delete(file);
       this.heldRows.delete(file);
       this.pending.set(id, entry);
       this.release(file);
@@ -482,16 +525,27 @@ class CallDeletes {
         if (proof !== undefined && (confirmed || proof !== previous?.generation)) return reject();
         entry ??= J.read(file);
         if (!entry || (previous && previous.generation !== entry.generation)) return reject();
-        if (!resumed) this.current(file, entry);
+        if (R.cleanupOnly(entry)) {
+          G.withDelete(id, ctx => R.recover(ctx, file, entry));
+          this.forget(entry);
+          return { ok: entry.receipt === 'finish', accepted: true };
+        }
+        if (!resumed) G.withDelete(id, () => this.current(file, entry));
         if (held) resumed = true;
         admit();
       } else {
-        if (!confirmed || this.blocked.has(file) || J.read(file)) return reject();
+        const existing = J.read(file);
+        if (existing) {
+          this.probe(file, id);
+          return { ok: false, pending: true };
+        }
+        if (!confirmed || this.blocked.has(file)) return reject();
         const prepared = this.prepare(id, proof);
         if (prepared?.then) lookup = prepared;
         else admit(prepared);
       }
     } catch (error) {
+      if (error.pending) return pending(error);
       if ((this.pending.has(id) || this.heldRows.has(file)) && store.TRANSIENT_IO.has(error.code)) {
         this.probe(file, id);
         return { ok: false, accepted: true };
@@ -501,15 +555,12 @@ class CallDeletes {
     const done = step => log('call delete step', { step, outcome: 'ok' });
     const task = Promise.resolve().then(async () => {
       if (lookup) {
-        try { admit(await lookup); } catch (error) { return reject(error); }
+        try { admit(await lookup); } catch (error) { return error.pending ? pending(error) : reject(error); }
       }
       log(resumed ? 'call delete resumed' : 'call delete started');
       try {
-        if (publicationError) throw publicationError;
         const restored = await this.remove(entry, done, resumed, end);
-        this.pending.delete(id);
-        this.views.delete(entry.generation);
-        store.reserve(P.meetingDir(null, id), false);
+        this.forget(entry);
         if (!restored) done('local');
         log('call delete finished', { outcome: restored ? 'restored' : 'ok' });
         return { ok: !restored, accepted: true };
@@ -536,28 +587,30 @@ class CallDeletes {
     const { id, owner } = entry;
     const file = this.file(id);
     const current = () => this.current(file, entry);
-    const save = patch => { current(); J.save(file, entry, patch); };
+    const commit = patch => { current(); J.save(file, entry, patch); };
+    const save = patch => G.withDelete(id, () => commit(patch));
     const generation = rec.balanceAccount;
-    const guard = key => {
+    const guard = key => G.withDelete(id, () => {
       const snapshot = current();
       if (!snapshot.isolated || generation !== rec.balanceAccount || !owner || rec.pages.owner(key) !== owner) throw failed('signed_out');
       this.verifyTargets(entry, snapshot);
       return snapshot;
-    };
+    });
     if (entry.phase === 'prepared' || entry.phase === 'restoring') {
       // If isolation landed but dispatch intent did not, launch restores
       // the original. After intent even a missing reply is finish-only.
       let complete = false, restore;
       await store.withInfo(file, () => J.within(end, () => {
         try {
-          restore ??= entry.phase === 'restoring' || (resumed && current().isolated);
-          if (restore && entry.phase !== 'restoring') save({ phase: 'restoring' });
-          local.move(entry, current, !restore);
-          if (restore) {
-            J.sweep(file, entry);
-            J.check(!current().isolated);
-            fs.unlinkSync(file);
-          } else save({ phase: 'page' });
+          G.withDelete(id, ctx => {
+            restore ??= entry.phase === 'restoring' || (resumed && current().isolated);
+            if (restore && entry.phase !== 'restoring') commit({ phase: 'restoring' });
+            local.move(entry, current, !restore, end);
+            if (restore) {
+              J.check(!current().isolated);
+              R.rollback(ctx, file, entry);
+            } else commit({ phase: 'page' });
+          });
           complete = true;
         } catch (error) {
           if (!store.TRANSIENT_IO.has(error.code)) throw error;
@@ -567,7 +620,7 @@ class CallDeletes {
       if (!complete) throw failed('EBUSY');
       if (entry.phase === 'restoring') return true;
     }
-    if (['local', 'cleanup'].includes(entry.phase)) J.sweep(file, entry);
+    if (['local', 'cleanup'].includes(entry.phase)) G.withDelete(id, () => R.sweep(file, entry));
     if (entry.phase === 'page') {
       if (entry.page) {
         guard();

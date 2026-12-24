@@ -298,7 +298,7 @@ function deletionFile(dataDir, id) {
 }
 
 function deletionFolder(id) {
-  return userPath(path.join(meetingsRoot(), '.deleting-' + hash('sha256', id)));
+  return require('./meeting-guard').tombstonePath(id);
 }
 
 /** Path of a meeting folder relative to the meetings folder, where index.md is (for its links). */

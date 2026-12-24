@@ -708,7 +708,7 @@ const commands = {
       // offline writer has no recorder in memory to enforce the reservation.
       const checkWritable = () => {
         try {
-          if (![paths.deletionFile(dataDir, id), paths.deletionFolder(id)].some(target =>
+          if (![paths.deletionFile(dataDir, id), paths.deletionFolder(id), path.join(path.dirname(file), '.callmd-deleting')].some(target =>
             fs.lstatSync(target, { throwIfNoEntry: false }))) return;
         } catch { /* An unreadable reservation also stops the write. */ }
         fail('Processing…', { meeting_id: id, opened: false });

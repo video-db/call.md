@@ -6657,6 +6657,7 @@ function commitQuit(why, mark = true) {
 function callOffQuit(why) {
   quitGeneration++;
   quitOnBoot = false;
+  if (why === 'reopened') cancelQueuedRestart();
   if (!quitPending) return;
   clearInterval(quitPending.timer);
   quitPending = null;
@@ -6668,7 +6669,11 @@ function callOffQuit(why) {
 function cancelFailedQuit(why) {
   const wasWaiting = Boolean(quitPending);
   callOffQuit(why);
-  if (!wasWaiting || !updateRestartTimer) return;
+  if (wasWaiting) cancelQueuedRestart();
+}
+
+function cancelQueuedRestart() {
+  if (!updateRestartTimer) return;
   clearInterval(updateRestartTimer);
   updateRestartTimer = null;
   publishUpdate();

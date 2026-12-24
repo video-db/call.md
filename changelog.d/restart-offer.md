@@ -1,0 +1,1 @@
+- Reopening Call.md cancels queued update restarts. Late ChatGPT exits show the correct instructions.

@@ -701,6 +701,9 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       for (const signedIn of [true, false]) {
         const settings = { ...settingsData, platform, account: { ...settingsData.account, signedIn }, ask: { ...settingsData.ask, routes: nothing(settingsData.ask.routes), nudge: false } };
         const app = { ...appState, platform, account: { ...appState.account, signedIn }, routes: nothing(appState.routes), agents: [], connectCard: null, tip: null };
+        if (signedIn && platform === 'win32') {
+          app.localMcp = { chatgpt: { shown: true, added: true, restart: { state: 'manual', id: 1 } } };
+        }
         fs.writeFileSync(dataFile, JSON.stringify({ settings, app }));
         const label = `${platform}, ${signedIn ? 'signed in' : 'signed out'}`;
         await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
@@ -718,6 +721,12 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
         await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'app.html')}`);
         await p.locator('#nav-connect').click();
         await p.waitForFunction(() => document.getElementById('content').classList.contains('connect-content'));
+        if (signedIn && platform === 'win32') {
+          const manual = p.locator('.restart-line.manual span');
+          await manual.waitFor();
+          assert.ok(await manual.evaluate(el => getComputedStyle(el).color === getComputedStyle(document.body).color),
+            'the manual quit instruction uses the main text colour');
+        }
         const connect = await broken('#content');
         assert.equal(connect.bad, false, `${label}: the Connect page has no undefined or null: ${connect.text}`);
         assert.deepEqual(connect.blank, [], `${label}: the Connect page has no button without words`);

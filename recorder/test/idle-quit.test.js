@@ -88,7 +88,7 @@ test('a manual check shows the result without a dialog and bounded exits never i
 });
 
 test('Restart when done waits through recording and processing and rechecks before quitting', () => {
-  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'updatesBusy'].map(name =>
+  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'updatesBusy', 'callOffQuit', 'cancelQueuedRestart'].map(name =>
     main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
   const quits = [], messages = [];
   let work = ['recording'], tick, ready = false;
@@ -97,6 +97,8 @@ test('Restart when done waits through recording and processing and rechecks befo
     recorder: { busyWith: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
     appWindow: { post: m => messages.push(m.updates) }, settingsOpen: () => false,
     updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
+    quitPending: null, quitOnBoot: false, quitGeneration: 0,
+    clearInterval(fn) { assert.equal(fn, tick); tick = undefined; },
     setInterval(fn) { assert.equal(tick, undefined); tick = fn; return fn; },
   });
   vm.runInContext(functions.join('\n'), ctx);
@@ -111,6 +113,14 @@ test('Restart when done waits through recording and processing and rechecks befo
   work = ['export'];
   tick();
   assert.deepEqual(quits, []);
+  const late = tick;
+  ctx.callOffQuit('reopened');
+  assert.equal(messages.at(-1).queued, false);
+  work = [];
+  late();
+  assert.deepEqual(quits, [], 'a stale tick cannot restart after reopen');
+  work = ['export'];
+  ctx.restartForUpdate();
   work = [];
   tick();
   tick();

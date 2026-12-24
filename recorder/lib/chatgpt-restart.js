@@ -68,7 +68,7 @@ function createRestart({ platform, installed, connected, control, reopen, change
     offer = null; // consumed before lock acquisition or any await
     const op = new AbortController();
     pending = op;
-    let release, timer;
+    let release, timer, requestedClose = false;
     const deadline = now() + EXIT_MS;
     const live = () => generation === id && !op.signal.aborted && now() < deadline && connected();
     let result = 'manual';
@@ -85,6 +85,7 @@ function createRestart({ platform, installed, connected, control, reopen, change
       const wait = async () => {
         const current = await control.inspect(op.signal);
         if (!live() || !sameApp(target, current)) return false;
+        requestedClose = true;
         if (!await control.closeAndWait(target, deadline, op.signal) || !live()) return false;
         return control.canReopen(target, op.signal);
       };
@@ -101,6 +102,10 @@ function createRestart({ platform, installed, connected, control, reopen, change
       pending = null;
       if (generation === id) {
         show(result);
+        // A graceful quit can finish just after the deadline. Check once more for display only.
+        if (result === 'manual' && requestedClose && now() >= deadline) {
+          schedule(() => { if (generation === id && view?.state === 'manual') recheck(); }, 1000);
+        }
         if (result === 'done') fade = schedule(() => { if (generation === id) clear(); }, 4200);
       }
     }
@@ -114,10 +119,12 @@ function createRestart({ platform, installed, connected, control, reopen, change
   // change can identify the fresh instance without a background poll.
   async function recheck() {
     if (!original || !['manual', 'running', 'failed'].includes(view?.state)) return;
-    const id = generation;
+    const current = view;
     try {
       const active = await control.inspect();
-      if (generation === id && !pending && active?.product === 'ChatGPT' && active.file === original?.file &&
+      if (view !== current || pending) return;
+      if (active === null && current.state === 'manual') return show('failed');
+      if (active?.product === 'ChatGPT' && active.file === original?.file &&
           (active.pid !== original.pid || active.started !== original.started)) clear();
     } catch {
       // An unavailable lookup proves nothing about a manual restart.

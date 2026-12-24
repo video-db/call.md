@@ -112,6 +112,26 @@ for (const platform of ['darwin', 'win32']) {
     assert.deepEqual(m.events, []);
   });
 
+  test(platform + ' a verified late exit changes the hint without launching ChatGPT', async () => {
+    const m = fixture(platform);
+    const closing = deferred();
+    m.control.closeAndWait = async (_, deadline, signal) => {
+      closing.resolve();
+      return new Promise(resolve => signal.addEventListener('abort', () => resolve(false)));
+    };
+    await m.afterAdd();
+    const click = m.click();
+    await closing.promise;
+    m.advance(EXIT_MS);
+    await click;
+    assert.equal(m.state().state, 'manual');
+    m.control.inspect = async () => null;
+    m.advance(1000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(m.state().state, 'failed');
+    assert.deepEqual(m.events, []);
+  });
+
   test(platform + ' refuses a close denial and reports a failed reopen separately', async () => {
     const m = fixture(platform);
     m.control.closeAndWait = async () => false;

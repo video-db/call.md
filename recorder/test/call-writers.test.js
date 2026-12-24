@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const { folders, record } = require('./call-fixture.cjs');
 const store = require('../lib/store');
 const Gate = require('../lib/meeting-guard');
+const Info = require('../lib/meeting-info');
 const { CallWrites } = require('../lib/call-writes');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -253,6 +254,60 @@ test('A write that names no writer never brings back a call that was deleted', (
   fs.rmSync(Gate.tombstonePath(A), { recursive: true });
   assert.deepEqual(apart(at, `${release} return ${tries};`), ['ENOENT', 'ENOENT', 'ENOENT']);
   assert.equal(fs.existsSync(dir), false);
+});
+
+// One case for every writer's name, tried by another process against a Delete stopped at each of its steps.
+const TRIES = {
+  export: "save('info.json', { ...info, x: 1 }, { writer, base: info, requires: ['export'] })",
+  delivery: "save('delivery-tokens.json', { r: 1 }, { writer, info })",
+  label: "save('info.json', { ...info, label: { named: true } }, { writer, base: info, requires: ['title'] })",
+  page: `save('info.json', { ...info, page_step: 'x' }, { writer, base: info, strict: true, intent: true }), save('page-ack.json', { a: 1 }, { writer, info }),
+    save('.page-reply-x.json', { a: 1 }, { writer, info, reply: true }), failed(() => store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'page_created' }, { writer, info, reply: true }))`,
+  clip: "save('info.json', { ...info, clips: [{ id: 1 }] }, { writer, base: info })",
+  media: "save('info.json', { ...info, media_pending: 'x' }, { writer, base: info, intent: true })",
+  actions: "save('actions.json', { done: [] }, { writer, info })",
+};
+test('No writer on the list brings back a call or changes it, wherever its Delete stands', () => {
+  assert.deepEqual(new Set(Object.keys(TRIES)), store.WRITERS, 'every writer has a case');
+  /** What each try of each writer came to in another process, with what it had read before the Delete. */
+  const tries = (at, info, names = Object.keys(TRIES)) => apart(at, `
+    require('./call-fixture.cjs').tryNow(process.env.CALL_MD_MEETINGS_DIR);
+    store.requireWriters({ throws: true, log() {} });
+    const Info = require('../lib/meeting-info');
+    const save = (name, value, options) => failed(() => store.writeJson(path.join(dir, name), value, undefined, options));
+    const all = {};
+    ${names.map(writer => `{ const writer = '${writer}', info = Info.restore(${JSON.stringify(Info.base(info))}, ${JSON.stringify(Info.witness(info))}); all[writer] = [${TRIES[writer]}]; }`).join('\n')}
+    return all;`);
+  const shot = dir => fs.existsSync(dir) ? fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]) : null;
+
+  for (const writer of Object.keys(TRIES)) {
+    const free = folders(), results = tries(free, record(A).read(), [writer])[writer];
+    assert.deepEqual(results, results.map(() => null), `${writer} writes when nothing is deleted`);
+  }
+
+  const at = folders(), info = record(A).read(), dir = path.join(at.root, A), tomb = Gate.tombstonePath(A);
+  const before = shot(dir);
+  const refused = (what, there) => {
+    const all = tries(at, info);
+    for (const [writer, results] of Object.entries(all)) {
+      assert.ok(results.length > 0);
+      for (const code of results) assert.ok(['EBUSY', 'ENOENT', 'ESTALE'].includes(code), `${writer}, ${what}: ${code}`);
+    }
+    assert.deepEqual(shot(dir), there, what);
+  };
+  Gate.withDelete(A, c => {
+    refused('Delete holds the call', before);
+    fs.writeFileSync(c.marker, '');
+    refused('marked, and still held', [[Gate.MARKER, ''], ...before].sort(([a], [b]) => a < b ? -1 : 1));
+  });
+  refused('marked, after a crash', [[Gate.MARKER, ''], ...before].sort(([a], [b]) => a < b ? -1 : 1));
+  Gate.withDelete(A, c => {
+    fs.renameSync(c.dir, c.tombstone);
+    refused('moved away, and still held', null);
+  });
+  refused('moved away, after a crash', null);
+  fs.rmSync(tomb, { recursive: true });
+  refused('deleted', null);
 });
 
 test('The call thread asks for names as the main thread does', async t => {

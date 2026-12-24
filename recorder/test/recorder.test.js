@@ -1774,6 +1774,34 @@ test('mute and pause tell the capture before they write any file', async (t) => 
   }
 });
 
+test("Mute, Pause and Stop reach the capture before any write of Call.md's own, however it writes", async (t) => {
+  for (const [press, command] of [[(rec) => rec.setMuted('me', true), 'pause'], [(rec) => rec.pause(), 'pause'], [(rec) => rec.stop('user'), 'stop']]) {
+    const ctx = setup();
+    const m = await started(ctx);
+    say(m, 'them', 'The budget plan is ready.', 1, 2);
+    await tick(20);
+    const asked = () => FakeCaptureClient.instances[0].calls.some((c) => c[0] === command);
+    const early = [];
+    let later = 0;
+    const writes = { openSync: ([, flags = 'r']) => flags !== 'r', mkdirSync: () => true, renameSync: () => true, writeFileSync: () => true, writeSync: () => true, appendFileSync: () => true, unlinkSync: () => true, rmdirSync: () => true, rmSync: () => true };
+    const mocks = Object.entries(writes).map(([name, counts]) => {
+      const real = fs[name];
+      return t.mock.method(fs, name, (...args) => {
+        if (!counts(args)) return real(...args);
+        if (asked()) later++;
+        else early.push(`${name} ${path.basename(String(args[0]))}`);
+        return real(...args);
+      });
+    });
+    await press(ctx.rec);
+    for (const mock of mocks) mock.mock.restore();
+    assert.ok(asked());
+    assert.deepEqual(early, [], `before ${command}`);
+    assert.ok(later > 0, 'the writes were seen');
+    await ctx.rec.shutdown();
+  }
+});
+
 test('a recording started with the microphone off mutes it while the mark cannot be written', async (t) => {
   const ctx = setup({ timing: { eventRetryMs: 20 } });
   await ctx.rec.setMuted('me', true);

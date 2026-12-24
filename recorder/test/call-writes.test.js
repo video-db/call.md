@@ -281,6 +281,47 @@ test('No addon call is made while a recording is starting, live or stopping', as
   assert.equal(fs.readFileSync(trace, 'utf8'), `addon ${A}\naddon ${A}\n`);
 });
 
+test('With Delete off the disk module is never loaded, on the main thread or the call thread', () => {
+  // Who can load it at all: only a caller of disk-native.js, and none of them does.
+  const lib = path.join(__dirname, '../lib'), scripts = path.join(__dirname, '../../scripts');
+  const files = [path.join(__dirname, '../main.js'), path.join(scripts, 'callmd.mjs'), path.join(scripts, 'lib/common.mjs'), ...fs.readdirSync(lib).filter(name => name.endsWith('.js') && name !== 'disk-native.js').map(name => path.join(lib, name))];
+  const users = files.filter(file => /disk-native(\.js)?['"]/.test(fs.readFileSync(file, 'utf8')));
+  assert.deepEqual(users.map(file => path.basename(file)).sort(), ['common.mjs', 'release.js']);
+  for (const file of users) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /(diskNative|disk-native(\.js)?['"]\))\.load\b|\{[^}]*\bload\b[^}]*\} = require\([^)]*disk-native/, file);
+
+  // And a whole call, with every native load of either thread written down.
+  const at = folders(), trace = path.join(at.data, 'trace'), trap = path.join(at.data, 'trap.cjs');
+  fs.writeFileSync(trace, '');
+  fs.writeFileSync(trap, `const real = process.dlopen;
+    process.dlopen = function (module, file, ...rest) { require('node:fs').appendFileSync(${JSON.stringify(trace)}, file + '\\n'); return real.call(process, module, file, ...rest); };`);
+  const run = code => {
+    const child = spawnSync(process.execPath, ['--require', trap, '-e', code], { cwd: __dirname, env: { ...process.env, CALL_MD_MEETINGS_DIR: at.root }, encoding: 'utf8', timeout: 20000 });
+    assert.equal(child.status, 0, child.stderr);
+    return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map(file => path.basename(file));
+  };
+  assert.deepEqual(run(`
+    const { CallWrites } = require('../lib/call-writes'), { record, finishing, tryNow } = require('./call-fixture.cjs');
+    require('../lib/recorder'); require('../lib/release');
+    tryNow(process.env.CALL_MD_MEETINGS_DIR);
+    const writes = new CallWrites({ dataDir: ${JSON.stringify(at.data)} });
+    (async () => {
+      await writes.start();
+      if (writes.mode !== 'thread') throw new Error(writes.mode);
+      const call = record('${A}');
+      await writes.recordingStarts();
+      await writes.run('finish', finishing(call));
+      writes.recordingFinished();
+      await writes.run('row', call.job);
+      await writes.run('rename', { ...call.job, title: 'Mine', titleRevision: 'r' });
+      await writes.close();
+    })();`), []);
+  // The trap itself works in both.
+  assert.deepEqual(run(`
+    const load = "try { process.dlopen({ exports: {} }, '/none/callmd_disk.node'); } catch {}";
+    eval(load);
+    new (require('node:worker_threads').Worker)(load, { eval: true });`), ['callmd_disk.node', 'callmd_disk.node']);
+});
+
 test('An addon call that never returns does not stop a recording, and is the last of this launch', async t => {
   const { writes, flags } = await app(t, { fakes: {} });
   record(A);

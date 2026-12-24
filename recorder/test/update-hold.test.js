@@ -24,6 +24,7 @@ const { captureLeft, SCRIPT } = require('../lib/capture-left');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const store = require('../lib/store');
 const Q = require('../lib/prompts');
+const CC = require('../lib/callcard');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
@@ -52,7 +53,12 @@ function sending(t, { taken = 0, timing = {}, tokens } = {}) {
   d.watch(client);
   t.after(() => d.shutdown());
   const wait = (ms) => { for (let left = ms; left > 0; left -= LOOK) d.stalled(LOOK); };
-  return { d, client, file, kept, saves, wait, keep: (extra) => d.keep(client, 'cap-1', extra), close: () => client.fileReady(), state: () => d.job('cap-1')?.state };
+  /** Time passes since the call ended. */
+  const pass = (ms) => {
+    wait(ms);
+    for (const entry of [...d.jobs.values(), ...d.closing.values()]) entry.since -= ms;
+  };
+  return { d, client, file, kept, saves, wait, pass, keep: (extra) => d.keep(client, 'cap-1', extra), close: () => client.fileReady(), state: () => d.job('cap-1')?.state };
 }
 
 const holds = (d) => [d.holdsUpdate('quit'), d.holdsUpdate('restart')];
@@ -61,9 +67,67 @@ test('a file being closed holds Quit and Restart for as long as closing it may t
   const s = sending(t);
   s.keep({ lengthSec: 4 * 3600 });
   const allowed = SEND.finishWaitMs + 4 * 3600 * 250;
-  s.wait(allowed - LOOK);
+  s.pass(allowed - LOOK);
+  await tick(60);
   assert.deepEqual(holds(s.d), [true, true]);
-  s.wait(LOOK);
+  s.pass(LOOK);
+  await until(() => !s.d.holdsUpdate('restart'), 1000, 'the limit');
+  assert.deepEqual(holds(s.d), [false, false]);
+});
+
+/** A call whose capture program started again half way: two files, both still open when it stops. */
+function twoFiles(t, { lengthSec = 4 * 3600 } = {}) {
+  const s = sending(t);
+  const second = { ...s.file, recordingId: 'live-cap-1-2' };
+  FakeCaptureClient.files.push(second);
+  s.keep({ several: true, lengthSec });
+  const says = {
+    ready: (file) => { Object.assign(file, { stage: 'awaiting_token', durationSeconds: 600 }); s.client.binaryManager.emit('local-recording-ready', { recordingId: file.recordingId, sessionId: 'cap-1', durationSeconds: 600 }); },
+    failed: (file) => { Object.assign(file, { stage: 'failed', error: 'no file' }); s.client.binaryManager.emit('local-recording-failed', { recordingId: file.recordingId, sessionId: 'cap-1' }); },
+    complete: (file) => { Object.assign(file, { stage: 'complete', durationSeconds: 600, result: { videoId: 'm-1' } }); s.client.binaryManager.emit('processing-complete', { recordingId: file.recordingId, sessionId: 'cap-1', result: file.result }); },
+  };
+  return { ...s, files: [s.file, second], says };
+}
+
+for (const how of ['ready', 'failed', 'complete']) {
+  for (const [first, last] of [[0, 1], [1, 0]]) {
+    test(`file ${first + 1} of two is ${how} while the other is still being closed: Quit's update, Restart and the installer wait`, async (t) => {
+      const s = twoFiles(t);
+      s.says[how](s.files[first]);
+      assert.deepEqual(holds(s.d), [true, true], 'before the list is read');
+      await tick(60);
+      assert.deepEqual(holds(s.d), [true, true], 'the list shows the other one open');
+      s.pass(20 * MIN);
+      await tick(60);
+      assert.deepEqual(holds(s.d), [true, true], 'within the limit, however long ago the first one was');
+      s.says.ready(s.files[last]);
+      await until(() => !s.d.holdsUpdate('quit'), 1000, 'every file to be closed');
+    });
+  }
+}
+
+test('one file of two is ready and the list cannot be read: both wait, up to the limit', async (t) => {
+  const s = twoFiles(t);
+  s.client.binaryManager.sendCommand = async () => { throw new Error('no answer'); };
+  s.says.ready(s.files[0]);
+  s.pass(20 * MIN);
+  await tick(60);
+  assert.deepEqual(holds(s.d), [true, true]);
+  s.pass(50 * MIN);
+  await until(() => !s.d.holdsUpdate('restart'), 1000, 'the limit');
+  assert.deepEqual(holds(s.d), [false, false]);
+});
+
+test('past the limit Restart goes ahead although a file is still open: counted once, from the end of the call', async (t) => {
+  const s = twoFiles(t, { lengthSec: 600 }); // 5 minutes in all
+  s.pass(4 * MIN);
+  await tick(60);
+  assert.deepEqual(holds(s.d), [true, true]);
+  s.says.ready(s.files[0]); // does not start it again
+  await tick(60);
+  assert.deepEqual(holds(s.d), [true, true]);
+  s.pass(MIN + LOOK);
+  await until(() => !s.d.holdsUpdate('restart'), 1000, 'the limit');
   assert.deepEqual(holds(s.d), [false, false]);
 });
 
@@ -226,7 +290,7 @@ test('the stall is counted while a file is on its way, and what waits hears of i
   let told = 0;
   s.d.d.onHold = () => { told += 1; };
   s.keep();
-  s.d.setJob('cap-1', { recordingId: 'live-cap-1-1', state: 'waiting' }, { quiet: true });
+  s.client.binaryManager.emit('local-recording-ready', { recordingId: 'live-cap-1-1', sessionId: 'cap-1', durationSeconds: 600 });
   await until(() => !s.d.holdsUpdate('restart'), 3000);
   assert.ok(told > 0);
   s.d.finish('cap-1', 'onFailed', 'delivery_failed');
@@ -268,26 +332,30 @@ test('Windows: a capture program left from an earlier launch is looked for by it
 // ---------------------------------------------------------------- the app
 
 /** main.js's Quit, Restart and update, whole, around a real recorder. */
-function app(t, { reuse, settings = {} } = {}) {
+function app(t, { reuse, settings = {}, timing = {} } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-hold-'));
   useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settingsFile = path.join(dataDir, 'settings.json');
   patchSettings(settingsFile, settings);
   if (!reuse) FakeCaptureClient.reset();
   FakeCaptureClient.local = true;
-  const seen = { did: [], shown: [], logs: [], gone: true };
+  const seen = { did: [], shown: [], logs: [], gone: true, begun: [] };
   const log = (level, msg, extra) => seen.logs.push({ level, msg, ...(extra || {}) });
   const { sdk } = fakeSdk({ freshTokens: true });
+  const account = { signedIn: true };
   let now = 0;
   let check = null;
   const rec = new Recorder({
     dataDir, sdk, CaptureClient: FakeCaptureClient, log,
-    auth: { pageOwner: () => 'owner-a', credential: async () => 'key', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    auth: { pageOwner: () => (account.signedIn ? 'owner-a' : null), credential: async () => (account.signedIn ? 'key' : null), status: () => ({ signedIn: account.signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
     getSettings: () => loadSettings(settingsFile), patchSettings: (p) => patchSettings(settingsFile, p),
-    ui: { state: () => ctx.syncUpdateBusy(), pill() {}, flash() {}, caption() {} }, notify() {}, openExternal() {}, openReview() {},
+    ui: { state: (snap) => {
+      ctx.syncUpdateBusy();
+      if ((ctx.waitingStart || ctx.waitingCall) && snap.status === 'idle' && !snap.closing) setImmediate(() => ctx.startWaiting()); // as onRecorderState
+    }, pill() {}, flash() {}, caption() {} }, notify() {}, openExternal() {}, openReview() {},
     fetch: async () => ({ ok: true, json: async () => ({}) }), platform: 'darwin', arch: 'arm64', windowRecording: false,
     quitWaiting: () => Boolean(ctx.quitWaits()), updateHoldChanged: () => ctx.syncUpdateBusy(), recordingChanged: (...a) => ctx.recordingChanged(...a),
-    timing: { transcriptSettleMs: 5, finalLinesMs: 50, finalMinMs: 20, socketCloseMs: 50, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 100, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, captureStopWaitMs: 50, captureStopCapMs: 300 },
+    timing: { transcriptSettleMs: 5, finalLinesMs: 50, finalMinMs: 20, socketCloseMs: 50, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 100, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, captureStopWaitMs: 50, captureStopCapMs: 300, captureRestartMs: 10, ...timing },
     deliveryTiming: SEND,
   });
   clearInterval(rec.ticker);
@@ -312,19 +380,29 @@ function app(t, { reuse, settings = {} } = {}) {
     exitNow: () => seen.did.push('exit'), captureEnded: async () => seen.gone, IS_WIN: false, captureLeft: async () => false, process: { env: {}, execPath: '/x/Call.md' },
     appWindow: { post: (m) => seen.shown.push(m.updates.busy) }, settingsOpen: () => false, queueMicrotask, performance,
     updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false, CAPTURE_EXIT_MS: 1,
-    heldCall: null, waitingCall: null, waitingStart: null,
+    heldCall: null, waitingCall: null, waitingStart: null, counting: false, CARD_WAIT_MS: 10_000,
+    BUSY_WORDS: {}, widgetShown: () => false, widget: null, PLUGIN: {}, activeKeys: {}, hotkeysRegistered: noop, accelText: noop, contentProtected: false,
+    CC, IS_MAC: true, frontApp: async () => null, callCards: [], notNow: new Map(), dndActive: () => false, upcomingMeetings: () => [], dropCard: noop, putCard: noop, showDetected: noop,
+    recordAction: (source) => seen.begun.push(source), startRecording: (opts) => seen.begun.push(opts.source),
     Date: class extends Date { static now() { return now; } },
     setTimeout: (fn, ms) => setTimeout(fn, ms >= 1000 ? ms / 200 : ms), clearTimeout,
     setInterval(fn, ms) { return fn.name === 'checkQuit' ? check = fn : setInterval(fn, ms / 50); },
     clearInterval(id) { if (id === check) check = null; else clearInterval(id); },
   });
   const quit = main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('function exitNow'));
-  const blocks = ['beginQuit', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'updateHeld', 'updatesBusy', 'captureGone', 'updateOnQuit', 'updateView', 'publishUpdate', 'syncUpdateBusy', 'restartForUpdate', 'installerHeld']
+  const saving = main.match(/\nconst (savingLast = .*)/)[1];
+  const blocks = ['routes', 'busyWith', 'onMeeting', 'holdCall', 'startWaiting', 'startWaited', 'beginQuit', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'updateHeld', 'updatesBusy', 'captureGone', 'updateOnQuit', 'updateView', 'publishUpdate', 'syncUpdateBusy', 'restartForUpdate', 'installerHeld']
     .map((name) => main.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, 'm'))?.[0] || '');
-  vm.runInContext([quit, ...blocks, 'function quitWaits() { return quitPending; }'].join('\n'), ctx);
-  t.after(() => { clearInterval(ctx.updateRestartTimer); return rec.shutdown(); });
+  vm.runInContext([quit, saving, ...blocks, 'function quitWaits() { return quitPending; }'].join('\n'), ctx);
+  t.after(() => {
+    clearInterval(ctx.updateRestartTimer);
+    clearTimeout(ctx.heldCall);
+    clearTimeout(ctx.waitingCall?.timer);
+    for (const f of FakeCaptureClient.files) f.stage = 'complete'; // else quitting waits 10 s for one still being closed
+    return rec.shutdown();
+  });
   return {
-    rec, ctx, seen, updater, dataDir,
+    rec, ctx, seen, updater, dataDir, account,
     did: () => seen.did.filter((what) => what !== 'exit'),
     exited: () => until(() => seen.did.includes('exit'), 5000, 'the app to exit'),
     quit: () => ctx.requestQuit({ fromMenu: true }),
@@ -455,6 +533,376 @@ test('a file still being closed holds the update on Quit now; it stays for the n
   assert.equal(a.updater.hasUpdate(), true);
 });
 
+/** A call whose capture program ended half way and started again. Stopped: the first file is closed, the second is not. */
+async function twice(a) {
+  a.rec.start({ title: 'Long call' });
+  await a.rec.startPromise;
+  await tick(30);
+  const before = FakeCaptureClient.instances.at(-1);
+  before.crash(1);
+  await until(() => FakeCaptureClient.instances.at(-1) !== before && FakeCaptureClient.files.length === 2, 3000, 'the capture program to start again');
+  await tick(60);
+  const c = FakeCaptureClient.instances.at(-1);
+  await a.rec.stop('user');
+  await a.rec.summaryJobs.values().next().value;
+  await until(() => !a.rec.holdsUpdate('quit').filter((what) => what !== 'delivery').length, 3000, 'the call to be saved');
+  const [first, second] = FakeCaptureClient.files;
+  c.binaryManager.emit('local-recording-ready', { recordingId: first.recordingId, sessionId: first.sessionId, durationSeconds: 60, partial: true, partialReason: 'salvaged' });
+  return { c, first, second };
+}
+
+/** Another call's two files are being closed, and the first is ready: as twice, all at once. */
+function reopened(a) {
+  const c = new FakeCaptureClient({ sessionToken: 'st' });
+  c.sessionId = 'cap-late';
+  const files = [1, 2].map((n) => ({ recordingId: `live-cap-late-${n}`, sessionId: 'cap-late', stage: 'finalizing', durationSeconds: null, owner: c }));
+  FakeCaptureClient.files.push(...files);
+  a.rec.delivery.keep(c, 'cap-late', { several: true, lengthSec: 3600 });
+  Object.assign(files[0], { stage: 'awaiting_token', durationSeconds: 60 });
+  c.binaryManager.emit('local-recording-ready', { recordingId: files[0].recordingId, sessionId: 'cap-late', durationSeconds: 60 });
+}
+const INSTALLER = { when_idle: true, installer: true };
+
+test('a second file is still being closed: Windows\' installer looks once more after its answer, and Call.md stays open', async (t) => {
+  const a = app(t);
+  await stuck(a);
+  assert.equal(a.ctx.routes()['POST /quit'](INSTALLER).ok, true);
+  reopened(a);
+  await tick(200);
+  assert.deepEqual(a.seen.did, []);
+  assert.equal(a.ctx.quitting, undefined);
+});
+
+test('a second file is still being closed when the update is about to go in: it stays for the next time', async (t) => {
+  const a = app(t);
+  await stuck(a);
+  a.rec.delivery.shutdown = async () => {};
+  a.updater.unpack = async () => reopened(a);
+  a.ctx.restartForUpdate();
+  await a.exited();
+  assert.deepEqual(a.did(), ['reopen']);
+  assert.equal(a.updater.hasUpdate(), true);
+});
+
+test('past the limit a second file no longer holds Restart or the installer', async (t) => {
+  const a = app(t);
+  await twice(a);
+  assert.equal(a.ctx.updateView().busy, true);
+  for (const entry of [...a.rec.delivery.jobs.values(), ...a.rec.delivery.closing.values()]) entry.since -= 3 * 3600_000;
+  await until(() => a.ctx.updateView().busy === false, 2000, 'the limit');
+  assert.equal(a.ctx.routes()['GET /status']().update_held, false);
+  a.ctx.restartForUpdate();
+  await a.exited();
+  assert.deepEqual(a.did(), ['install, reopen']);
+});
+
+/** Nobody can say whether the file is closed: a new recording waits past the limit for that, an update does not. */
+const UNLISTED = {
+  'the capture program cannot list its files': (a, c) => { c.listFiles = () => { throw new Error('busy'); }; },
+  'signed out, and the file is not listed': (a) => { FakeCaptureClient.files.length = 0; a.account.signedIn = false; },
+};
+for (const [why, change] of Object.entries(UNLISTED)) {
+  for (const [files, record] of [['one file', recorded], ['a second file', twice]]) {
+    for (const pressed of ['before', 'after']) {
+      test(`${why}, ${files}: past the limit a new recording is refused, and Restart pressed ${pressed} it goes ahead`, async (t) => {
+        const a = app(t);
+        const { c } = await record(a);
+        change(a, c);
+        await tick(60);
+        const { delivery } = a.rec;
+        assert.deepEqual([...holds(delivery), a.ctx.updateView().busy, a.ctx.routes()['GET /status']().update_held], [true, true, true, true], 'within the limit all wait');
+        if (pressed === 'before') {
+          a.ctx.restartForUpdate();
+          await tick(60);
+          assert.deepEqual(a.seen.did, []);
+        }
+        const over = { asked: null };
+        const seeing = delivery.holdsUpdate.bind(delivery);
+        delivery.holdsUpdate = (mode) => {
+          const held = seeing(mode);
+          if (mode === 'restart' && !held && !over.asked) over.asked = [delivery.finishing(), delivery.startHeld(), a.rec.start({ title: 'Too soon' }).status];
+          return held;
+        };
+        for (const entry of [...delivery.jobs.values(), ...delivery.closing.values()]) entry.since -= 3 * 3600_000;
+        if (pressed === 'after') {
+          await until(() => a.ctx.updateView().busy === false, 2000, 'the limit');
+          assert.equal(a.ctx.routes()['GET /status']().update_held, false);
+          a.ctx.restartForUpdate();
+        }
+        await a.exited();
+        assert.deepEqual(over.asked, [false, true, 'stopping'], 'the new recording still waits as Restart is let through');
+        assert.deepEqual(a.did(), ['install, reopen']);
+      });
+    }
+  }
+}
+
+/** A call whose file every launch finds still open. */
+async function openForGood(t) {
+  const a = app(t);
+  const { c } = await recorded(a);
+  const file = c.fileOf();
+  const end = a.rec.delivery.shutdown.bind(a.rec.delivery);
+  a.rec.delivery.shutdown = () => end(); // without its wait for the file
+  await a.rec.shutdown();
+  Object.assign(file, { stage: 'finalizing', durationSeconds: null });
+  Object.defineProperty(file, 'owner', { get: () => FakeCaptureClient.instances.at(-1), configurable: true });
+  const launch = async () => {
+    const b = app(t, { reuse: a.dataDir });
+    b.rec.resumeExportPolls();
+    await until(() => b.rec.delivery.finishing(), 2000, 'the file to be seen open');
+    return b;
+  };
+  return { file, launch };
+}
+
+test('three launches in a row with a file that never closes: each holds the update for 150 s from the launch, and then lets it in', async (t) => {
+  const { launch } = await openForGood(t);
+  for (let n = 1; n <= 3; n += 1) {
+    const b = await launch();
+    const [entry] = b.rec.delivery.closing.values();
+    assert.equal(entry.ms, 150_000, 'the short limit, without the call\'s own length');
+    entry.since -= 149_000;
+    await tick(60);
+    assert.deepEqual([b.ctx.updateHeld('quit'), b.ctx.updateHeld('restart'), b.ctx.installerHeld().join()], [true, true, 'delivery'], `launch ${n}, within it`);
+    for (const x of [entry, ...b.rec.delivery.jobs.values()]) x.since -= 151_000;
+    await until(() => !b.ctx.updateHeld('restart'), 2000, 'the limit');
+    assert.deepEqual([b.ctx.updateHeld('quit'), b.ctx.installerHeld().length], [false, 0]);
+    b.ctx.restartForUpdate();
+    await b.exited();
+    assert.deepEqual(b.did(), ['install, reopen'], `launch ${n}`);
+  }
+});
+
+test('after a relaunch the file closes: Quit\'s hold ends at once, not at the limit', async (t) => {
+  const { file, launch } = await openForGood(t);
+  const b = await launch();
+  assert.equal(b.ctx.updateHeld('quit'), true);
+  FakeCaptureClient.instances.at(-1).fileReady({ sessionId: file.sessionId });
+  await until(() => !b.ctx.updateHeld('quit'), 500, 'the hold to end');
+  await b.quit();
+  await b.quit();
+  b.quitNow();
+  await b.exited();
+  assert.deepEqual(b.did(), ['install']);
+});
+
+/** The limit since this launch is over. */
+async function overLimit(b) {
+  for (const x of [...b.rec.delivery.closing.values(), ...b.rec.delivery.jobs.values()]) x.since -= 151_000;
+  await until(() => !b.rec.delivery.finishing(), 2000, 'the limit');
+}
+async function pressQuitNow(b) {
+  await b.quit();
+  await b.quit();
+  b.quitNow();
+  await b.exited();
+}
+/** Each way to let the update in with a call that never finishes. Gives the launch it went in at. */
+const ROUTES = {
+  'Restart when done, by itself once the limit has passed': async (launch) => {
+    const b = await launch();
+    b.ctx.restartForUpdate();
+    await tick(60);
+    assert.deepEqual([b.seen.did, Boolean(b.ctx.updateRestartTimer)], [[], true]);
+    await overLimit(b);
+    await b.exited();
+    return b;
+  },
+  'plain Quit, when its own wait ends, with no second press': async (launch) => {
+    const b = await launch();
+    await b.quit();
+    await overLimit(b);
+    b.later(29 * MIN);
+    await tick(60);
+    assert.deepEqual([b.seen.did, Boolean(b.ctx.quitWaits())], [[], true]);
+    b.later(2 * MIN);
+    await b.exited();
+    return b;
+  },
+  'Quit now after the limit': async (launch) => {
+    const b = await launch();
+    await overLimit(b);
+    await pressQuitNow(b);
+    return b;
+  },
+  'Quit now inside the limit, then opened and quit again after it': async (launch) => {
+    const first = await launch();
+    first.rec.delivery.shutdown = async () => {};
+    await pressQuitNow(first);
+    assert.deepEqual([first.did(), first.updater.hasUpdate()], [[], true], 'Call.md closes, and the update stays ready');
+    const b = await launch();
+    await overLimit(b);
+    await pressQuitNow(b);
+    return b;
+  },
+};
+for (const [how, go] of Object.entries(ROUTES)) {
+  test(`a call that never finishes never keeps an update out for good: ${how}`, async (t) => {
+    const { launch } = await openForGood(t);
+    const b = await go(launch);
+    assert.deepEqual(b.did(), [how.startsWith('Restart') ? 'install, reopen' : 'install']);
+  });
+}
+
+/** Past the limit, and Record says to quit and reopen: Quit asks at once there (main.js quitAsks). asked: every card shown. */
+async function unlisted(t, change) {
+  const a = app(t);
+  const { c } = await recorded(a);
+  change(a, c);
+  await tick(60);
+  for (const entry of [...a.rec.delivery.jobs.values(), ...a.rec.delivery.closing.values()]) entry.since -= 3 * 3600_000;
+  await until(() => a.rec.fileUnlisted(), 2000, 'the limit');
+  const { ask } = a.ctx;
+  a.asked = [];
+  a.ctx.ask = (kind, what) => { a.asked.push([kind, what.card.text]); return ask(kind, what); };
+  return a;
+}
+const CARD = ['quit-now', 'Quitting now may cut it short.'];
+for (const [why, change] of Object.entries(UNLISTED)) {
+  test(`${why}, past the limit: one Quit asks, and Quit now quits and puts the update in`, async (t) => {
+    const a = await unlisted(t, change);
+    await a.quit();
+    await tick(60);
+    assert.deepEqual([a.asked, Boolean(a.ctx.quitWaits()), a.seen.did], [[CARD], false, []]);
+    a.ctx.answerQuitNow('quit-now');
+    await a.exited();
+    assert.deepEqual([a.did(), a.asked], [['install'], [CARD]], 'asked once');
+  });
+
+  test(`${why}, past the limit: Keep processing leaves Call.md open and the update ready`, async (t) => {
+    const a = await unlisted(t, change);
+    await a.quit();
+    a.ctx.answerQuitNow('quit-keep');
+    a.later(31 * MIN);
+    await tick(60);
+    assert.deepEqual([Boolean(a.ctx.quitWaits()), a.seen.did, a.updater.hasUpdate(), a.ctx.updateView().busy], [false, [], true, false]);
+  });
+
+  for (const up of [false, true]) {
+    for (const [how, go, did] of [
+      ['Restart', (a) => a.ctx.restartForUpdate(), ['install, reopen']],
+      ['the installer', (a) => a.ctx.routes()['POST /quit'](INSTALLER), []],
+    ]) {
+      test(`${why}, past the limit: ${how} goes ahead ${up ? 'with that card up' : 'and asks nothing'}`, async (t) => {
+        const a = await unlisted(t, change);
+        if (up) await a.quit();
+        assert.equal(go(a).ok, true);
+        await a.exited();
+        assert.deepEqual([a.did(), a.asked], [did, up ? [CARD] : []]);
+      });
+    }
+  }
+}
+
+test('Stop\'s last events are still in memory: Quit and Restart both wait until they are written', async (t) => {
+  const a = app(t, { timing: { eventRetryMs: 20, eventStopMs: [5, 5] } });
+  a.rec.start({ title: 'Pricing call' });
+  await a.rec.startPromise;
+  await tick(30);
+  const { dir } = a.rec.m;
+  const real = fs.appendFileSync;
+  const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
+    if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+    return real(file, ...rest);
+  });
+  await a.rec.stop('user');
+  FakeCaptureClient.instances.at(-1).fileReady();
+  await tick(60);
+  assert.equal(a.rec.unfinished.size, 1);
+  for (const mode of ['quit', 'restart']) assert.ok(a.rec.holdsUpdate(mode).includes('saving'), mode);
+  assert.equal(a.ctx.updateHeld('quit'), true);
+  assert.ok(a.ctx.installerHeld().includes('saving'));
+  held.mock.restore();
+  await until(() => !a.rec.holdsUpdate('quit').length, 3000, 'the events to be written');
+  assert.match(fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8'), /"t":"ended"/);
+});
+
+test('Stop and record waits for the last file: Restart and the installer wait for that start too, Quit calls it off', async (t) => {
+  const a = app(t);
+  await stuck(a);
+  a.ctx.startWaiting = () => {}; // it begins when this test says so
+  a.ctx.waitingStart = { timer: null, resolve() {}, opts: {}, since: 0 };
+  assert.equal(a.ctx.updateView().busy, true);
+  assert.equal(a.ctx.updateHeld('quit'), false);
+  assert.equal(a.ctx.routes()['GET /status']().update_held, true);
+  assert.equal(a.ctx.routes()['POST /quit'](INSTALLER).busy, true);
+  a.ctx.restartForUpdate();
+  await tick(60);
+  assert.deepEqual(a.seen.did, []);
+  a.ctx.waitingStart = null; // it began, or was called off
+  await a.exited();
+  assert.deepEqual(a.did(), ['install, reopen']);
+});
+
+test('Restart is queued and Stop and record waits: when the last file closes the recording begins, and the restart stays queued', async (t) => {
+  const a = app(t);
+  a.ctx.startRecording = (opts) => { a.seen.begun.push(opts.source); return a.rec.start(opts); };
+  const { c } = await recorded(a);
+  a.ctx.waitingStart = { timer: null, resolve() {}, opts: { source: 'stop-and-record' }, signIns: undefined, since: 0 };
+  a.ctx.restartForUpdate();
+  await tick(60);
+  assert.deepEqual([a.seen.begun, a.seen.did], [[], []]);
+  c.fileReady();
+  await until(() => a.rec.status === 'recording', 3000, 'the next recording');
+  await tick(60);
+  assert.deepEqual([a.seen.begun, a.seen.did, a.ctx.waitingStart], [['stop-and-record'], [], null]);
+  assert.ok(a.ctx.updateRestartTimer, 'the restart is still queued for when it is done');
+});
+
+test('a second file is still being closed: the button, a queued Restart and the installer wait for it, then for the upload', async (t) => {
+  const a = app(t);
+  const { c } = await twice(a);
+  assert.equal(a.ctx.installerHeld().join(), 'delivery');
+  assert.equal(a.ctx.updateView().busy, true);
+  assert.equal(a.ctx.routes()['GET /status']().update_held, true);
+  assert.equal(a.ctx.routes()['POST /quit'](INSTALLER).busy, true);
+  a.ctx.restartForUpdate();
+  await tick(80);
+  assert.equal(a.ctx.installerHeld().join(), 'delivery');
+  assert.deepEqual(a.seen.did, []);
+  c.fileReady();
+  await until(() => FakeCaptureClient.files.some((f) => f.tokens?.length), 2000, 'the longer file to be sent');
+  c.delivered();
+  await a.exited();
+  assert.deepEqual(a.did(), ['install, reopen']);
+});
+
+test('a second file is still being closed: Quit now leaves the update for the next time', async (t) => {
+  const a = app(t);
+  await twice(a);
+  a.rec.delivery.shutdown = async () => {};
+  await a.quit();
+  await a.quit();
+  a.quitNow();
+  await a.exited();
+  assert.deepEqual(a.did(), []);
+  assert.equal(a.updater.hasUpdate(), true);
+});
+
+for (const restart of [false, true]) {
+  test(`${restart ? 'Restart' : 'Quit now'} asks about files still being closed before the capture program is ended, not after`, async (t) => {
+    const a = app(t);
+    await twice(a);
+    const end = a.rec.delivery.shutdown.bind(a.rec.delivery);
+    a.rec.delivery.shutdown = () => end({ waitMs: 50 }); // the real one, which waits 10 s for the file
+    a.ctx.setTimeout = setTimeout; // the 20 s limit is not what ends it
+    for (let ms = 0; ms < 11 * MIN; ms += LOOK) a.rec.delivery.stalled(LOOK); // nor ten minutes without progress what holds it
+    if (restart) {
+      a.ctx.updateRestart = true;
+      a.ctx.beginQuit('update');
+    } else {
+      await a.quit();
+      await a.quit();
+      a.quitNow();
+    }
+    await a.exited();
+    assert.equal(a.rec.delivery.finishing(), false, 'afterwards nothing says that a file was open');
+    assert.deepEqual(a.did(), restart ? ['reopen'] : []);
+    assert.equal(a.updater.hasUpdate(), true);
+  });
+}
+
 test('what still holds both: recording, starting, saving, the summary and the coach. A page and an export hold neither', () => {
   const rec = Object.create(Recorder.prototype);
   rec.delivery = { holdsUpdate: () => false };
@@ -568,3 +1016,91 @@ test('Quit calls off a recording that waits for the last one to be saved', async
   a.ctx.startWaiting();
   assert.equal(begun, 0);
 });
+
+// ---------------------------------------------------------------- calls noticed around Quit and Restart
+
+const CALL = { kind: 'detected', app: 'us.zoom.xos', microphone: true, camera: false };
+const NOTICED = {
+  'a call': (a) => a.ctx.onMeeting(CALL, {}),
+  'an app that waits before its card': (a) => a.ctx.onMeeting({ ...CALL, app: 'com.example.unknown' }, {}),
+  'a call whose app is still being looked up': (a) => {
+    a.ctx.frontApp = () => tick(30).then(() => CALL.app);
+    a.ctx.onMeeting({ kind: 'detected', app: null, microphone: true, camera: true }, {});
+  },
+};
+/** Each way to quit that waits. Before it: a call that is recording, or one whose file is still being closed. */
+const QUITS = {
+  'Stop and quit': async (a, notice) => {
+    a.rec.start({ title: 'Pricing call' });
+    await a.rec.startPromise;
+    await tick(30);
+    await a.quit();
+    a.rec.stop('user').catch(() => {}); // the call is noticed while the last one is being saved
+    notice?.();
+    a.ctx.quitAfterProcessing();
+  },
+  'Quit while processing': async (a, notice) => {
+    a.updater.ready = false;
+    await recorded(a);
+    notice?.();
+    await a.quit();
+  },
+  'Quit with an update waiting': async (a, notice) => {
+    await recorded(a);
+    notice?.();
+    await a.quit();
+  },
+};
+
+for (const [way, quit] of Object.entries(QUITS)) {
+  for (const [what, notice] of Object.entries(NOTICED)) {
+    for (const when of ['before', 'after']) {
+      test(`${way}, ${what} noticed ${when} it: nothing is held or recorded, and Call.md quits`, async (t) => {
+        const a = app(t, { settings: { call_action: 'record' } });
+        await quit(a, when === 'before' ? () => notice(a) : null);
+        if (when === 'after') notice(a);
+        await tick(60);
+        assert.equal(a.ctx.waitingCall, null);
+        assert.equal(a.ctx.heldCall, null);
+        const c = FakeCaptureClient.instances.at(-1);
+        await until(() => a.rec.status === 'idle', 3000, 'the call to be saved');
+        c.fileReady();
+        await tick(200); // an app that waits is let through after 150 ms here
+        c.delivered();
+        a.later(2000);
+        await until(() => { a.later(0); return a.seen.did.includes('exit'); }, 3000, 'the app to exit');
+        assert.deepEqual(a.seen.begun, []);
+        assert.deepEqual(a.did(), a.updater.ready ? ['install'] : []);
+      });
+    }
+  }
+
+  test(`${way}, then called off: calls are noticed again`, async (t) => {
+    const a = app(t, { settings: { call_action: 'record' } });
+    await quit(a);
+    NOTICED['a call'](a);
+    a.ctx.callOffQuit('reopened');
+    await until(() => a.rec.status === 'idle', 3000, 'the call to be saved');
+    NOTICED['a call'](a);
+    assert.ok(a.ctx.waitingCall);
+    FakeCaptureClient.instances.at(-1).fileReady();
+    await until(() => a.seen.begun.length, 2000, 'the call to be recorded');
+    assert.deepEqual(a.seen.begun, ['call-detected']);
+  });
+}
+
+for (const [what, notice] of Object.entries(NOTICED)) {
+  test(`Restart for an update, ${what} noticed before or after it: nothing is held or recorded`, async (t) => {
+    const a = app(t);
+    await stuck(a);
+    patchSettings(path.join(a.dataDir, 'settings.json'), { call_action: 'record' });
+    if (what !== 'a call') notice(a); // a call is recorded at once here, and the restart waits for it
+    a.ctx.restartForUpdate();
+    notice(a);
+    assert.equal(a.ctx.heldCall, null);
+    await a.exited();
+    await tick(200);
+    assert.deepEqual([a.seen.begun, a.ctx.heldCall, a.ctx.waitingCall], [[], null, null]);
+    assert.deepEqual(a.did(), ['install, reopen']);
+  });
+}

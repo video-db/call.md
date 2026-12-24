@@ -854,7 +854,7 @@ function quitMenu(recorder, updateReady = false) {
     store: { writeJson() {} }, log() {}, notify: (notice) => notices.push(notice),
     appWindow: { open: (_, { row }) => rows.push(row), post() {} }, settingsOpen: () => false,
     updater: updateReady ? { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) } : null,
-    updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
+    waitingStart: null, updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
     setPill: (slot, card) => questions.set(slot, card), report: assert.fail,
     setWidgetVisible: (visible) => events.push(visible ? 'shown' : 'hidden'),
     ask: async (kind, { card }) => { events.push(kind); questions.set(kind, card); },

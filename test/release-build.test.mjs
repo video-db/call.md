@@ -118,8 +118,12 @@ test('Windows setup waits silently for updates and only requests an atomic idle 
   assert.match(setup, /System::Call `\*\(&w200 "\$\{body\}"\) p\.r4`/);
   // Refused after a restart Call.md asked for: the version still there opens again.
   assert.match(setup, /\$\{Silent\}\s+\$\{AndIf\} \$\{isUpdated\}\s+\$\{AndIf\} \$\{isForceRun\}\s+Exec '"\$INSTDIR\\Call\.md\.exe" --updated'[\s\S]*?SetErrorLevel 2\s+Quit/);
+  // Windows can take long to say whose a program is: both questions have a limit.
+  const close = fs.readFileSync(path.join(dir, 'close.ps1'), 'utf8');
+  assert.match(close, /Get-CimInstance Win32_Process [^|]* -OperationTimeoutSec \d \| Invoke-CimMethod -MethodName GetOwnerSid -OperationTimeoutSec \d\)/);
+  assert.equal(close.match(/Get-CimInstance|Invoke-CimMethod/g).length, 2);
   // Setup never ends the recorder: it may still be saving.
-  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'close.ps1'), 'utf8') + setup, /Stop-Process|taskkill|\.Kill\(/i);
+  assert.doesNotMatch(close + setup, /Stop-Process|taskkill|\.Kill\(/i);
   if (process.platform === 'win32') {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('windows-setup.ps1', import.meta.url))]);
   }

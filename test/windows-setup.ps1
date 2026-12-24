@@ -14,8 +14,16 @@ function Get-Process($Name) {
         if ($fixture.capture) { [pscustomobject]@{ Id = 200; Path = $fixture.capture } }
     } elseif ($fixture.open) { [pscustomobject]@{ Id = 100; Path = $path } }
 }
-function Get-CimInstance { [pscustomobject]@{ ProcessId = 200 } }
-function Invoke-CimMethod { [pscustomobject]@{ Sid = $fixture.owner } }
+# Windows can take long to say who runs a program: both questions are given a limit, and no answer counts as this person's.
+function Get-CimInstance($Class, $Filter, $OperationTimeoutSec) {
+    if (!$OperationTimeoutSec) { throw 'No limit' }
+    [pscustomobject]@{ ProcessId = 200 }
+}
+function Invoke-CimMethod($MethodName, $OperationTimeoutSec) {
+    if (!$OperationTimeoutSec) { $fixture.unlimited = $true }
+    if ($fixture.owner -eq 'timeout') { throw 'Timed out' }
+    [pscustomobject]@{ Sid = $fixture.owner }
+}
 function Start-Sleep($Milliseconds) {
     $fixture.elapsed += $Milliseconds
     if ($fixture.elapsed -ge $fixture.exitAt) { $fixture.open = $false }
@@ -112,6 +120,12 @@ try {
     $fixture.owner = 'S-1-5-21-0-0-0-1001'
     & $Guard
     Check 0 ''
+    # Whose it is cannot be told in time: it counts as still running.
+    $fixture.owner = 'timeout'
+    $fixture.elapsed = 0
+    & $Guard
+    Check 14 ''
+    if ($fixture.unlimited) { throw 'The owner was asked for without a limit' }
     'Windows setup guard passed'
 } finally {
     $env:LOCALAPPDATA = $original

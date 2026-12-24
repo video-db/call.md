@@ -454,19 +454,21 @@ class Delivery {
   }
 
   /**
-   * Whether a file on its way holds an update. mode 'quit': only one still being closed, for as long as that may take.
+   * Whether a file on its way holds an update. mode 'quit': only one still being closed, within its
+   * time (finishing; a new recording can wait longer, startHeld).
    * 'restart' (Restart when done, which nobody watches): also one being sent on its last token until its end is saved,
    * and any other until it made no progress for stallMs or was refused a token with nothing being sent.
    */
   holdsUpdate(mode) {
+    if (this.finishing()) return true;
+    if (mode !== 'restart') return false;
     return [...this.jobs.values()].some((job) => {
       const { idle } = this.moves.get(job.sessionId);
-      if (job.state === 'finishing' && !job.terminal && idle < this.finishBudget(job)) return true;
-      if (mode !== 'restart') return false;
       const sending = this.isSending(job);
       const last = this.onLastToken(job);
       if (last && (sending || job.terminal)) return true;
       if (job.uploaded) return false; // VideoDB has it: what is left is an export
+      if (job.stuck && !sending) return false; // not closed in its time
       if (last && !sending && this.exhausted.has(job.recordingId)) return false;
       return idle < this.t.stallMs;
     });
@@ -899,10 +901,11 @@ class Delivery {
   async runLook(client) {
     if (this.closed || !client || !this.waits()) return null;
     let list;
-    const asked = ++this.turn;
+    let asked;
     try {
       let heard;
       do {
+        asked = ++this.turn;
         heard = this.heard; // a file closed while the list was on its way: that list may still call it open
         const answer = await withTimeout(client.binaryManager.sendCommand('listLocalRecordings', {}), this.t.commandMs, 'listLocalRecordings');
         list = answer && Array.isArray(answer.recordings) ? answer.recordings : [];

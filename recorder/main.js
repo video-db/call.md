@@ -6613,7 +6613,7 @@ function busyWith() {
 
 /** What Windows' installer waits for, run by hand: as Restart when done, so it never cuts off a file on its last token. */
 function installerHeld() {
-  return [...recorder.holdsUpdate('restart'), ...(auth && auth.pending ? ['signing_in'] : [])];
+  return [...recorder.holdsUpdate('restart'), ...(waitingStart ? ['starting'] : []), ...(auth && auth.pending ? ['signing_in'] : [])];
 }
 
 let endpoint = null; // { port, token } of the control server, for recorder.json
@@ -7010,10 +7010,13 @@ function startUpdates() {
   log('info', 'updates on', { app: appPath, first_check_s: Math.round(first / 1000) });
 }
 
-/** Whether an update has to wait. mode: 'quit' as Call.md quits, 'restart' for Restart when done (recorder.holdsUpdate). */
+/**
+ * Whether an update has to wait. mode: 'quit' as Call.md quits, 'restart' for Restart when done (recorder.holdsUpdate).
+ * A restart also waits for a start the person asked for (Stop and record); Quit calls it off.
+ */
 function updateHeld(mode) {
   try {
-    return Boolean(recorder) && recorder.holdsUpdate(mode).length > 0;
+    return Boolean(recorder) && ((mode === 'restart' && Boolean(waitingStart)) || recorder.holdsUpdate(mode).length > 0);
   } catch {
     return true;
   }

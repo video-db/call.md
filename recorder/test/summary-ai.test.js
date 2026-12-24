@@ -260,7 +260,7 @@ for (const last of ['summary', 'coach']) {
       recorder: rec, updater: { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) },
       appWindow: { post: m => sidebar.push(m.updates.busy) }, settingsOpen: () => true,
       settingsContents: { send: (_, m) => settings.push(m.updates.busy) },
-      updateBusyShown: false, updateRestartTimer: null,
+      waitingStart: null, updateBusyShown: false, updateRestartTimer: null,
     });
     const summary = rec.summarizeMeeting(id);
     const coach = last === 'coach' && rec.coachReview(id);

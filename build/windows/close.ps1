@@ -10,7 +10,7 @@ function Running {
 function Recorder {
     foreach ($process in @(Get-Process -Name capture -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $capture })) {
         try {
-            $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" | Invoke-CimMethod -MethodName GetOwnerSid).Sid
+            $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -OperationTimeoutSec 4 | Invoke-CimMethod -MethodName GetOwnerSid -OperationTimeoutSec 4).Sid
         } catch {
             $owner = $null
         }

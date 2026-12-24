@@ -24,6 +24,7 @@ function harness() {
     quitApp: () => calls.push('unconditional'),
     stopAgentRuns: () => calls.push(recorder.start().status),
     dropHeldCall: () => {},
+    waitingStart: null,
     shutdownAndExit: (why) => calls.push(why),
   };
   const block = (name) => main.match(new RegExp('function ' + name + '\\([^]*?\\n}'))[0];
@@ -76,7 +77,7 @@ test('a manual check shows the result without a dialog and only a person\'s Quit
   const actions = [];
   const gates = vm.runInNewContext([...functions, '({ checkForUpdates, updateOnQuit })'].join('\n'), {
     updater: { async checkNow() {}, shown: () => ({ state: 'ready' }), hasUpdate: () => true, applyOnQuit: async ({ held }) => { if (await held()) return false; actions.push('install'); return true; } },
-    updateTimers: [], updateRestartTimer: null, clearInterval, updateRestart: false, getSettings: () => ({}),
+    waitingStart: null, updateTimers: [], updateRestartTimer: null, clearInterval, updateRestart: false, getSettings: () => ({}),
     recorder: { holdsUpdate: () => [] }, captureEnded: async () => true, CAPTURE_EXIT_MS: 1, IS_WIN: false, beginQuit: (why) => actions.push(why),
     report: assert.fail, ask: () => assert.fail('manual checks must not open a dialog'),
   });
@@ -104,7 +105,7 @@ function restartQueue() {
     stopAction() { work[0] = 'export'; }, setPill() {}, log() {},
     recorder: { status: 'recording', holdsUpdate: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
     appWindow: { post: m => messages.push(m.updates), reveal() {} }, settingsOpen: () => false,
-    updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
+    waitingStart: null, updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
     quitPending: null, quitOnBoot: false, quitGeneration: 0,
     clearInterval(fn) {
       if (fn === ctx.quitPending?.timer) return;

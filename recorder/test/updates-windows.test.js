@@ -81,6 +81,29 @@ run('when Call.md quits, the installer runs silently, reopening Call.md only whe
   assert.deepEqual(quiet.spawned[0].args, ['--updated', '/S']);
 });
 
+run('an update held just before it goes in starts nothing and counts as no try; the next quit puts it in', async () => {
+  const s = stage();
+  const u = s.updater();
+  await u.checkNow();
+  const tried = path.join(s.root, 'updates', '2.0.9', 'tried');
+  for (let quit = 0; quit < 3; quit += 1) { // two failed tries would drop the version
+    assert.equal(await u.applyOnQuit({ reopen: true, held: async () => true }), false);
+    assert.deepEqual(s.spawned, []);
+    assert.equal(fs.existsSync(tried), false);
+    assert.equal(u.hasUpdate(), true);
+    assert.deepEqual(u.shown(), { state: 'ready', version: '2.0.9' });
+  }
+  // The next launch finds it on this computer, with nothing counted against it.
+  const next = s.updater();
+  next.tidy();
+  await next.checkNow();
+  assert.equal(next.hasUpdate(), true);
+  assert.equal(s.asked.filter((url) => url.endsWith('.zip')).length, 1, 'not downloaded again');
+  assert.equal(await next.applyOnQuit({ reopen: false, held: async () => false }), true);
+  assert.equal(s.spawned.length, 1);
+  assert.equal(fs.existsSync(tried), true);
+});
+
 run('a copy the installer did not put there (no uninstaller beside it) does not update itself', async () => {
   const s = stage({ uninstaller: false });
   const u = s.updater();

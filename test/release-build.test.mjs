@@ -112,7 +112,7 @@ test('Windows setup waits silently for updates and only requests an atomic idle 
   const setup = fs.readFileSync(path.join(dir, 'setup.nsh'), 'utf8');
   assert.match(setup, /\$\{If\} \$\{Silent\}[\s\S]*?\$\{isUpdated\}\s+!insertmacro checkRecorder "-WaitOnly -Updated"\s+\$\{Else\}/);
   assert.match(setup, /\$0 != 13[\s\S]*?"Continue" 8[\s\S]*?\$\{Loop\}/);
-  assert.ok(setup.includes('"Call.md is busy" "Wait for Call.md to finish. If it doesn\'t, quit Call.md and try again." "OK" 0'));
+  assert.ok(setup.includes('"Call.md is busy" "Wait for Call.md to finish, or quit it. If it stays open, quit again and choose Quit now when asked. Then try again." "OK" 0'));
   assert.ok(setup.includes('"Call.md is busy" "Call.md is still saving a recording. Wait a few minutes and try again. If this keeps happening, restart your computer." "OK" 0'));
   // The body may hold an apostrophe, so its call is never in single quotes: NSIS would end the text there.
   assert.match(setup, /System::Call `\*\(&w200 "\$\{body\}"\) p\.r4`/);

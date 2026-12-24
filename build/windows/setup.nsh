@@ -79,7 +79,7 @@ Caption "Call.md"
       ${ElseIf} $0 == 14
         !insertmacro prompt "Call.md is busy" "Call.md is still saving a recording. Wait a few minutes and try again. If this keeps happening, restart your computer." "OK" 0
       ${Else}
-        !insertmacro prompt "Call.md is busy" "Wait for Call.md to finish. If it doesn't, quit Call.md and try again." "OK" 0
+        !insertmacro prompt "Call.md is busy" "Wait for Call.md to finish, or quit it. If it stays open, quit again and choose Quit now when asked. Then try again." "OK" 0
       ${EndIf}
     ${EndIf}
     !ifndef BUILD_UNINSTALLER

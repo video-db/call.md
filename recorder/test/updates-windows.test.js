@@ -87,7 +87,7 @@ run('an update held just before it goes in starts nothing and counts as no try; 
   await u.checkNow();
   const tried = path.join(s.root, 'updates', '2.0.9', 'tried');
   for (let quit = 0; quit < 3; quit += 1) { // two failed tries would drop the version
-    assert.equal(await u.applyOnQuit({ reopen: true, held: async () => true }), false);
+    assert.equal(await u.applyOnQuit({ reopen: true, held: async () => ['saving'] }), false);
     assert.deepEqual(s.spawned, []);
     assert.equal(fs.existsSync(tried), false);
     assert.equal(u.hasUpdate(), true);
@@ -99,7 +99,7 @@ run('an update held just before it goes in starts nothing and counts as no try; 
   await next.checkNow();
   assert.equal(next.hasUpdate(), true);
   assert.equal(s.asked.filter((url) => url.endsWith('.zip')).length, 1, 'not downloaded again');
-  assert.equal(await next.applyOnQuit({ reopen: false, held: async () => false }), true);
+  assert.equal(await next.applyOnQuit({ reopen: false, held: async () => [] }), true);
   assert.equal(s.spawned.length, 1);
   assert.equal(fs.existsSync(tried), true);
 });

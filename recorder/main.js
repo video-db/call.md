@@ -6902,7 +6902,7 @@ async function shutdownAndExit(why) {
   const via = why.startsWith('quit') || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
   track('callmd_app_quit', { via, recording: Boolean(recorder && recorder.m), waited_for_processing: quitWaited });
   // Decided before the recorder stops: an update never goes in over a recording or one still being saved.
-  const held = updateHeld(why === 'update' ? 'restart' : 'quit');
+  const held = heldReasons(why === 'update' ? 'restart' : 'quit');
   const rotation = auth?.shutdown().catch(report);
   const deadline = performance.now() + QUIT_WAIT_MS;
   const timer = setTimeout(async () => {
@@ -7028,10 +7028,21 @@ function startUpdates() {
  * A restart also waits for a start the person asked for (Stop and record); Quit calls it off.
  */
 function updateHeld(mode) {
+  return heldReasons(mode).length > 0;
+}
+
+let heldError = null; // logged once, not at every look
+/** What it waits for, in the recorder's words (saving, delivery…). An error counts: it may be a recording that can't be read. */
+function heldReasons(mode) {
   try {
-    return Boolean(recorder) && ((mode === 'restart' && startComing()) || recorder.holdsUpdate(mode).length > 0);
-  } catch {
-    return true;
+    const by = recorder ? [...recorder.holdsUpdate(mode), ...(mode === 'restart' && startComing() ? ['starting'] : [])] : [];
+    heldError = null;
+    return by;
+  } catch (error) {
+    const code = String(error?.code || error?.name || 'Error');
+    if (code !== heldError) log('warn', 'updates: could not tell whether an update has to wait, so it waits', { error: code });
+    heldError = code;
+    return ['unknown'];
   }
 }
 
@@ -7048,7 +7059,7 @@ async function captureGone() {
     if (!(await captureLeft(path.join(path.dirname(process.execPath), 'resources', 'app', 'runtime', 'node_modules', 'videodb', 'bin', 'capture.exe')))) return true;
     log('warn', 'updates: a capture program left from an earlier launch still runs');
   } catch (error) {
-    log('warn', 'updates: could not tell whether a capture program still runs', { error: String((error && error.message) || error).slice(0, 200) });
+    log('warn', 'updates: could not tell whether a capture program still runs', { error: String(error?.code || error?.name || 'Error') });
   }
   return false;
 }
@@ -7076,7 +7087,8 @@ async function updateOnQuit(why, held) {
   let started = false;
   try {
     // Asked again as it goes in, by Quit's rule: the capture program has ended, so there is no upload left to wait for.
-    if (!held) started = await updater.applyOnQuit({ reopen: updateRestart, held: async () => !(await captureGone()) || updateHeld('quit') });
+    if (held.length) log('info', 'updates: the update waits for the next quit', { why, held_by: held });
+    else started = await updater.applyOnQuit({ reopen: updateRestart, held: async () => ((await captureGone()) ? heldReasons('quit') : ['capture program']) });
   } catch (error) {
     track('callmd_update_failed', { stage: 'apply' });
     report(error);
@@ -7114,6 +7126,7 @@ function restartForUpdate() {
       if (updateRestartTimer === timer && !quitting && !updateHeld('restart')) restartForUpdate();
     }, 500);
     updateRestartTimer = timer;
+    log('info', 'updates: Restart when done is queued', { held_by: heldReasons('restart') });
     publishUpdate();
   } else {
     updateRestart = true;

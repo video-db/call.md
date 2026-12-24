@@ -236,13 +236,13 @@ test('an update held just before it goes in starts nothing and stays ready; the 
   await updater.check();
   const dir = path.join(s.root, 'updates', '2.3.11');
   let asked = 0;
-  assert.equal(await updater.applyOnQuit({ reopen: true, held: async () => { asked += 1; return true; } }), false);
+  assert.equal(await updater.applyOnQuit({ reopen: true, held: async () => { asked += 1; return ['saving', 'delivery']; } }), false);
   assert.equal(asked, 1);
   for (const file of ['install.sh', 'result', 'tried', 'previous.app']) assert.equal(fs.existsSync(path.join(dir, file)), false, file);
   assert.equal(updater.hasUpdate(), true);
   assert.equal(updater.shown().state, 'ready');
   assert.ok(fs.existsSync(path.join(s.appPath, 'Contents', 'Resources', 'old-build')));
-  assert.equal(await updater.applyOnQuit({ reopen: false, held: async () => false }), true);
+  assert.equal(await updater.applyOnQuit({ reopen: false, held: async () => [] }), true);
   running.kill();
   await waitFor(() => fs.existsSync(path.join(dir, 'result')));
   assert.equal(fs.readFileSync(path.join(dir, 'result'), 'utf8').trim(), 'installed');

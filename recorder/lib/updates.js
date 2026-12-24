@@ -557,8 +557,9 @@ function createUpdater({
     try {
       const app = await unpack(ready.dir, ready.payload, ready.file);
       // The last look before anything starts. The checked download stays for the next time.
-      if (held && (await held())) {
-        log(`update ${ready.payload.version} waits for the next quit`);
+      const by = held ? await held() : [];
+      if (by.length) {
+        log(`update ${ready.payload.version} waits for the next quit: ${by.join(', ')}`);
         installing = false;
         return false;
       }
@@ -613,7 +614,7 @@ function createUpdater({
   }
 
   return {
-    // held: asked once the update is checked again, just before it goes in. True keeps it for later.
+    // held: asked once the update is checked again, just before it goes in: what it still waits for, in a word each, or an empty list.
     applyOnQuit({ reopen = false, held = null } = {}) {
       if (!enabled || !ready) return Promise.resolve(false);
       return install({ relaunch: reopen, held });

@@ -366,7 +366,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     shown: () => ({ state: 'ready', version: '9.9.9' }),
     async applyOnQuit({ reopen, held }) {
       await updater.unpack?.();
-      if (await held()) return false;
+      if ((await held()).length) return false;
       seen.did.push(reopen ? 'install, reopen' : 'install');
       return true;
     },
@@ -380,7 +380,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     exitNow: () => seen.did.push('exit'), captureEnded: async () => seen.gone, IS_WIN: false, captureLeft: async () => false, process: { env: {}, execPath: '/x/Call.md' },
     appWindow: { post: (m) => seen.shown.push(m.updates.busy) }, settingsOpen: () => false, queueMicrotask, performance,
     updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false, CAPTURE_EXIT_MS: 1,
-    heldCall: null, waitingCall: null, waitingStart: null, counting: false, countedUntil: 0, canRecord: () => true, askMicrophoneFirst: async () => {}, trackPermissions: noop, CARD_WAIT_MS: 10_000,
+    heldCall: null, waitingCall: null, waitingStart: null, counting: false, countedUntil: 0, heldError: null, canRecord: () => true, askMicrophoneFirst: async () => {}, trackPermissions: noop, CARD_WAIT_MS: 10_000,
     BUSY_WORDS: {}, widgetShown: () => false, widget: null, PLUGIN: {}, activeKeys: {}, hotkeysRegistered: noop, accelText: noop, contentProtected: false,
     CC, IS_MAC: true, frontApp: async () => null, callCards: [], notNow: new Map(), dndActive: () => false, upcomingMeetings: () => [], dropCard: noop, putCard: noop, showDetected: noop,
     recordAction: (source) => seen.begun.push(source), startRecording: (opts) => seen.begun.push(opts.source),
@@ -391,7 +391,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
   });
   const quit = main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('function exitNow'));
   const saving = main.match(/\nconst (savingLast = .*)/)[1];
-  const blocks = ['routes', 'busyWith', 'onMeeting', 'holdCall', 'startWaiting', 'startWaited', 'beginQuit', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'startComing', 'countIn', 'updateHeld', 'updatesBusy', 'captureGone', 'updateOnQuit', 'updateView', 'publishUpdate', 'syncUpdateBusy', 'restartForUpdate', 'installerHeld']
+  const blocks = ['routes', 'busyWith', 'onMeeting', 'holdCall', 'startWaiting', 'startWaited', 'beginQuit', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'startComing', 'countIn', 'heldReasons', 'updateHeld', 'updatesBusy', 'captureGone', 'updateOnQuit', 'updateView', 'publishUpdate', 'syncUpdateBusy', 'restartForUpdate', 'installerHeld']
     .map((name) => main.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, 'm'))?.[0] || '');
   vm.runInContext([quit, saving, ...blocks, 'function quitWaits() { return quitPending; }'].join('\n'), ctx);
   t.after(() => {
@@ -402,7 +402,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     return rec.shutdown();
   });
   return {
-    rec, ctx, seen, updater, dataDir, account,
+    rec, ctx, seen, updater, dataDir, account, questions,
     did: () => seen.did.filter((what) => what !== 'exit'),
     exited: () => until(() => seen.did.includes('exit'), 5000, 'the app to exit'),
     quit: () => ctx.requestQuit({ fromMenu: true }),
@@ -410,6 +410,9 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     later(ms) { now += ms; check?.(); },
   };
 }
+
+/** The log lines that say it. As plain objects: main.js runs in its own context here. */
+const said = (a, words) => JSON.parse(JSON.stringify(a.seen.logs.filter((l) => l.msg.includes(words))));
 
 /** Records a call and stops it, with that many tokens already taken for its file. */
 async function recorded(a, taken = 0) {
@@ -531,6 +534,38 @@ test('a file still being closed holds the update on Quit now; it stays for the n
   await a.exited();
   assert.deepEqual(a.did(), []);
   assert.equal(a.updater.hasUpdate(), true);
+  assert.deepEqual(said(a, 'waits for the next quit'), [{ level: 'info', msg: 'updates: the update waits for the next quit', why: 'quit-now', held_by: ['delivery'] }]);
+});
+
+test('the log says once why Restart when done is queued, and why a restart did not put the update in', async (t) => {
+  const a = app(t);
+  await recorded(a);
+  a.ctx.restartForUpdate();
+  a.ctx.restartForUpdate(); // pressed again
+  await tick(60);
+  assert.deepEqual(said(a, 'queued').map((l) => l.held_by), [['delivery']]);
+  assert.deepEqual(said(a, 'waits for the next quit'), []);
+  a.ctx.updateRestart = true; // the menu's own Restart, which asks nothing first
+  a.rec.delivery.shutdown = async () => {};
+  a.ctx.beginQuit('update');
+  await a.exited();
+  assert.deepEqual([a.did(), said(a, 'waits for the next quit').map((l) => [l.why, l.held_by])], [['reopen'], [['update', ['delivery']]]]);
+});
+
+test('an update that waits because of an error says so once, by its code, with no path', async (t) => {
+  const a = app(t);
+  await stuck(a);
+  const real = a.rec.holdsUpdate;
+  a.rec.holdsUpdate = () => { throw Object.assign(new Error("EACCES: permission denied, open '/x/Pricing call/info.json'"), { code: 'EACCES' }); };
+  for (let n = 0; n < 3; n += 1) assert.equal(a.ctx.updateHeld('restart'), true);
+  await a.quit();
+  await a.quit();
+  a.quitNow();
+  await a.exited();
+  a.rec.holdsUpdate = real;
+  assert.deepEqual(a.did(), []);
+  assert.deepEqual(said(a, 'could not tell'), [{ level: 'warn', msg: 'updates: could not tell whether an update has to wait, so it waits', error: 'EACCES' }]);
+  assert.deepEqual(said(a, 'waits for the next quit').map((l) => l.held_by), [['unknown']]);
 });
 
 /** A call whose capture program ended half way and started again. Stopped: the first file is closed, the second is not. */
@@ -793,6 +828,60 @@ for (const [why, change] of Object.entries(UNLISTED)) {
       });
     }
   }
+}
+
+/** The words of the Windows installer's busy box, followed one by one. Every way Call.md can be busy with nothing recording. */
+const BUSY = {
+  'a file is still being closed': async (t) => {
+    const a = app(t);
+    await recorded(a);
+    a.rec.delivery.shutdown = ((end) => () => end())(a.rec.delivery.shutdown.bind(a.rec.delivery)); // without its wait for the file
+    return a;
+  },
+  'an upload on its last token is tried again and again': async (t) => {
+    const a = app(t);
+    const { c } = await recorded(a, 3);
+    const file = c.fileReady();
+    await until(() => file.tokens?.length === 1);
+    c.relayFailed({ retrying: true });
+    for (let ms = 0; ms < 60 * MIN; ms += LOOK) a.rec.delivery.stalled(LOOK);
+    return a;
+  },
+  'a call\'s details file can not be read': async (t) => {
+    const first = app(t);
+    const { dir } = await recorded(first);
+    first.rec.delivery.shutdown = ((end) => () => end())(first.rec.delivery.shutdown.bind(first.rec.delivery));
+    await first.rec.shutdown();
+    const file = path.join(dir, 'info.json');
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (name, ...rest) => {
+      if (String(name).endsWith(file)) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return read(name, ...rest);
+    });
+    const a = app(t, { reuse: first.dataDir });
+    a.rec.resumeExportPolls();
+    await tick(60);
+    return a;
+  },
+};
+for (const [why, busy] of Object.entries(BUSY)) {
+  test(`the installer's busy box, word for word, while ${why}: it is let through in the end`, async (t) => {
+    const box = 'Wait for Call.md to finish, or quit it. If it stays open, quit again and choose Quit now when asked. Then try again.';
+    assert.ok(fs.readFileSync(path.join(__dirname, '../../build/windows/setup.nsh'), 'utf8').includes(`"Call.md is busy" "${box}" "OK" 0`));
+    const a = await busy(t);
+    const { questions } = a;
+    assert.equal(a.ctx.routes()['GET /status']().update_held, true, 'the box shows');
+    await a.quit(); // "or quit it"
+    a.later(60_000);
+    await tick(60);
+    assert.deepEqual([a.seen.did, Boolean(questions.get('quit-now'))], [[], false], 'it stays open');
+    await a.quit(); // "quit again"
+    assert.deepEqual(questions.get('quit-now').actions.map((x) => x.label), ['Quit now', 'Keep processing']); // "when asked"
+    a.quitNow(); // "choose Quit now"
+    await a.exited();
+    // "Then try again": close.ps1 goes on once neither Call.md nor its capture program runs.
+    assert.ok(FakeCaptureClient.instances.every((c) => c.calls.some(([what]) => what === 'shutdown')), 'no capture program is left');
+  });
 }
 
 test('Stop\'s last events are still in memory: Quit and Restart both wait until they are written', async (t) => {

@@ -14,7 +14,7 @@
     "05e3d86e24c814f94a8b52b6a70cec11d7e91c810008253553528637e3a15b2f  native/disk/vendor/node/js_native_api_types.h",
     "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a  native/disk/vendor/node/node_api.h",
     "088766b3cf1f0cd9b292c361ad30f7a04e7cc6db35a20ca52c572c1adf9635e7  native/disk/vendor/node/node_api_types.h",
-    "49b7228bb0e7650377524c2d9b9d6f5bb5a013343efd13d9dd3e89dc6134ce2c  scripts/build-disk-native.mjs"
+    "aff78492d1b1d4405b333487e6e5f31e8ab3180fe66c1cb876eb6cd41f240951  scripts/build-disk-native.mjs"
   ],
   "targets": {
     "darwin-arm64": {

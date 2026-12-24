@@ -8,8 +8,8 @@ const { TARGETS } = createRequire(import.meta.url)('../../recorder/lib/disk-nati
 export const KEYS = Object.keys(TARGETS);
 export const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, uuid = true } = {}) {
-  const b = Buffer.alloc(256);
+export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, uuid = true, needed = ['libc.so.6'], versions = ['GLIBC_2.2.5', 'GLIBC_2.33'] } = {}) {
+  const b = Buffer.alloc(key === 'linux-x64' ? 768 : 256);
   if (key.startsWith('darwin')) {
     b.writeUInt32LE(0xfeedfacf, 0);
     b.writeUInt32LE(key === 'darwin-arm64' ? 0x0100000c : 0x01000007, 4);
@@ -20,13 +20,41 @@ export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, u
     b[4] = 2;
     b[5] = 1;
     b.writeUInt16LE(62, 18);
+    // One loaded segment, and what it asks the system for: libraries, and the versions wanted of the first.
+    const u64 = (n, at) => b.writeBigUInt64LE(BigInt(n), at);
+    const base = 0x1000;
+    let end = 512;
+    const word = (s) => {
+      b.write(`${s}\0`, end, 'latin1');
+      end += s.length + 1;
+      return end - s.length - 1 - 512;
+    };
+    word('');
+    const dynamic = [...needed.map((n) => [1, word(n)]), [5, base + 512], [0x6ffffffe, base + 400], [0x6fffffff, versions.length ? 1 : 0], [0, 0]];
+    u64(64, 32);
+    b.writeUInt16LE(56, 54);
+    b.writeUInt16LE(2, 56);
+    [[1, 0, base, 768], [2, 184, base + 184, dynamic.length * 16]].forEach(([type, offset, address, size], i) => {
+      b.writeUInt32LE(type, 64 + 56 * i);
+      u64(offset, 72 + 56 * i);
+      u64(address, 80 + 56 * i);
+      u64(size, 96 + 56 * i);
+    });
+    dynamic.flat().forEach((n, i) => u64(n, 184 + 8 * i));
+    b.writeUInt16LE(1, 400);
+    b.writeUInt16LE(versions.length, 402);
+    b.writeUInt32LE(16, 408);
+    versions.forEach((v, i) => {
+      b.writeUInt32LE(word(v), 416 + 16 * i + 8);
+      b.writeUInt32LE(i + 1 < versions.length ? 16 : 0, 416 + 16 * i + 12);
+    });
   } else {
     b.write('MZ', 0);
     b.writeUInt32LE(128, 0x3c);
     b.writeUInt32LE(0x4550, 128);
     b.writeUInt16LE(0x8664, 132);
   }
-  b.write(`${text} ${key}`, 160);
+  b.write(`${text} ${key}`, key === 'linux-x64' ? 700 : 160);
   return b;
 }
 

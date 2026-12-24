@@ -29,6 +29,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { machineOf } from './lib/disk-package.mjs';
+import { checkLinuxNeeds } from './lib/disk-runtime.mjs';
 
 const require = createRequire(import.meta.url);
 const { TARGETS, diskPin } = require('../recorder/lib/disk-native.js');
@@ -185,6 +186,17 @@ export function buildTwice({ key, target, root = ROOT, scratch, sdk = target.sdk
   return { file: files[0], digests };
 }
 
+/**
+ * The build is the one release.json pins, when it pins one. A new compiler or system image that gives other
+ * bytes stops here: only a reviewed change of the pin gets past, and nothing here writes one.
+ * The Mac's pins are for the signed files, so its builds are compared after signing.
+ */
+export function checkPinnedDigest(key, digest, pin) {
+  const want = pin.targets[key].sha256;
+  if (key.startsWith('darwin') || want === null) return;
+  if (digest !== want) throw new Error(`this build (${digest}) is not the one release.json pins for ${key} (${want}). A new pin needs a review`);
+}
+
 function main(args) {
   const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
   const key = flag('--target');
@@ -208,6 +220,8 @@ function main(args) {
   const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'callmd-disk-'));
   try {
     const built = buildTwice({ key, target, scratch });
+    if (key === 'linux-x64') checkLinuxNeeds(fs.readFileSync(built.file), NAME);
+    if (!dev) checkPinnedDigest(key, built.digests[0], pin);
     const reads = dev ? null : filesRead({ target, work: path.dirname(built.file), sdk: target.sdk, exec: run });
     if (reads && target.reads.sha256 !== null && reads.sha256 !== target.reads.sha256) throw new Error(`the system headers and libraries are not the pinned ones (${reads.sha256}):\n${reads.files.join('\n')}`);
     const inspection = (target.inspect || []).filter((step) => !dev || fs.existsSync(step.path)).map((step) => {

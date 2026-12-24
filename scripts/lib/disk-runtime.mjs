@@ -49,6 +49,54 @@ export function macBuild(bytes) {
   return said;
 }
 
+/** The app's own floor on Linux: the addon may ask for nothing newer, and for no other library. */
+const LINUX_FLOOR = [2, 34];
+const LINUX_LIBRARY = 'libc.so.6';
+
+/** What a Linux program file asks the system for: { needed: [libraries], versions: ["GLIBC_2.33", ...] }. Throws when it cannot be read. */
+export function linuxNeeds(bytes) {
+  const u16 = (at) => bytes.readUInt16LE(at);
+  const u32 = (at) => bytes.readUInt32LE(at);
+  const u64 = (at) => Number(bytes.readBigUInt64LE(at));
+  const segments = Array.from({ length: u16(56) }, (_, i) => u64(32) + i * u16(54))
+    .map((at) => ({ type: u32(at), offset: u64(at + 8), address: u64(at + 16), size: u64(at + 32) }));
+  const inFile = (address) => {
+    const s = segments.find((p) => p.type === 1 && address >= p.address && address < p.address + p.size); // PT_LOAD
+    if (!s) throw new Error('an address in it leads nowhere');
+    return address - s.address + s.offset;
+  };
+  const dynamic = segments.find((p) => p.type === 2); // PT_DYNAMIC
+  if (!dynamic) throw new Error('it does not say what it needs');
+  const tags = [];
+  for (let at = dynamic.offset; at < dynamic.offset + dynamic.size && u64(at) !== 0; at += 16) tags.push([u64(at), u64(at + 8)]);
+  const tag = (want) => tags.find(([t]) => t === want)?.[1];
+  const strings = inFile(tag(5) ?? -1); // DT_STRTAB
+  const text = (offset) => bytes.toString('latin1', strings + offset, bytes.indexOf(0, strings + offset));
+  const versions = [];
+  // DT_VERNEED, DT_VERNEEDNUM: per library, a chain of the versions asked for.
+  for (let left = tag(0x6fffffff) ?? 0, at = left ? inFile(tag(0x6ffffffe) ?? -1) : 0; left > 0; left -= 1, at += u32(at + 12)) {
+    for (let n = u16(at + 2), aux = at + u32(at + 8); n > 0; n -= 1, aux += u32(aux + 12)) versions.push(text(u32(aux + 8)));
+  }
+  return { needed: tags.filter(([t]) => t === 1).map(([, name]) => text(name)), versions };
+}
+
+/** Stops unless a Linux addon needs libc alone, and nothing in it newer than the app's own floor. */
+export function checkLinuxNeeds(bytes, where) {
+  let needs;
+  try {
+    needs = linuxNeeds(bytes);
+  } catch (e) {
+    throw new Error(`${where} cannot be read: ${e.message}`);
+  }
+  if (needs.needed.join() !== LINUX_LIBRARY) throw new Error(`${where} needs ${needs.needed.join(', ') || 'no library'}, not ${LINUX_LIBRARY} alone`);
+  if (!needs.versions.length) throw new Error(`${where} does not say which GLIBC it needs`);
+  for (const version of needs.versions) {
+    const [, major, minor] = /^GLIBC_(\d+)\.(\d+)(?:\.\d+)?$/.exec(version) || []; // no GLIBC_PRIVATE or GLIBC_ABI_...
+    if (!major || Number(major) > LINUX_FLOOR[0] || (Number(major) === LINUX_FLOOR[0] && Number(minor) > LINUX_FLOOR[1])) throw new Error(`${where} needs ${version}, not GLIBC_${LINUX_FLOOR.join('.')} or older`);
+  }
+  return needs;
+}
+
 /** One regular file with one name, by its exact spelling, with no link on the way down from root. Its bytes. */
 export function plainFile(root, rel) {
   let dir = fs.realpathSync.native(root);
@@ -79,6 +127,7 @@ export function checkBytes(bytes, key, pin, where) {
     if (minos !== MAC_FLOOR) throw new Error(`${where} is built for macOS ${minos || '(not said)'}, not ${MAC_FLOOR}`);
     if (!uuid) throw new Error(`${where} has no UUID, so macOS would not load it`);
   }
+  if (key === 'linux-x64') checkLinuxNeeds(bytes, where);
 }
 
 /** Put this computer's addon into a plugin runtime that is still being installed. Only its own build is looked at. */

@@ -307,6 +307,10 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .delete-call div { display: flex; justify-content: flex-end; gap: 8px; }
 .delete-call button { height: 30px; padding: 0 13px; border-radius: 8px; font-weight: 620; font-size: 13px; background: var(--win-fill-2); }
 .delete-call .danger { background: var(--win-bad); color: white; }
+@media (prefers-color-scheme: dark) {
+  .delete-call .danger { --win-bad-fill: #d4373e; background: var(--win-bad-fill); }
+  .delete-call .danger:hover { --win-bad-fill: #c3313a; }
+}
 .disc-wrap, .call-row > .disc { position: relative; flex: none; width: 26px; height: 26px; }
 .disc-wrap:is(.ring, .spin)::after { content: ''; position: absolute; inset: -3.5px; border-radius: 50%; }
 .disc-wrap.ring::after { background: conic-gradient(var(--amber) var(--progress), var(--edge) 0); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); }

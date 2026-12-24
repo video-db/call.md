@@ -1,0 +1,1 @@
+- **Windows:** The plugin sets up without the Microsoft Visual C++ Redistributable

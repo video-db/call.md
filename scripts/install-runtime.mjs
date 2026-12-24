@@ -24,6 +24,7 @@
 //
 // Usage: node install-runtime.mjs --data <dir> [--no-launch] [--force]
 //        node install-runtime.mjs --capture <runtime>   (internal: the capture download)
+//        node install-runtime.mjs --electron <runtime>  (internal: Windows, when Electron's own unpacker cannot load)
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -232,6 +233,105 @@ function captureInstalled(runtime) {
   }
 }
 
+// Electron's install.js unpacks with a native module that needs the Visual C++ Redistributable. On a Windows
+// without it that module does not load, and the installer does the same work with Windows' own tar.
+
+const electronDirOf = (runtime) => path.join(runtime, 'node_modules', 'electron');
+const readTrimmed = (file) => {
+  try {
+    return fs.readFileSync(paths.userPath(file), 'utf8').trim();
+  } catch {
+    return '';
+  }
+};
+/** What install.js calls installed: Electron's version file and its program. */
+function electronWhole(dist, version) {
+  const exe = fs.statSync(paths.userPath(path.join(dist, 'electron.exe')), { throwIfNoEntry: false });
+  return Boolean(exe && exe.isFile() && exe.size) && readTrimmed(path.join(dist, 'version')).replace(/^v/, '') === version;
+}
+const electronVersion = (runtime) => JSON.parse(fs.readFileSync(paths.userPath(path.join(electronDirOf(runtime), 'package.json')), 'utf8')).version;
+
+/** The error of a native module that does not load, from under the errors around it, or null. Its code, not its text: Windows translates that. */
+function loadError(load) {
+  try {
+    load();
+  } catch (error) {
+    for (let e = error, n = 0; e && n < 20; e = e.cause, n += 1) if (e.code === 'ERR_DLOPEN_FAILED') return e;
+  }
+  return null;
+}
+
+const UNPACKER = "Electron's unpacker did not load"; // said only then: without it, install.js failed for another reason
+/** In a process of its own: Electron's zip, downloaded and checked as install.js does it, into the runtime's .tmp. */
+async function electronMode(runtime) {
+  const dir = electronDirOf(runtime);
+  const load = createRequire(paths.userPath(path.join(dir, 'install.js')));
+  const broken = loadError(() => load('@electron-internal/extract-zip'));
+  if (!broken) {
+    process.exitCode = 1;
+    return;
+  }
+  const said = String(broken.message).replace(/\s+/g, ' ');
+  const [file] = said.match(/[^\\/ ]+\.node\b/) || ['its .node file'];
+  console.log(`${UNPACKER}: ${file}, ${broken.code} (${said}). Using Windows' tar.exe`);
+  const version = electronVersion(runtime);
+  if (electronWhole(path.join(dir, 'dist'), version) && readTrimmed(path.join(dir, 'path.txt')) === 'electron.exe') return;
+  const env = process.env;
+  const zip = await load('@electron/get').downloadArtifact({
+    version,
+    artifactName: 'electron',
+    force: env.force_no_cache === 'true',
+    cacheRoot: env.electron_config_cache,
+    // Always the installed package's own list, also when electron_use_remote_checksums asks for a downloaded one.
+    checksums: load('./checksums.json'),
+    tempDirectory: path.join(runtime, '.tmp'), // where the progress check looks
+    platform: 'win32',
+    arch: env.ELECTRON_INSTALL_ARCH || env.npm_config_arch || process.arch,
+  });
+  const to = paths.userPath(path.join(runtime, '.tmp', 'electron.zip'));
+  try {
+    fs.linkSync(zip, to);
+  } catch {
+    fs.copyFileSync(zip, to); // the cache is on another drive
+  }
+}
+
+/** Rename, tried for some seconds: a virus scanner may hold what was just written. */
+async function renameSoon(from, to) {
+  for (let n = 1; ; n += 1) {
+    try {
+      fs.renameSync(paths.userPath(from), paths.userPath(to));
+      return;
+    } catch (error) {
+      if (n >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      await sleep(n * 100);
+    }
+  }
+}
+
+/** Unpack .tmp/electron.zip into a new folder, check it, and only then put it in place. path.txt goes last, as in install.js. */
+async function unpackElectron({ dataDir, runtime, run }) {
+  const dir = electronDirOf(runtime);
+  const dist = path.join(dir, 'dist');
+  const temp = path.join(runtime, '.tmp');
+  const fresh = path.join(temp, 'electron');
+  try {
+    fs.mkdirSync(paths.userPath(fresh));
+    // Run in the new folder, so no path with spaces or other letters is on tar's command line.
+    await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', path.join('..', 'electron.zip')], { cwd: fresh });
+    if (!electronWhole(fresh, electronVersion(runtime))) throw new Error('electron.exe or its version file is missing or wrong after unpacking');
+    if (fs.existsSync(paths.userPath(dist))) {
+      const live = await liveRecorder(dataDir);
+      if (live && live.endpoint.runtime && path.relative(live.endpoint.runtime, runtime) === '') throw new Error('a recorder runs from this folder');
+      await renameSoon(dist, path.join(temp, 'old-dist')); // left by a try that was stopped
+    }
+    await renameSoon(fresh, dist);
+    fs.writeFileSync(paths.userPath(path.join(dir, 'path.txt')), 'electron.exe');
+  } catch (error) {
+    throw Object.assign(error, { unpack: true });
+  }
+}
+
 // --------------------------------------------------------------- failures
 
 const STEP_FAILED = {
@@ -262,6 +362,13 @@ export function explainFailure(text, step, { dataDir = '' } = {}) {
   if (/\b40[13]\b/.test(t)) return { cause: `${host} refused the download`, hint: 'A firewall or proxy may block it' };
   if (/EACCES|EPERM|permission denied|operation not permitted/i.test(t)) return { cause: 'permission was denied while writing files', hint: `Check that your user account owns ${dataDir || 'the data folder'}` };
   return { cause: STEP_FAILED[step] || `the install failed at ${step}`, hint: '' };
+}
+
+/** The same for Windows' tar in place of Electron's unpacker, where the hint is never empty. */
+function explainFallback(error, text, options) {
+  const why = explainFailure(text, 'electron', options);
+  if (error.unpack && why.cause !== 'the disk is full') return { cause: 'Windows could not unpack Electron', hint: 'Install the Microsoft Visual C++ Redistributable (x64)' };
+  return { ...why, hint: why.hint || 'Check the internet connection' };
 }
 
 /** The last failed download in npm's own log. npm 10 can end without a cause when there is no connection. */
@@ -513,14 +620,28 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
       const temp = path.join(runtime, '.tmp');
       fs.rmSync(paths.userPath(temp), { recursive: true, force: true }); // a half download from a try that failed
       store.ensureDir(temp);
-      const electronDir = path.join(runtime, 'node_modules', 'electron');
+      const electronDir = electronDirOf(runtime);
+      const until = Date.now() + 30 * 60_000;
       // A private temp folder, so the progress check sees only this download.
-      await run(process.execPath, [paths.userPath(path.join(electronDir, 'install.js'))], {
+      const get = (cmd, args, opts) => run(cmd, args, {
         env: { ...env, TMPDIR: temp, TEMP: temp, TMP: temp },
-        timeoutMs: 30 * 60_000,
+        timeoutMs: Math.max(1000, until - Date.now()),
         stallMs,
         probe: () => sizeOf(temp) + sizeOf(path.join(electronDir, 'dist')),
+        ...opts,
       });
+      try {
+        await get(process.execPath, [paths.userPath(path.join(electronDir, 'install.js'))]);
+      } catch (error) {
+        if (process.platform !== 'win32') throw error;
+        try {
+          await get(process.execPath, [SELF, '--electron', runtime], { env });
+          if (fs.existsSync(paths.userPath(path.join(temp, 'electron.zip')))) await unpackElectron({ dataDir, runtime, run: get });
+        } catch (second) {
+          if (!second.unpack && !String(second.output).includes(UNPACKER)) throw error;
+          throw Object.assign(second, { fallback: true });
+        }
+      }
       fs.rmSync(paths.userPath(temp), { recursive: true, force: true });
     }
 
@@ -587,7 +708,7 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
       return false;
     }
     const text = `${error.output || ''}\n${error.message}`;
-    const why = error.plain ? { cause: error.message, hint: '' } : explainFailure(text, step, { dataDir });
+    const why = error.plain ? { cause: error.message, hint: '' } : error.fallback ? explainFallback(error, text, { dataDir }) : explainFailure(text, step, { dataDir });
     log(`install failed at ${step}: ${error.stack || error}`);
     try {
       status({ status: 'failed', step, runtime, error: why.cause, hint: why.hint, detail: text.trim().slice(-1500) });
@@ -655,6 +776,10 @@ async function main(args) {
   };
   if (args.includes('--capture')) {
     await captureMode(path.resolve(flag('--capture')));
+    return;
+  }
+  if (args.includes('--electron')) {
+    await electronMode(path.resolve(flag('--electron')));
     return;
   }
   const dataDir = resolveDataDir(flag('--data'));

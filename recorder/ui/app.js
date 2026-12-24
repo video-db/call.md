@@ -330,8 +330,12 @@
     const box = $('notice'); clearTimeout(S.noticeTimer); box.classList.add('leaving');
     S.noticeTimer = setTimeout(() => { box.hidden = true; box.classList.remove('leaving', 'show'); }, 140);
   }
-  function actionFailure(reply) {
-    notice(reply?.message || 'That action couldn’t be completed. Please try again.');
+  const deleteRefusals = new Map([
+    ['active_writer', "This call is still processing. Delete it when it's ready."],
+    ['unknown_media', "Couldn't find this call's recording in VideoDB. Nothing was deleted."],
+  ]);
+  function actionFailure(reason) {
+    notice(deleteRefusals.get(reason) || 'That action couldn’t be completed. Please try again.');
   }
   async function action(message) {
     try {
@@ -777,7 +781,7 @@
   async function deleteCall({ id, deleteProof }, confirmed) {
     try {
       const reply = await invoke({ type: 'delete-call', id, confirmed, ...(deleteProof && { deleteProof }) });
-      if (reply?.accepted === false) actionFailure(reply);
+      if (!reply?.ok && !reply?.accepted) actionFailure(confirmed ? reply?.reason : undefined);
     } catch {
       actionFailure();
     } finally { await refreshState(); }

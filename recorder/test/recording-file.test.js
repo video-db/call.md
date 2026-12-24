@@ -5736,7 +5736,7 @@ test('Delete rejects an active page PATCH and accepts a fresh confirmation after
   const queued = fs.existsSync(rec.deletes.file(id));
   reply.resolve(Response.json({ id: 'one' }));
   await updating;
-  assert.deepEqual(await deletion, { ok: false, accepted: false });
+  assert.deepEqual(await deletion, { ok: false, accepted: false, reason: 'active_writer' });
   assert.equal(queued, false);
   assert.equal(rec.deletes.state(id), undefined);
   assert.equal(read().shared_page.id, 'one');

@@ -3269,7 +3269,7 @@ test('Delete rejects a ready mix during upload and a fresh confirmation removes 
   const queued = fs.existsSync(journal);
   reply.resolve(pending('upload'));
   await saving;
-  assert.deepEqual(await deletion, { ok: false, accepted: false });
+  assert.deepEqual(await deletion, { ok: false, accepted: false, reason: 'active_writer' });
   assert.equal(queued, false);
   assert.equal(f.rec.deletes.state(id), undefined);
   assert.equal(f.read().export.save.job_url, pending('upload').jobUrl);
@@ -3281,7 +3281,7 @@ test('Delete rejects a ready mix during upload and a fresh confirmation removes 
 test('Delete rejects an owned export even when the call already looks ready', async t => {
   const f = actionFixture(t, 'title');
   f.rec.exportChecks.set(id, Promise.resolve());
-  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false });
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false, reason: 'active_writer' });
   assert.equal(fs.existsSync(f.rec.deletes.file(id)), false);
   f.rec.exportChecks.delete(id);
   assert.ok((await f.rec.deletes.start(id, true)).ok);
@@ -3348,7 +3348,7 @@ for (const exp of [
     store.writeJson(f.info, original);
     let calls = 0;
     f.rec.pages.fetch = () => { calls++; };
-    assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false });
+    assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false, reason: 'unknown_media' });
     assert.equal(calls, 0);
     assert.equal(fs.existsSync(f.rec.deletes.file(id)), false);
     assert.deepEqual(f.read(), original);

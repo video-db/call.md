@@ -888,7 +888,10 @@ test('When enabled, Delete requires confirmation once, Cancel does nothing and a
 test('Delete uses the action notice only for refused or unanswered confirmations', async () => {
   const call = { id: 'f', state: 'ready', title: 'Sync' };
   for (const [respond, expected] of [
-    [() => ({ ok: false, accepted: false, message: 'Please try again.' }), 'Please try again.'],
+    [() => ({ ok: false, accepted: false, reason: 'active_writer', message: 'Private error' }), "This call is still processing. Delete it when it's ready."],
+    [() => ({ ok: false, accepted: false, reason: 'unknown_media' }), "Couldn't find this call's recording in VideoDB. Nothing was deleted."],
+    [() => ({ ok: false, accepted: false, reason: 'unexpected', message: 'Private error' }), 'That action couldn’t be completed. Please try again.'],
+    [() => undefined, 'That action couldn’t be completed. Please try again.'],
     [() => { throw new Error('Unavailable'); }, 'That action couldn’t be completed. Please try again.'],
     [() => ({ ok: false, accepted: true }), null],
   ]) {

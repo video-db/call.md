@@ -16,6 +16,7 @@ const { isAuthError } = require('./videodb');
 function failureClass(error, rec, owner) {
   const code = error?.cause?.code || error?.code;
   const status = Number(error?.response?.status || error?.status || error?.statusCode);
+  if (code === 'active_writer') return 'busy';
   if (['auth', 'busy', 'not_found', 'network', 'unknown_media'].includes(code)) return code;
   if (['timeout', 'ETIMEDOUT', 'ECONNABORTED'].includes(code) || error?.name === 'TimeoutError' || status === 408 || status === 504) return 'timeout';
   // The SDK wraps Axios timeouts without retaining the transport code.
@@ -396,7 +397,8 @@ class CallDeletes {
 
   prepare(id, proof) {
     const rec = this.rec;
-    if (this.writer(id) || rec.closed || rec.quitting || rec.m?.id === id) throw failed('busy');
+    if (this.writer(id)) throw failed('active_writer');
+    if (rec.closed || rec.quitting || rec.m?.id === id) throw failed('busy');
     const call = callInfo(rec.d.dataDir, id, store.readJsonStrict);
     const info = call?.info;
     if (!info?.ended_at || info.meeting_id !== id || info.status === 'recording' ||
@@ -439,7 +441,9 @@ class CallDeletes {
     };
     const reject = error => {
       log('call delete step', { step: 'confirm', outcome: 'failed', error_class: failureClass(error, this.rec) });
-      return { ok: false, accepted: false };
+      const reply = { ok: false, accepted: false };
+      if (confirmed && (error?.code === 'active_writer' || error?.code === 'unknown_media')) reply.reason = error.code;
+      return reply;
     };
     if (!P.isMeetingId(id)) return reject();
     const file = this.file(id);
@@ -448,7 +452,8 @@ class CallDeletes {
     let publicationError;
     const admit = prepared => {
       if (prepared) {
-        if (this.writer(id) || this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
+        if (this.writer(id)) throw failed('active_writer');
+        if (this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
         this.verifyTargets(prepared, local.inspect(prepared));
         J.sweep(file);
         try {

@@ -773,10 +773,10 @@ function momentsFor(model) {
 const page = () => require('./review-page');
 
 /** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp, info } = {}) {
+function writeReview(dir, { now = Date.now(), claudeApp, info, capture } = {}) {
   const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
   const md = path.join(dir, COACH_MD);
-  store.writeFileAtomic(md, renderCoachMarkdown(model));
+  if (store.writeFileAtomic(md, renderCoachMarkdown(model), undefined, { capture }) === false) return false;
   return { md, model };
 }
 

@@ -3,6 +3,7 @@
 /** Small file helpers: atomic JSON writes, owner-only modes, append-only JSONL. */
 
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const path = require('path');
 const { userPath } = require('./paths');
 
@@ -34,9 +35,60 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
   }
 }
 
+// A pathname can point at another call between checking and opening it.
+// Open only an empty file, then verify both the capture and the handle before
+// giving it any private bytes. A false return means the write was superseded.
+function writeForCapture(file, data, mode, check) {
+  const tmp = path.join(path.dirname(file), `.callmd-${randomUUID()}.tmp`);
+  let opened;
+  const matches = (stat, size) => stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
+    stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs &&
+    (size === undefined || stat.size === size);
+  const current = () => {
+    const info = check();
+    if (info === READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+    return !!info;
+  };
+  const stillOurs = size => {
+    if (!current()) return false;
+    try {
+      return matches(fs.lstatSync(tmp, { bigint: true }), size);
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+  };
+  const size = BigInt(Buffer.byteLength(data));
+  let saved = false;
+  try {
+    if (!current()) return false;
+    const fd = fs.openSync(tmp, 'wx', mode);
+    try {
+      opened = fs.fstatSync(fd, { bigint: true });
+      if (!matches(opened, 0n) || !stillOurs(0n)) return false;
+      fs.writeFileSync(fd, data);
+      if (!matches(fs.fstatSync(fd, { bigint: true }), size)) return false;
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!stillOurs(size)) return false;
+    fs.renameSync(tmp, file);
+    saved = true;
+  } finally {
+    if (opened && !saved) {
+      try {
+        if (stillOurs()) fs.unlinkSync(tmp);
+      } catch {
+        // A replacement or an unreadable path is never ours to clean up.
+      }
+    }
+  }
+}
+
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
+  if (renameOptions?.capture) return writeForCapture(file, data, mode, renameOptions.capture);
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -58,7 +110,7 @@ function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
 }
 
 function writeJson(file, value, mode = FILE_MODE, renameOptions) {
-  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
+  return writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
 }
 
 // A temporarily unreadable meeting is different from a missing or invalid one.

@@ -2932,3 +2932,28 @@ for (const [code, reason, readNumber] of [
     assert.ok(f.read());
   });
 }
+
+test('an export lookup that outlives Review cannot render into a copied call', async t => {
+  const f = fixture(t);
+  const lookup = Promise.withResolvers(), started = Promise.withResolvers();
+  f.replies.lookup = () => { started.resolve(); return lookup.promise; };
+  const dir = path.dirname(f.info);
+  const original = f.read();
+  const render = t.mock.method(f.rec, 'renderReview', () => ({ model: { title: 'Call' } }));
+  const page = t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const review = f.rec.review(id, { open: false, spend: false });
+  await started.promise;
+  const pending = f.rec.exportChecks.get(id);
+  fs.renameSync(dir, dir + '-original');
+  store.writeJson(f.info, original);
+  t.mock.timers.tick(8000);
+  assert.equal((await review).ok, false);
+  lookup.resolve({ ready: true, videoId: video.videoId, streamUrl: stream });
+  await pending;
+  assert.equal(render.mock.callCount(), 0);
+  assert.equal(page.mock.callCount(), 0);
+  assert.deepEqual(f.read(), original);
+  assert.deepEqual(fs.readdirSync(dir), ['info.json']);
+  t.mock.timers.reset();
+});

@@ -375,7 +375,7 @@ function runTask(action) {
   if (!tasksReady) return pendingTasks.push(action);
   if (quitting || exiting || !Taskbar.eligible(action, recorder.status)) return;
   if (action === 'quit') return requestQuit({ fromMenu: true }).catch(report);
-  callOffQuit('reopened');
+  callOffQuit(action === 'stop' ? 'taskbar stop' : 'reopened');
   if (action === 'start') return recordAction('taskbar');
   if (action === 'stop') return stopAction();
   if (action === 'settings') return openSettings();
@@ -6658,6 +6658,7 @@ function callOffQuit(why) {
   quitGeneration++;
   quitOnBoot = false;
   if (!quitPending) return;
+  if (why === 'reopened') cancelQueuedRestart();
   clearInterval(quitPending.timer);
   quitPending = null;
   setPill('quit-now', null);
@@ -6668,7 +6669,11 @@ function callOffQuit(why) {
 function cancelFailedQuit(why) {
   const wasWaiting = Boolean(quitPending);
   callOffQuit(why);
-  if (!wasWaiting || !updateRestartTimer) return;
+  if (wasWaiting) cancelQueuedRestart();
+}
+
+function cancelQueuedRestart() {
+  if (!updateRestartTimer) return;
   clearInterval(updateRestartTimer);
   updateRestartTimer = null;
   publishUpdate();

@@ -1,0 +1,1 @@
+- Reopening during Quit cancels queued restarts. Late ChatGPT exits show the correct instructions.

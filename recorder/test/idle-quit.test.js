@@ -87,31 +87,87 @@ test('a manual check shows the result without a dialog and bounded exits never i
   assert.deepEqual(actions, ['install']);
 });
 
-test('Restart when done waits through recording and processing and rechecks before quitting', () => {
-  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'updatesBusy'].map(name =>
+function restartQueue() {
+  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'updatesBusy', 'callOffQuit', 'cancelQueuedRestart', 'runTask'].map(name =>
     main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
   const quits = [], messages = [];
-  let work = ['recording'], tick, ready = false;
+  let tick;
+  const work = ['recording'];
   const ctx = vm.createContext({
-    updater: { hasUpdate: () => ready, shown: () => ({ state: 'ready', version: '2.2.1' }) },
-    recorder: { busyWith: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
-    appWindow: { post: m => messages.push(m.updates) }, settingsOpen: () => false,
+    app: new (require('node:events').EventEmitter)(), IS_WIN: true, widget: null,
+    Startup: { openedByPerson: () => true }, ensureRecorderJson() {}, openSettings() {}, report: assert.fail,
+    updater: { hasUpdate: () => false, shown: () => ({ state: 'ready', version: '2.2.1' }) },
+    Taskbar: require('../lib/taskbar'), tasksReady: true, exiting: false,
+    stopAction() { work[0] = 'export'; }, setPill() {}, log() {},
+    recorder: { status: 'recording', busyWith: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
+    appWindow: { post: m => messages.push(m.updates), reveal() {} }, settingsOpen: () => false,
     updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
+    quitPending: null, quitOnBoot: false, quitGeneration: 0,
+    clearInterval(fn) {
+      if (fn === ctx.quitPending?.timer) return;
+      assert.equal(fn, tick);
+      tick = undefined;
+    },
     setInterval(fn) { assert.equal(tick, undefined); tick = fn; return fn; },
   });
+  for (const event of ['second-instance', 'activate']) {
+    const start = main.indexOf(`app.on('${event}'`);
+    functions.push(main.slice(start).match(/^app[.]on[(][^]*?^  [}][)];/m)[0]);
+  }
   vm.runInContext(functions.join('\n'), ctx);
   assert.equal(ctx.restartForUpdate().ok, false);
-  ready = true;
+  ctx.updater.hasUpdate = () => true;
+  return { ctx, work, quits, messages };
+}
+
+for (const [name, open] of [
+  ['Dock activate', ctx => ctx.app.emit('activate')],
+  ['Second instance', ctx => ctx.app.emit('second-instance', {}, ['app'])],
+  ['Taskbar Settings', ctx => ctx.app.emit('second-instance', {}, ['app'], '', { taskbarAction: 'settings' })],
+]) {
+  test(name + ' while recording keeps the queued restart', () => {
+    const { ctx, work, quits } = restartQueue();
+    ctx.restartForUpdate();
+    open(ctx);
+    assert.equal(ctx.updateView().queued, true);
+    work.length = 0;
+    ctx.updateRestartTimer();
+    assert.deepEqual(quits, ['update']);
+  });
+
+  test(name + ' during the quit wait cancels the queued restart', () => {
+    const { ctx, work, quits } = restartQueue();
+    work[0] = 'export';
+    ctx.recorder.status = 'idle';
+    ctx.restartForUpdate();
+    const late = ctx.updateRestartTimer;
+    ctx.quitPending = { timer: 1 };
+    open(ctx);
+    assert.equal(ctx.quitPending, null);
+    assert.equal(ctx.updateView().queued, false);
+    work.length = 0;
+    late();
+    assert.deepEqual(quits, [], 'a stale tick cannot restart after reopen');
+  });
+}
+
+test('Restart when done waits through recording and processing and rechecks before quitting', () => {
+  const { ctx, work, quits, messages } = restartQueue();
   ctx.publishUpdate();
   assert.equal(messages.at(-1).busy, true);
   ctx.restartForUpdate();
   ctx.restartForUpdate();
   assert.equal(messages.at(-1).queued, true);
+  const tick = ctx.updateRestartTimer;
   tick();
-  work = ['export'];
+  ctx.quitPending = { timer: 1 };
+  ctx.runTask('stop');
+  assert.equal(ctx.quitPending, null, 'taskbar Stop cancels Quit');
+  assert.equal(ctx.updateView().queued, true, 'taskbar Stop keeps Restart when done');
+  assert.deepEqual(work, ['export']);
   tick();
   assert.deepEqual(quits, []);
-  work = [];
+  work.length = 0;
   tick();
   tick();
   assert.deepEqual(quits, ['update']);

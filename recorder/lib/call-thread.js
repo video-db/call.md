@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const { parentPort, workerData } = require('node:worker_threads');
 const { AddonGate, noted } = require('./addon-gate');
 
-const { memory, dataDir, addon, test } = workerData;
+const { memory, dataDir, addon, naming, test } = workerData;
 const fakes = test ? require(test.file)(test) : {}; // tests replace disk operations and add steps
 for (const name of Object.keys(fs)) {
   if (!name.endsWith('Sync') || typeof fs[name] !== 'function') continue;
@@ -20,20 +20,22 @@ for (const name of Object.keys(fs)) {
 }
 
 const F = require('./call-files');
+const store = require('./store');
 const drive = require('./drive');
 const stage = require('./meeting-stage');
 const gate = new AddonGate(memory, { allowed: addon });
 F.useData(dataDir);
+if (naming) store.requireWriters({ throws: naming === 'throw', log: F.note });
 
-parentPort.on('message', async ({ n, name, job, drives }) => {
+parentPort.on('message', async ({ n, name, job, verdict }) => {
   let reply;
   try {
-    drive.adopt(drives); // job.source is an identity the main thread took
+    drive.take(verdict);
     await F.prepare(job);
     reply = { n, value: fakes.steps?.[name] ? fakes.steps[name](job, gate) : F.step(name, job) };
   } catch (error) {
-    reply = { n, error: { message: String(error?.message || error), code: error?.code } };
+    reply = { n, error: { message: String(error?.message || error), code: error?.code, syscall: error?.syscall } };
   }
-  parentPort.postMessage({ ...reply, stages: stage.checked() });
+  parentPort.postMessage({ ...reply, stages: stage.checked(), notes: F.takeNotes() });
 });
-parentPort.postMessage({ ready: true });
+parentPort.postMessage({ ready: true, naming: store.writersRequired() });

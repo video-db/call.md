@@ -17,13 +17,12 @@ function remember(file, value, raw) {
 }
 function witness(value) { return reads.get(value)?.source; }
 function read(file) {
-  const s = stat(file);
-  if (!s) fail('ENOENT');
-  if (!s.isFile() || s.nlink !== 1n) fail('ESTALE');
-  const source = gate.fingerprint(path.dirname(file));
+  // Backup tools give a file a second name (a hard link). Saving replaces the name here, never that one.
+  if (!stat(file)?.isFile()) fail();
   const raw = fs.readFileSync(file, 'utf8');
-  if (source !== gate.fingerprint(path.dirname(file))) fail('ESTALE');
-  return remember(file, JSON.parse(raw), raw);
+  let value;
+  try { value = JSON.parse(raw); } catch { fail(); } // being written by an older version, or damaged
+  return remember(file, value, raw);
 }
 
 const captureKeys = ['meeting_id', 'started_at', 'capture_session_id', 'collection_id'];
@@ -32,7 +31,7 @@ function patch(current, before, after, top = true) {
   const out = { ...current };
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const old = before[key], next = after[key], disk = current[key];
-    if (equal(old, next)) continue;
+    if (equal(old, next) || equal(disk, next)) continue; // the second: an earlier try, or another writer, did the same
     if (top && maps.has(key)) {
       const merged = patch(disk || {}, old || {}, next || {}, false);
       if (Object.keys(merged).length) out[key] = merged;
@@ -51,41 +50,36 @@ function patch(current, before, after, top = true) {
   return out;
 }
 
-function verify(c, file, raw) {
-  gate.check(c);
-  if (raw === null ? stat(file) : fs.readFileSync(file, 'utf8') !== raw) fail();
-}
-
-function publish(c, file, raw, next, validate, intent) {
+function publish(c, file, raw, next, intent) {
   const data = JSON.stringify(next, null, 2) + '\n';
-  const check = () => { verify(c, file, raw); validate?.(c); };
-  check();
-  if (data !== raw) gate.replace(c, file, data, check, c.source, intent);
+  const unchanged = () => { if (raw === null ? stat(file) : fs.readFileSync(file, 'utf8') !== raw) fail(); };
+  unchanged();
+  if (data !== raw) gate.replace(c, file, data, unchanged, intent);
   return remember(file, next, data);
 }
 
 // Decision fields are checked even when the writer doesn't change them.
 // A conflict returns to the caller's local retry, never to remote dispatch.
-function commit(file, value, { base = value, requires = [], strict = false, validate, context, intent } = {}) {
+function commit(file, value, { base = value, requires = [], strict = false, context, intent, claim, person } = {}) {
   const saved = reads.get(base);
-  if (!saved) fail('ESTALE');
+  if (!saved) fail('EINVAL');
   const before = JSON.parse(saved.raw);
   const after = JSON.parse(JSON.stringify(value));
   const id = path.basename(path.dirname(file));
+  if (before.meeting_id && before.meeting_id !== id) fail('EINVAL');
   const run = c => {
-    if (c.source !== saved.source || (before.meeting_id && before.meeting_id !== id)) fail('ESTALE');
     const current = read(file);
     const raw = reads.get(current)?.raw;
     if (!raw || (strict && raw !== saved.raw)) fail();
     for (const key of [...captureKeys, ...requires]) if (!equal(before[key], current[key])) fail();
     const merged = patch(current, before, after);
-    publish(c, file, raw, merged, validate, intent);
+    publish(c, file, raw, merged, intent);
     for (const key of Object.keys(value)) if (!Object.hasOwn(merged, key)) delete value[key];
     Object.assign(value, merged);
     reads.set(value, reads.get(merged));
     return value;
   };
-  return context ? run(context) : gate.withMutation(id, run, saved.source);
+  return context ? run(context) : gate.withMutation(id, run, { ...gate.whoIs(before), source: saved.source, claim, person });
 }
 
 /** What a value was read from, to send with a change made elsewhere; restore() makes a base of it again. */
@@ -96,4 +90,4 @@ function restore(raw, source) {
   return value;
 }
 
-module.exports = { read, witness, commit, publish, base, restore };
+module.exports = { read, remember, witness, commit, publish, base, restore };

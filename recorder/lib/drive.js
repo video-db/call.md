@@ -1,68 +1,44 @@
 'use strict';
 
 /**
- * What a drive can promise about its files. exFAT, FAT32 and some network drives give a file another
- * number when it moves, grows or is mounted again, and keep no permissions of their own. Nothing can
- * be recognised by its number there: calls are saved as up to 2.2.0, and Delete is refused.
+ * Whether file numbers mean something in the calls folder. exFAT, FAT32 and some network drives give a
+ * file another number when it moves, grows or is mounted again, and keep no permissions of their own.
+ * There calls are saved as up to 2.2.0, and Delete is refused.
+ *
+ * There is one answer. The main thread asks, before anything is written, and hands it to the call thread
+ * with every command. It holds as long as the calls folder is the very one it was made for. Without an
+ * answer numbers count for nothing. It never decides whether a call's own record is checked.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { workerData } = require('node:worker_threads');
-const { stat, numberless } = require('./file-id');
+const { stat, identify } = require('./file-id');
 
-// folder -> { dev, steady }. A thread starts with the main thread's answers: both must take the same identities.
-const asked = new Map();
-if (workerData?.callmdDrives) adopt(workerData.callmdDrives);
+let answer = null; // { root, id, steady }
+const idOf = root => identify(fs.lstatSync(root, { bigint: true }));
+
+/** The answer for this folder, or null when there is none for it as it is now. */
+function verdict(root) {
+  return answer?.root === root && answer.id === idOf(root) ? answer : null;
+}
 
 // Another program, such as a virus scanner, can hold a new file for a moment.
 const WAITS_MS = [20, 60, 200, 500, 1000];
-const SHORT_WAITS_MS = [10, 30];
 
-/**
- * Whether files in this folder keep their number and permissions. Tried once per launch and drive, with
- * the moves a guarded save makes. When it can't be tried, the answer is no: calls are saved plainly.
- * This one answers at once, or after 40 ms at most. find() asks first, before anything waits for it.
- */
-function steady(root) {
-  const { dev } = fs.lstatSync(root, { bigint: true });
-  const before = asked.get(root);
-  if (before?.dev === dev) return before.steady;
-  let found = attempt(root);
-  for (const ms of SHORT_WAITS_MS) {
-    if (!found.failed) break;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    found = attempt(root);
+/** Tries the calls folder out, unless that was done. wanted: asked at the end; an answer that comes too late is thrown away. */
+async function ask(root, { log = () => {}, wanted = () => true } = {}) {
+  if (verdict(root)) return;
+  const id = idOf(root);
+  let steady, failed;
+  for (const ms of [0, ...WAITS_MS]) {
+    if (ms) await new Promise(resolve => setTimeout(resolve, ms));
+    try { steady = tryOut(root); break; } catch (error) { failed = String(error.code || error.message); }
   }
-  return keep(root, dev, found);
-}
-
-/** The same, with longer waits that don't block. log is told the answer, once. */
-async function find(root, log = () => {}) {
-  const { dev } = fs.lstatSync(root, { bigint: true });
-  if (asked.get(root)?.dev === dev) return asked.get(root).steady;
-  let found = attempt(root);
-  for (const ms of WAITS_MS) {
-    if (!found.failed) break;
-    await new Promise(resolve => setTimeout(resolve, ms));
-    found = attempt(root);
-  }
-  if (asked.get(root)?.dev === dev) return asked.get(root).steady; // answered meanwhile: one answer per launch
-  log(found.failed ? 'warn' : 'info', 'how calls are saved on this drive', { saves: found.steady ? 'guarded' : 'plain', ...(found.failed && { not_tried: found.failed }) });
-  return keep(root, dev, found);
-}
-
-function attempt(root) {
-  try { return { steady: tryOut(root) }; }
-  catch (error) { return { steady: false, failed: String(error.code || error.message) }; }
-}
-
-function keep(root, dev, { steady: answer }) {
-  asked.set(root, { dev, steady: answer });
-  if (answer) numberless.delete(dev);
-  else numberless.add(dev);
-  return answer;
+  if (!wanted() || verdict(root) || idOf(root) !== id) return;
+  if (steady === undefined) log('warn', 'could not try out how calls are saved on this drive', { saves: 'plain', error: failed });
+  else log('info', 'how calls are saved on this drive', { saves: steady ? 'guarded' : 'plain' });
+  answer = steady === undefined ? null : { root, id, steady };
 }
 
 // As long as the two names of a real stage: on FAT32 a longer name can need another place in the folder's
@@ -70,6 +46,7 @@ function keep(root, dev, { steady: answer }) {
 const SHORT = '.callmd-test-';
 const LONG = '.callmd-drive-try-' + '0'.repeat(60) + '-';
 
+/** Whether files here keep their number and permissions, through the moves a guarded save makes. Throws when it can't be tried. */
 function tryOut(root) {
   const nonce = randomUUID();
   const dir = path.join(root, SHORT + nonce), moved = path.join(root, LONG + nonce);
@@ -106,13 +83,4 @@ function keepsModes(dir) {
   return kept;
 }
 
-/** Answers another thread of this launch already has. */
-function adopt(answers) {
-  for (const [root, answer] of answers) {
-    asked.set(root, answer);
-    if (answer.steady) numberless.delete(answer.dev);
-    else numberless.add(answer.dev);
-  }
-}
-
-module.exports = { steady, find, adopt, answers: () => [...asked] };
+module.exports = { verdict, ask, tryOut, handOver: () => answer, take: given => { answer = given; } };

@@ -9,13 +9,22 @@ const { spawnSync } = require('node:child_process');
 const Gate = require('../lib/meeting-guard');
 const Claim = require('../lib/recording-owner');
 const Info = require('../lib/meeting-info');
+const drive = require('../lib/drive');
+const { stat, identify } = require('../lib/file-id');
 const { CallLog } = require('../lib/call-log');
 
 const T0 = Date.parse('2026-01-01T10:10:00Z');
 
+/** The app's own question about this drive, asked and answered at once. steady: another answer than the real one. */
+function tryNow(calls, steady = drive.tryOut(fs.realpathSync.native(calls))) {
+  const root = fs.realpathSync.native(calls);
+  drive.take({ root, id: identify(stat(root)), steady });
+}
+
 function folders() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'calls-'));
   process.env.CALL_MD_MEETINGS_DIR = root;
+  tryNow(root);
   return { root: fs.realpathSync.native(root), data: fs.mkdtempSync(path.join(os.tmpdir(), 'data-')) };
 }
 
@@ -29,13 +38,19 @@ function record(id, { events = TALK, info = {} } = {}) {
   let log, claim, source;
   const dir = Gate.claimNew(id, c => {
     claim = Claim.begin(c, row);
-    log = new CallLog(c.dir, c.source);
+    log = new CallLog(c, () => row);
     source = c.source;
     return c.dir;
   });
   for (const event of [{ t: 'started', ts: T0 }, ...events]) log.append(JSON.stringify(event));
   return { id, dir, log, claim, source, job: { id, source, session: row.capture_session_id, started: row.started_at },
     file: name => path.join(dir, name), read: () => Info.read(path.join(dir, 'info.json')), text: name => fs.readFileSync(path.join(dir, name), 'utf8') };
+}
+
+/** What a step has to know of a call, from its folder as it is now. */
+function jobOf(id) {
+  const dir = path.join(process.env.CALL_MD_MEETINGS_DIR, id);
+  return { id, source: Gate.fingerprint(dir), ...Gate.whoIs(Info.read(path.join(dir, 'info.json'))) };
 }
 
 const END_SEC = 60;
@@ -51,8 +66,8 @@ function finishing(call) {
 function other(script, { data, timeout = 20000, env = {} } = {}) {
   const home = data || fs.mkdtempSync(path.join(os.tmpdir(), 'other-'));
   const code = `const fs = require('node:fs'), path = require('node:path'), F = require('./call-files'), Gate = require('./meeting-guard'), Claim = require('./recording-owner'), Info = require('./meeting-info');
-    F.useData(${JSON.stringify(home)}); ${script}`;
+    F.useData(${JSON.stringify(home)}); require(${JSON.stringify(__filename)}).tryNow(process.env.CALL_MD_MEETINGS_DIR); ${script}`;
   return spawnSync(process.execPath, ['-e', code], { cwd: path.join(__dirname, '../lib'), env: { ...process.env, CALL_MD_DEV: '1', HOME: home, CALL_MD_DATA: home, ...env }, encoding: 'utf8', timeout });
 }
 
-module.exports = { T0, TALK, END_SEC, ending, folders, line, record, finishing, other };
+module.exports = { T0, TALK, END_SEC, ending, tryNow, folders, line, record, jobOf, finishing, other };

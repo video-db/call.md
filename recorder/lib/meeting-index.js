@@ -32,28 +32,26 @@ function upsert(text, entry) {
 }
 
 /**
- * Adds or renews the row, reads it back, then clears the mark. source: the call's own folder.
- * True when the row is there, false when the call is no longer this one. Throws while the list or
- * the call is held, and then the mark stays.
+ * Adds or renews the row, reads it back, then clears the mark. job: { id, source, session, started }.
+ * True when the row is there, false when the call has not ended. Throws for another call, and while the
+ * list or the call is held. Then the mark stays.
  */
-function addRow(id, source) {
-  return Gate.withIndex(id, c => {
-    if (!c.source || c.target || c.source !== source) return false;
-    Gate.check(c);
+function addRow(job) {
+  return Gate.withIndex(job.id, c => {
     const file = path.join(c.dir, 'info.json');
     const info = Info.read(file);
     if (info.status === 'recording' || !info.ended_at) return false;
     // Strict: a list that can't be read is left alone, never written again as if it were empty.
     Gate.updateIndexLocked(c, text => upsert(text, {
       date: T.isoDate(new Date(info.started_at)), name: info.title,
-      path: id, duration: T.formatDuration(info.duration_sec),
+      path: job.id, duration: T.formatDuration(info.duration_sec),
     }));
     if (info.index_pending) {
       const { index_pending, ...rest } = info;
       Info.commit(file, rest, { base: info, context: c });
     }
     return true;
-  });
+  }, job);
 }
 
 module.exports = { addRow, upsert };

@@ -56,7 +56,7 @@ function useProfile(dataDir) {
     const real = fs.realpathSync.native(dataDir);
     own.profile = short(real);
     // Two computers can have the same path. Without a steady number the folder stays unknown, so it matches no other.
-    if (!drive.steady(real)) return;
+    if (!drive.tryOut(real)) return;
     const [, number, birth] = fingerprint(real).split(':'); // the drive's number can change with a restart
     own.folder = short(number + ':' + birth);
   } catch {
@@ -154,6 +154,12 @@ async function investigateLocks(dirs) {
   await Promise.all(dirs.map(holderOf).filter(Boolean).map(investigate));
 }
 
+/** Whether another process of this computer holds this lock and isn't proved dead, from what is known now. */
+function heldElsewhere(dir) {
+  const text = holderOf(dir), made = text && parse(text);
+  return Boolean(made && made.run !== own.run && thisComputer(made) && judge(text) !== DEAD);
+}
+
 const pending = new Set();
 /**
  * Removes a holder and its lock folder. The holder's name is used once, so the folder needs no other
@@ -206,11 +212,14 @@ function acquire(dir) {
   const record = { dir: temp, child };
   try {
     fs.writeFileSync(path.join(temp, child), '', { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temp, dir);
+    // Some drives report an error for a move they have made. Then this is our lock all the same.
+    try { fs.renameSync(temp, dir); }
+    catch (error) { if (!stat(path.join(dir, child))) throw error; }
     record.dir = dir;
     return () => finish(record);
   } catch {
     finish(record);
+    finish({ dir, child }); // only ours goes: its name was used once
     fail();
   }
 }
@@ -221,4 +230,4 @@ function threadEnded(id) {
 }
 
 module.exports = { stat, stamp, fingerprint, fail, token, parse, judge, abandoned, investigate, investigateLocks, holderOf,
-  prepare, acquire, learn, holder, useProfile, threadEnded, DEAD, ALIVE, UNKNOWN };
+  heldElsewhere, prepare, acquire, learn, holder, useProfile, threadEnded, DEAD, ALIVE, UNKNOWN };

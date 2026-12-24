@@ -4,9 +4,11 @@
  * Everything written into a call's folder once its recording has ended. It runs in the call thread
  * (call-thread.js), or on the main thread when no thread can start.
  *
- * Each step is told which call it is for: { id, source, session, started }. source is the call's
- * original folder. When the folder or the recording in it is another one by the time the step runs,
- * it writes nothing and answers false. A step throws while a file is held, and can be tried again.
+ * Each step is told which call it is for: { id, source, session, started }. source is the identity its
+ * folder had; session and started are null when its record has none. When the call is really gone, or
+ * another recording is in its folder, a step writes nothing and answers false. In every other case where it can't do its work it throws, and
+ * can be tried again: a file that is held, or that can't be found for a moment, is never taken for a
+ * missing or an empty one. Trying again never does a part twice.
  */
 
 const fs = require('node:fs');
@@ -17,6 +19,7 @@ const Claim = require('./recording-owner');
 const { addRow } = require('./meeting-index');
 const { prepareStages } = require('./meeting-stage');
 const lock = require('./meeting-lock');
+const { readText, missingFor } = require('./file-id');
 const P = require('./paths');
 const store = require('./store');
 const T = require('./transcript');
@@ -24,34 +27,76 @@ const md = require('./export-md');
 const { computeMetrics, mutedSpansFrom } = require('./coach');
 
 const EVENTS = 'events.jsonl';
+const { O_APPEND, O_WRONLY, O_NOFOLLOW = 0 } = fs.constants;
+const LOG_FLAGS = O_APPEND | O_WRONLY | O_NOFOLLOW; // never makes one
 
-/** Whether a folder or a recording in it is gone, not only held. */
-function replaced(error) {
-  return error.code === 'ENOENT' || error.code === 'ESTALE';
+/** What the system answered while a file was in the way, as something to try again. */
+function busy(error) {
+  if (error.code === 'EBUSY' || !(error.syscall || ['ENOENT', 'ESTALE'].includes(error.code))) return error;
+  return Object.assign(new Error('The call is held: ' + error.message, { cause: error }), { code: 'EBUSY', system: error.code });
 }
 
-function sameCall(job, info) {
-  return (info.meeting_id == null || info.meeting_id === job.id) &&
-    (job.session === undefined || (info.capture_session_id ?? null) === (job.session ?? null)) &&
-    (job.started === undefined || info.started_at === job.started);
+const refuse = message => { throw Object.assign(new Error(message), { code: 'EINVAL' }); };
+const wait = message => { throw Object.assign(new Error(message), { code: 'EBUSY' }); };
+
+let notes = []; // for the app's log: no names, no words
+function note(text, detail) {
+  if (!notes.some(one => one.text === text)) notes.push({ text, detail });
 }
 
-/** Runs a step on the original call, under its lock. */
-function onCall(job, run) {
-  if (!job.source) throw Object.assign(new Error('A call step needs its folder'), { code: 'EINVAL' });
-  try {
-    return Gate.withMutation(job.id, c => {
-      const info = Info.read(path.join(c.dir, 'info.json'));
-      return sameCall(job, info) ? run(c, info) : false;
-    }, job.source);
-  } catch (error) {
-    if (replaced(error)) return false;
-    throw error;
+/** The answer of a step: false when it is another call, or when this one is really gone. */
+function answerOf(job, run) {
+  try { return run(); }
+  catch (error) {
+    if (error.code === 'EANOTHER' || (error.code === 'ENOENT' && Gate.gone(job.id))) return false;
+    throw busy(error);
   }
 }
 
-function put(c, name, text) {
-  Gate.replace(c, path.join(c.dir, name), text, () => Gate.check(c));
+const numbers = new Map(); // call -> another number its folder got while it is the same call
+/** Runs a step on the call, under its lock. */
+function onCall(job, run, { person } = {}) {
+  return answerOf(job, () => Gate.withMutation(job.id, c => {
+    if (c.steady && job.source && c.source !== job.source && numbers.get(job.id) !== c.source) {
+      numbers.set(job.id, c.source);
+      note('a call\'s folder has another number than before');
+    }
+    return run(c, Info.read(path.join(c.dir, 'info.json')));
+  }, { ...job, person }));
+}
+
+// ------------------------------------------------------------------ files
+
+const SPOKEN = /^\*\*\[([\d:]+)\] .*?:\*\* /gm;
+/** The spoken lines a transcript has, and the second of the last one. */
+function spokenIn(text) {
+  const clocks = [...(text ?? '').matchAll(SPOKEN)].map(found => found[1].split(':').reduce((sum, part) => sum * 60 + Number(part), 0));
+  return { lines: clocks.length, lastSec: Math.max(0, ...clocks) };
+}
+
+const FROM_LOG = new Set(['transcript.md', 'metrics.md', 'coach-review.md']);
+/**
+ * The one way a file of a call is written.
+ * log: a file built from the log is only written when the log was there and read, and never when it has
+ * fewer spoken lines than the transcript already has: nothing the app does makes a call shorter, so then
+ * the log has lost some. The files stay as they are, and the step goes on. Answers whether it was written.
+ * was: a file the person may have open is only written when it still is what the new text was made from.
+ */
+function put(c, name, text, { log, was } = {}) {
+  if (FROM_LOG.has(name)) {
+    if (!log) refuse(name + ' is only written from the log');
+    if (log.text === null) wait('The log is missing');
+    const had = spokenIn(textOf(c, 'transcript.md')).lines, has = log.segments.length;
+    if (has < had) {
+      note('a call\'s files were kept: its log has fewer lines than its transcript', { log: has, transcript: had });
+      return false;
+    }
+  }
+  if (name === 'summary.md' && was === undefined) refuse('summary.md is only written over the text it was made from');
+  Gate.replace(c, path.join(c.dir, name), text, () => {
+    if (was !== undefined && textOf(c, name) !== was) wait('The file was changed meanwhile');
+  });
+  return true;
 }
 
 function commit(c, base, next, options) {
@@ -59,26 +104,50 @@ function commit(c, base, next, options) {
 }
 
 function textOf(c, name) {
-  try { return fs.readFileSync(path.join(c.dir, name), 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  return readText(path.join(c.dir, name));
 }
 
-/** The events, read strictly: a log that is held is not an empty call. */
-function eventsOf(c) {
-  const text = textOf(c, EVENTS) ?? '';
+/** The log. text is null when it is missing: that is never the same as a call without events. */
+function logOf(c, info, more = []) {
+  const text = textOf(c, EVENTS);
   const events = [];
-  for (const line of text.split('\n')) {
+  for (const line of (text ?? '').split('\n')) {
     try { if (line.trim()) events.push(JSON.parse(line)); } catch { /* cut short by a crash */ }
   }
-  return { text, events };
+  events.push(...more);
+  return { text, events, segments: T.segmentsFrom(events, Date.parse(info.started_at)) };
+}
+/** For a change to a call that has ended: its log has to be there, and a new one is never started. */
+function wholeLog(c, info, more) {
+  const log = logOf(c, info, more);
+  if (log.text === null) wait('The log is missing');
+  return log;
 }
 
-/** Adds lines to the log. A last line cut short stays on a line of its own. */
+let logWaitMs;
+const LOOKS = 5;
+/** To finish a call: a log that is missing is looked for again and again first. After that its call is finished without it. */
+function logToFinish(c, info) {
+  const log = logOf(c, info);
+  if (log.text !== null) return log;
+  const missing = missingFor(path.join(c.dir, EVENTS));
+  if (!missing || missing.looks < LOOKS || missing.ms < logWaitMs) wait('The log is missing');
+  note('a call is finished without its log');
+  return log;
+}
+
+/** Adds lines to the log, as a step's last work on it. A last line cut short stays on a line of its own. */
 function addEvents(c, text, events) {
-  Gate.check(c);
-  const file = path.join(c.dir, EVENTS);
-  const lines = events.map(event => JSON.stringify(event) + '\n').join('');
-  fs.appendFileSync(file, (text && !text.endsWith('\n') ? '\n' : '') + lines, { mode: store.FILE_MODE, flush: true });
+  const lines = (text && !text.endsWith('\n') ? '\n' : '') + events.map(event => JSON.stringify(event) + '\n').join('');
+  // Opened first, then checked: whatever comes into the folder's place meanwhile doesn't get them.
+  const fd = fs.openSync(path.join(c.dir, EVENTS), LOG_FLAGS);
+  try {
+    Gate.check(c);
+    fs.writeFileSync(fd, lines, { flush: true });
+  } catch (error) {
+    // Refused after the lines were in: adding them again would double them.
+    if (textOf(c, EVENTS) !== text + lines) throw error;
+  } finally { fs.closeSync(fd); }
 }
 
 function transcript(info, segments, durationSec = Number(info.duration_sec) || 0) {
@@ -88,56 +157,80 @@ function transcript(info, segments, durationSec = Number(info.duration_sec) || 0
 // ------------------------------------------------------------------ the list
 
 let hintFile = null;
-/** The calls whose row in index.md may still wait. Only a hint for the next launch: the mark in the call is the truth. */
+const hintChanges = new Map(); // not saved yet
+/** The calls whose row in index.md may still wait. Only a hint for the next launch: the mark in the call is the truth. Throws while it is held. */
 function hinted() {
-  const ids = hintFile && store.readJson(hintFile, null)?.ids;
-  return Array.isArray(ids) ? ids.filter(P.isMeetingId) : [];
+  let ids = [];
+  const text = hintFile && readText(hintFile);
+  try { ids = JSON.parse(text || 'null')?.ids; } catch { /* damaged: those rows wait until their call is next worked on */ }
+  const all = new Set(Array.isArray(ids) ? ids.filter(P.isMeetingId) : []);
+  for (const [id, on] of hintChanges) all[on ? 'add' : 'delete'](id);
+  return [...all];
 }
 function hint(id, on) {
   if (!hintFile) return;
-  const ids = hinted();
-  if (ids.includes(id) === on) return;
-  try { store.writeJson(hintFile, { ids: on ? [...ids, id] : ids.filter(other => other !== id) }); }
-  catch { /* the row then waits until the call is next worked on */ }
+  hintChanges.set(id, on);
+  try {
+    store.writeJson(hintFile, { ids: hinted() });
+    hintChanges.clear();
+  } catch { /* goes with the next one */ }
 }
 
 /** The call's row in index.md. */
 function row(job) {
-  const done = addRow(job.id, job.source);
-  hint(job.id, false);
+  const done = answerOf(job, () => addRow(job));
+  if (done || Gate.gone(job.id)) hint(job.id, false);
   return done;
 }
 
 /** At launch: a row an earlier launch could not add. */
 function waitingRow({ id }) {
-  let source;
-  try { source = lock.fingerprint(path.join(P.meetingsRoot(), id)); }
-  catch (error) { if (!replaced(error)) throw error; hint(id, false); return false; }
-  return row({ id, source });
+  let source, info;
+  try {
+    source = Gate.look(id);
+    info = Info.read(path.join(P.meetingsRoot(), id, 'info.json'));
+  } catch (error) {
+    if (!Gate.gone(id)) throw busy(error);
+    hint(id, false);
+    return false;
+  }
+  return row({ id, source, ...Gate.whoIs(info) });
 }
 
 // ------------------------------------------------------- finish and recover
 
+const begun = new Set(); // calls this launch has started to finish: a try can fail after its record was saved
 /** The files of a call that has ended, and the one record that says so. Everything is under one lock, so a crash leaves all of it to do again. */
-function finishLocked(c, info, { claim, ended, exported, page, text, events, endedAt }) {
+function finishLocked(c, info, { ended, exported, page, log, endedAt }) {
+  begun.add(c.id);
   const startedAt = Date.parse(info.started_at);
   const durationSec = ended.duration_sec;
-  const segments = T.segmentsFrom(events, startedAt);
-  const metrics = computeMetrics(segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(events, startedAt, endedAt) });
+  const { events, segments } = log;
   const meta = { title: info.title, startedAt, durationSec, attendees: info.attendees || [], recordingPending: true };
-  put(c, 'transcript.md', transcript(info, segments, durationSec));
-  put(c, 'metrics.md', md.renderMetricsMarkdown(meta, metrics));
-  if (textOf(c, 'summary.md') === null) put(c, 'summary.md', md.renderSummaryMarkdown(meta));
+  if (log.text !== null && put(c, 'transcript.md', transcript(info, segments, durationSec), { log })) {
+    const metrics = computeMetrics(segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(events, startedAt, endedAt) });
+    put(c, 'metrics.md', md.renderMetricsMarkdown(meta, metrics), { log });
+  }
+  if (textOf(c, 'summary.md') === null) put(c, 'summary.md', md.renderSummaryMarkdown(meta), { was: null });
   hint(c.id, true);
   const next = { ...info, ...ended, status: 'processing', index_pending: true };
   next.export ||= exported;
   if (page) next.page_pending ||= {};
   // Written last: until the record says "processing", the next launch finishes this call from its events.
-  const saved = commit(c, info, next, claim && { validate: ctx => Claim.verify(ctx, claim) });
-  if (claim) {
-    try { Claim.release(c, claim); } catch { /* the next launch removes it: its call is finished */ }
+  const saved = commit(c, info, next);
+  if (c.claim) {
+    try { Claim.release(c, c.claim); } catch { /* the next launch removes it: its call is finished */ }
   }
+  begun.delete(c.id);
   return { info: saved, speech: speechOf(segments) };
+}
+
+/** The call was finished before this step. When that was an earlier try of it, the answer is the same as that one's. */
+function finishedBefore(c, info) {
+  if (!begun.has(c.id)) return { info, already: true };
+  const speech = speechOf(logOf(c, info).segments);
+  begun.delete(c.id);
+  return { info, speech };
 }
 
 function speechOf(segments) {
@@ -149,11 +242,10 @@ function speechOf(segments) {
 /** After Stop. "ended" is in the log already. */
 function finish(job) {
   return onCall(job, (c, info) => {
-    if (info.status !== 'recording') return { info, already: true };
-    Claim.verify(c, job.claim);
-    const { events } = eventsOf(c);
-    if (!events.some(event => event?.t === 'ended')) throw Object.assign(new Error('The recording has not ended'), { code: 'EINVAL' });
-    return finishLocked(c, info, { ...job, events, endedAt: Date.parse(job.ended.ended_at) });
+    if (info.status !== 'recording') return finishedBefore(c, info);
+    const log = logToFinish(c, info);
+    if (log.text !== null && !log.events.some(event => event?.t === 'ended')) refuse('The recording has not ended');
+    return finishLocked(c, info, { ...job, log, endedAt: Date.parse(job.ended.ended_at) });
   });
 }
 
@@ -163,26 +255,31 @@ function finish(job) {
  */
 function recover(job) {
   return onCall(job, (c, info) => {
-    const claim = Claim.leftBehind(c, info);
-    if (claim === undefined) return Claim.read(c) === null ? { held: true, again: Claim.restLeft(c) } : { held: true };
-    Gate.sweepStages(c.id, c.source);
+    const { over, claim, again } = Claim.leftBehind(c, info);
+    if (!over) return again ? { held: true, again } : { held: true };
+    c.claim = claim;
+    sweepUp(c);
     if (info.status !== 'recording') {
       if (claim) Claim.release(c, claim);
       Claim.dropProof(c.id);
-      return { info, already: true };
+      return finishedBefore(c, info);
     }
-    const { text, events } = eventsOf(c);
+    const log = logToFinish(c, info);
+    const { text, events } = log;
     const startedAt = Date.parse(info.started_at);
-    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) ? Math.max(t, e.ts) : t), startedAt);
+    // The end an earlier try wrote for a crash has that try's time, not the recording's.
+    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' ? Math.max(t, e.ts) : t),
+      // A log that lost lines ends too early: the call lasted at least until the last line its transcript has.
+      startedAt + spokenIn(textOf(c, 'transcript.md')).lastSec * 1000);
     // A stop that wrote its "ended" line before it was cut off keeps it: one "ended" per meeting.
     const last = events.findLast(e => e?.t === 'ended');
     const durationSec = last && Number.isFinite(Number(last.duration_sec)) ? Number(last.duration_sec) : Math.max(0, Math.round((lastTs - startedAt) / 1000));
-    if (!last) {
+    if (!last && text !== null) {
       const event = { ts: Date.now(), t: 'ended', reason: 'interrupted', duration_sec: durationSec };
       addEvents(c, text, [event]);
       events.push(event);
     }
-    const done = finishLocked(c, info, { ...job, claim, events, endedAt: lastTs,
+    const done = finishLocked(c, info, { ...job, log, endedAt: lastTs,
       ended: { ended_at: new Date(lastTs).toISOString(), duration_sec: durationSec } });
     Claim.dropProof(c.id);
     return done;
@@ -195,11 +292,9 @@ function recover(job) {
 function event(job) {
   return onCall(job, (c, info) => {
     if (job.onlyIf && info.export?.status !== job.onlyIf) return true;
-    const { text, events } = eventsOf(c);
-    addEvents(c, text, [job.event]);
-    if (job.event.t === 'transcript' && info.status !== 'recording') {
-      put(c, 'transcript.md', transcript(info, T.segmentsFrom([...events, job.event], Date.parse(info.started_at))));
-    }
+    const log = wholeLog(c, info, [job.event]);
+    if (job.event.t === 'transcript' && info.status !== 'recording') put(c, 'transcript.md', transcript(info, log.segments), { log });
+    addEvents(c, log.text, [job.event]); // last: until the line is in the log, all of this is done again
     return true;
   });
 }
@@ -208,21 +303,20 @@ function event(job) {
 function fill(job) {
   return onCall(job, (c, info) => {
     const startedAt = Date.parse(info.started_at);
-    const { text, events } = eventsOf(c);
+    const { text, events } = wholeLog(c, info);
     const lines = job.words ? T.headLines(job.words, events, startedAt) : [];
     const keyOf = e => `${e.start}|${e.end}|${e.text}`;
     const had = new Set(events.filter(e => e?.filled).map(keyOf));
     const add = lines.filter(line => !had.has(keyOf(line)));
     // A tail without its newline is a line cut short. Refuse: the boundary is unknown.
-    if (add.length && text && !text.endsWith('\n')) throw Object.assign(new Error('The log does not end at a line'), { code: 'EINVAL' });
+    if (add.length && text && !text.endsWith('\n')) refuse('The log does not end at a line');
     if (add.length) addEvents(c, text, add);
     if (lines.length) {
       // What counts is what is in the file now.
-      const now = eventsOf(c).events;
-      const saved = new Set(now.filter(e => e?.filled).map(keyOf));
-      if (!lines.every(line => saved.has(keyOf(line)))) throw Object.assign(new Error('The filled lines were not all saved'), { code: 'EINVAL' });
-      const segments = T.segmentsFrom(now, startedAt);
-      if (segments.length) put(c, 'transcript.md', transcript(info, segments));
+      const now = wholeLog(c, info);
+      const saved = new Set(now.events.filter(e => e?.filled).map(keyOf));
+      if (!lines.every(line => saved.has(keyOf(line)))) refuse('The filled lines were not all saved');
+      put(c, 'transcript.md', transcript(info, now.segments), { log: now });
     }
     return { info: commit(c, info, { ...info, transcript_head: { at: new Date().toISOString(), lines: lines.length } }), lines: lines.length };
   });
@@ -254,24 +348,30 @@ function rename(job) {
       next.page_pending = info.page_pending || {};
     }
     return { info: commit(c, info, next), video: follow && video ? video : null, page };
-  });
+  }, { person: true });
 }
 
 /** A name written from the transcript, while the call still has the one it replaces. */
 function autoTitle(job) {
   return onCall(job, (c, info) => {
-    if (info.title !== job.was || info.title_source !== job.wasSource) return false;
-    const { events } = eventsOf(c);
-    const saved = commit(c, info, { ...info, title: job.title, title_was: info.title, title_source: 'ai', title_revision: job.titleRevision });
-    put(c, 'transcript.md', transcript(saved, T.segmentsFrom(events, Date.parse(saved.started_at))));
-    return { info: saved };
+    const log = wholeLog(c, info);
+    const titled = title => put(c, 'transcript.md', transcript({ ...info, title }, log.segments), { log });
+    if (job.titleRevision && info.title_revision === job.titleRevision) return { info }; // saved by an earlier try
+    if (info.title !== job.was || info.title_source !== job.wasSource) {
+      // The person named it between two tries: the transcript goes back to their name.
+      if (info.title !== job.title && textOf(c, 'transcript.md')?.startsWith('# Transcript: ' + job.title + '\n')) titled(info.title);
+      return false;
+    }
+    titled(job.title);
+    // Last: until the record has the new title, all of this is done again.
+    return { info: commit(c, info, { ...info, title: job.title, title_was: info.title, title_source: 'ai', title_revision: job.titleRevision }) };
   });
 }
 
 /** One of the call's small state files: summary.json, coach.json, actions.json, delivery-tokens.json. */
 const STATES = new Set(['summary.json', 'coach.json', 'actions.json', 'delivery-tokens.json']);
 function state(job) {
-  if (!STATES.has(job.name)) throw Object.assign(new Error('Not a state file: ' + job.name), { code: 'EINVAL' });
+  if (!STATES.has(job.name)) refuse('Not a state file: ' + job.name);
   return onCall(job, c => { put(c, job.name, JSON.stringify(job.value, null, 2) + '\n'); return true; });
 }
 
@@ -284,7 +384,7 @@ function link(job) {
     const next = /^\*\*Recording:\*\*.*$/m.test(text)
       ? text.replace(/^\*\*Recording:\*\*.*$/m, () => line)
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, (duration) => `${duration}\n${line}`);
-    if (next !== text) put(c, 'summary.md', next);
+    if (next !== text) put(c, 'summary.md', next, { was: text });
     return true;
   });
 }
@@ -295,9 +395,13 @@ function summary(job) {
   return onCall(job, (c, info) => {
     const generated = SUMMARY.summaryMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec: info.duration_sec, attendees: info.attendees,
       playerUrl: info.export?.player_url, recordingPending: info.export?.status !== 'ready' }, job.summary);
-    const merged = SUMMARY.mergeSummaryMarkdown(textOf(c, 'summary.md') ?? '', generated);
-    if (merged === null) return { kept: true };
-    put(c, 'summary.md', merged);
+    const was = textOf(c, 'summary.md'), text = was ?? '';
+    const merged = SUMMARY.mergeSummaryMarkdown(text, generated);
+    if (merged === null) {
+      const hash = SUMMARY.summaryBodyHash(generated);
+      return SUMMARY.summaryBodyHash(text) === hash ? { hash } : { kept: true }; // the same: written by an earlier try
+    }
+    put(c, 'summary.md', merged, { was });
     return { hash: SUMMARY.summaryBodyHash(merged) };
   });
 }
@@ -306,39 +410,49 @@ function summary(job) {
 function review(job) {
   const R = require('./review');
   return onCall(job, (c, info) => {
-    const { name, text, model } = R.reviewFile(c.dir, { ...job.options, info: job.info ?? info });
-    put(c, name, text);
-    return { md: path.join(P.meetingDir(null, c.id), name), model };
+    const log = wholeLog(c, info);
+    const { name, text, model } = R.reviewFile(c.dir, { ...job.options, info: job.info ?? info, read: readText });
+    const written = put(c, name, text, { log });
+    return { md: path.join(P.meetingDir(null, c.id), name), title: model.title, written };
   });
 }
 
+function sweepUp(c) {
+  if (!Gate.sweepStages(c.id)) note('a damaged unfinished save was left in the calls folder');
+}
 /** What a crash left beside the call's files. */
 function sweep(job) {
-  return onCall(job, c => Gate.sweepStages(c.id, c.source));
+  return onCall(job, c => { sweepUp(c); return true; });
 }
 
 const STEPS = { finish, recover, row, waitingRow, event, fill, change, rename, autoTitle, state, link, summary, review, sweep };
 
-/** Asks what only the system can say, before a step and outside every lock. */
+/** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
 async function prepare(job) {
-  let root;
-  try { root = fs.realpathSync.native(P.userPath(P.meetingsRoot())); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  await prepareStages(root);
+  try { await prepareStages(fs.realpathSync.native(P.userPath(P.meetingsRoot()))); } catch { /* no calls folder yet */ }
   await Gate.investigate(job.id);
   const owner = Claim.ownerOf(path.join(P.meetingsRoot(), job.id));
   if (owner) await lock.investigate(owner);
 }
 
 function step(name, job) {
-  if (!Object.hasOwn(STEPS, name)) throw Object.assign(new Error('Unknown call step: ' + name), { code: 'EINVAL' });
+  if (!Object.hasOwn(STEPS, name)) refuse('Unknown call step: ' + name);
   return STEPS[name](job);
 }
 
-/** dataDir: this profile's data folder. */
-function useData(dataDir) {
+/** dataDir: this profile's data folder. waitMs: how long a missing log is looked for (tests). */
+function useData(dataDir, waitMs = 20000) {
+  logWaitMs = waitMs;
   hintFile = path.join(dataDir, 'index-pending.json');
+  hintChanges.clear();
   Claim.useProofs(dataDir);
 }
 
-module.exports = { step, prepare, useData, waiting: hinted, STEPS: Object.keys(STEPS) };
+/** What the steps so far have to say in the app's log. */
+function takeNotes() {
+  const taken = notes;
+  notes = [];
+  return taken;
+}
+
+module.exports = { note, takeNotes, step, prepare, useData, waiting: hinted, STEPS: Object.keys(STEPS) };

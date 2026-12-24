@@ -10,23 +10,66 @@ const path = require('node:path');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
 const store = require('./store');
-const { sameRecorded } = require('./file-id');
-const { token, abandoned, stat, fail } = require('./meeting-lock');
+const { absent, missingFor, readText } = require('./file-id');
+const lock = require('./meeting-lock');
+const { token, stat, fail } = lock;
 
+const file = c => path.join(c.dir, Gate.RECORDING);
+
+/** The claim's text, or null when there really is none. Throws while it is held: then somebody may be recording. */
 function read(c) {
-  const file = path.join(c.dir, Gate.RECORDING);
-  const s = stat(file);
-  if (!s) return null;
-  if (!s.isFile() || s.nlink !== 1n) fail();
-  return fs.readFileSync(file, 'utf8');
+  const s = stat(file(c));
+  if (s && !s.isFile()) fail();
+  return readText(file(c));
+}
+
+/** What the claim says, or null when it was read and is damaged: cut short by a power cut, or not a claim. */
+function parse(text) {
+  try {
+    const made = JSON.parse(text);
+    return made && typeof made === 'object' && typeof made.owner === 'string' && lock.parse(made.owner) ? made : null;
+  } catch { return null; }
 }
 
 /** The claim comes before the record, so a call that says it is recording has one. */
 function begin(c, info) {
-  const claim = JSON.stringify({ owner: token(), source: c.source, id: c.id, started: info.started_at, session: info.capture_session_id });
-  fs.writeFileSync(path.join(c.dir, Gate.RECORDING), claim, { mode: 0o600, flag: 'wx', flush: true });
-  Info.publish(c, path.join(c.dir, 'info.json'), null, info, () => verify(c, claim));
-  return claim;
+  c.claim = JSON.stringify({ owner: token(), source: c.source, id: c.id, started: info.started_at, session: info.capture_session_id });
+  write(c, c.claim);
+  Info.publish(c, path.join(c.dir, 'info.json'), null, info);
+  return c.claim;
+}
+
+/**
+ * While this process records the call: when either the claim or the record is really gone and the other one
+ * is this call's, the lost one is written again from memory. Throws in every other case. The call's folder
+ * is never made again, and a call that is being deleted gets nothing.
+ */
+function mend({ id, who, claim }, info) {
+  Gate.withRepair(id, c => {
+    const record = path.join(c.dir, 'info.json'), lost = read(c) === null;
+    if (lost === absent(record)) fail();
+    if (lost) {
+      if (Gate.compare(id, who, Info.read(record)) !== 'same') fail();
+      return write(c, claim);
+    }
+    c.claim = claim;
+    c.fresh = true; // the claim alone says whose folder it is
+    Info.publish(c, record, null, info);
+  }, who);
+}
+
+/** Whole or not at all, where the drive can rename a file. The folder was just made, so nothing is in the way. */
+function write(c, claim) {
+  const options = { mode: 0o600, flag: 'wx', flush: true };
+  const temp = Gate.tempName(c, c.dir);
+  try {
+    fs.writeFileSync(temp, claim, options);
+    fs.renameSync(temp, file(c));
+  } catch {
+    try { fs.unlinkSync(temp); } catch { /* swept with the call's other leftovers */ }
+    if (stat(file(c))) return verify(c, claim);
+    fs.writeFileSync(file(c), claim, options);
+  }
 }
 
 function verify(c, claim) {
@@ -35,7 +78,7 @@ function verify(c, claim) {
 
 function release(c, claim) {
   verify(c, claim);
-  fs.unlinkSync(path.join(c.dir, Gate.RECORDING));
+  fs.unlinkSync(file(c));
 }
 
 // Up to 2.2.0 a recording had no claim, but the app wrote which call it was recording into
@@ -45,53 +88,74 @@ function release(c, claim) {
 let proofFile = null;
 const PROOFS = 20;
 const useProofs = dataDir => { proofFile = path.join(dataDir, 'left-recording.json'); };
+/** Throws while the file is held: an unread proof is not a missing one. */
 function proofs() {
-  const calls = proofFile && store.readJson(proofFile, null)?.calls;
-  return Array.isArray(calls) ? calls : [];
+  const text = proofFile && readText(proofFile);
+  try {
+    const calls = JSON.parse(text || 'null')?.calls;
+    return Array.isArray(calls) ? calls.filter(p => p && typeof p === 'object') : [];
+  } catch { return []; }
 }
 
-/** At start, after the app's instance lock and before current.json is cleared. Needs useProofs. */
+/**
+ * At start, after the app's instance lock and before current.json is cleared. Needs useProofs. Throws when
+ * current.json can't be read or the proof can't be saved: current.json must then stay as it is.
+ */
 function keepProof(currentFile) {
-  const made = store.readJson(currentFile, null);
+  let made = null;
+  try { made = JSON.parse(readText(currentFile) || 'null'); }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error; }
   if (![made?.meeting_id, made?.dir, made?.started_at].every(value => value && typeof value === 'string')) return false;
   const { meeting_id, dir, started_at } = made;
-  store.writeJson(proofFile, { calls: [...proofs().filter(p => p?.meeting_id !== meeting_id), { meeting_id, dir, started_at }].slice(-PROOFS) });
+  store.writeJson(proofFile, { calls: [...proofs().filter(p => p.meeting_id !== meeting_id), { meeting_id, dir, started_at }].slice(-PROOFS) });
   return true;
 }
 
 function proved(c, info) {
   return proofs().some(p => {
-    if (p?.meeting_id !== c.id || !info.started_at || p.started_at !== info.started_at || typeof p.dir !== 'string') return false;
+    if (p.meeting_id !== c.id || !info.started_at || p.started_at !== info.started_at || typeof p.dir !== 'string') return false;
     try { return fs.realpathSync.native(p.dir) === fs.realpathSync.native(c.dir); } catch { return false; }
   });
 }
 
 /** The call is finished: what current.json said about it isn't needed any more. */
 function dropProof(id) {
-  const calls = proofs();
-  if (!calls.some(p => p?.meeting_id === id)) return;
-  try { store.writeJson(proofFile, { calls: calls.filter(p => p?.meeting_id !== id) }); }
-  catch { /* harmless: it only counts for a call that says it is recording */ }
+  try {
+    const calls = proofs();
+    if (calls.some(p => p.meeting_id === id)) store.writeJson(proofFile, { calls: calls.filter(p => p.meeting_id !== id) });
+  } catch { /* harmless: it only counts for a call that says it is recording */ }
 }
 
 // Without that proof (another profile or computer, or an unreadable current.json) the call may be
 // recorded by an app that still runs. Its log grows every few minutes, so it has to rest this long.
 const REST_MS = 4 * 60 * 60 * 1000;
 
-/** How long until a call without a claim has rested. */
+/**
+ * How long until nothing of the call has changed for that time. A file that can't be looked at has just
+ * changed, and a log that isn't there counts from when that was first seen.
+ */
 function restLeft(c, now = Date.now()) {
-  const last = [path.join(c.dir, 'events.jsonl'), path.join(c.dir, 'info.json')].map(file => Number(stat(file)?.mtimeMs ?? 0));
-  return Math.max(...last) + REST_MS - now;
+  const changed = ['events.jsonl', 'info.json', Gate.RECORDING].map(name => {
+    const at = path.join(c.dir, name), s = stat(at);
+    if (s) return Number(s.mtimeMs);
+    const missing = missingFor(at);
+    if (missing && name === Gate.RECORDING) return 0; // up to 2.2.0 there was none
+    return now - (missing?.ms ?? 0);
+  });
+  return Math.max(...changed) + REST_MS - now;
 }
 
-/** The claim (null: none was ever made) when nobody records this call any more, or undefined while somebody may. */
+/**
+ * Whether nobody records this call any more, with the claim that is left (null: there is none). Otherwise
+ * again says when to ask next, for a call without a whole claim of its own: it only has to rest.
+ */
 function leftBehind(c, info) {
   const claim = read(c);
-  if (claim === null) return info.status !== 'recording' || proved(c, info) || restLeft(c) <= 0 ? null : undefined;
-  let made;
-  try { made = JSON.parse(claim); } catch { return undefined; }
-  const ours = sameRecorded(made?.source, c.source) && made.id === c.id && made.started === info.started_at && made.session === info.capture_session_id;
-  return ours && abandoned(made.owner) ? claim : undefined;
+  const made = claim && parse(claim);
+  if (made?.id === c.id && Gate.compare(c.id, made, info) !== 'another') return { over: lock.abandoned(made.owner), claim };
+  if (info.status !== 'recording' || proved(c, info)) return { over: true, claim };
+  const again = restLeft(c);
+  return again > 0 ? { over: false, claim, again } : { over: true, claim };
 }
 
 /** Who holds the claim, for a look-up before the lock is taken. */
@@ -99,4 +163,4 @@ function ownerOf(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, Gate.RECORDING), 'utf8')).owner; } catch { return null; }
 }
 
-module.exports = { begin, verify, release, leftBehind, restLeft, useProofs, keepProof, dropProof, ownerOf, read };
+module.exports = { begin, mend, verify, release, leftBehind, useProofs, keepProof, dropProof, ownerOf, read };

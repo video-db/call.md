@@ -179,18 +179,36 @@ test('A lock that vanishes or cannot be looked at is busy, and says nothing abou
   }
 });
 
+test('A lock whose move was made but reported as failed is held once and let go again', t => {
+  const dir = path.join(folder(), 'lock');
+  const real = fs.renameSync;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    real(from, to);
+    throw Object.assign(new Error('late'), { code: 'EIO', syscall: 'rename' });
+  });
+  const release = L.acquire(dir);
+  mock.mock.restore();
+  assert.equal(fs.readdirSync(dir).length, 1);
+  assert.throws(() => L.prepare(dir), { code: 'EBUSY' }, 'it is held');
+  release();
+  assert.deepEqual(fs.readdirSync(path.dirname(dir)), []);
+});
+
 test("Another computer's holder stays alive when this one can't give its data folder a number", () => {
   // Two computers with other names and the same user name: the same path, not the same folder.
   for (const fake of ['', 'refuses', 'linux']) {
     if (fake === 'linux' && win) continue;
-    const temp = folder(), data = path.join(temp, 'data');
+    const temp = folder(), data = path.join(temp, 'data'), calls = path.join(temp, 'calls');
     const run = (host, code) => {
       const r = spawnSync(process.execPath, ['--require', path.join(__dirname, 'fake-drive.cjs'), '-e', `require('node:os').hostname = () => '${host}';
-        const L = require('./meeting-lock'); L.useProfile(${JSON.stringify(data)}); ${code}`], { cwd: lib, encoding: 'utf8', timeout: 20000, env: env({ CALLMD_FAKE_DRIVE: fake }) });
+        const fs = require('node:fs');
+        require('./drive').ask(fs.realpathSync(${JSON.stringify(calls)})).then(() => { // the calls folder is asked about first, as in the app
+          const L = require('./meeting-lock'); L.useProfile(${JSON.stringify(data)}); ${code} });`], { cwd: lib, encoding: 'utf8', timeout: 20000, env: env({ CALLMD_FAKE_DRIVE: fake }) });
       assert.equal(r.status, 0, r.stderr);
       return r.stdout.trim();
     };
     fs.mkdirSync(data);
+    fs.mkdirSync(calls);
     const there = change(run('computer-a', 'L.learn().then(() => console.log(L.token()))'), { boot: F });
     fs.renameSync(data, data + '-a');
     fs.mkdirSync(data);

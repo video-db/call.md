@@ -5,12 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { spawn, spawnSync } = require('node:child_process');
 const { CallWrites } = require('../lib/call-writes');
 const F = require('../lib/call-files');
 const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
-const { folders, record, finishing } = require('./call-fixture.cjs');
+const { folders, record, jobOf, finishing } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta', C = '2026-01-01-1014-gamma';
 const FAST = { checkMs: 20, stuckChecks: 8, clearMs: 20 };
@@ -34,6 +35,17 @@ async function app(t, { fakes, timing = FAST, ...options } = {}) {
   await writes.start();
   return { ...at, writes, flags, wake, logs, index: () => fs.readFileSync(path.join(at.root, 'index.md'), 'utf8') };
 }
+test('A disk operation made inside another one leaves the number odd until the outer one is over', () => {
+  const { shared, noted, OPERATION } = require('../lib/addon-gate');
+  const memory = shared(), seen = [];
+  const see = () => seen.push(Atomics.load(memory, OPERATION));
+  const inner = noted(memory, () => { see(); throw new Error('no'); });
+  noted(memory, () => { see(); try { inner(); } catch {} see(); })();
+  see();
+  assert.deepEqual(seen.map(n => n % 2), [1, 1, 1, 0]);
+  assert.equal(new Set(seen).size, 4, 'and different after every step');
+});
+
 const left = root => fs.readdirSync(root).filter(name => name.startsWith('.callmd') && name !== '.callmd-writes');
 
 test('A call is finished, renamed and listed by the thread, in the order asked', async t => {
@@ -55,7 +67,7 @@ test('A held call waits without holding up another, and its later commands keep 
   const { writes } = await app(t);
   const a = record(A), b = record(B);
   const order = [];
-  Gate.withMutation(A, () => {}); // the lock is free
+  Gate.withMutation(A, () => {}, a.job); // the lock is free
   const gate = path.join(path.dirname(a.dir), '.callmd-lock-' + require('../lib/paths').profileId(A));
   fs.mkdirSync(gate);
   fs.writeFileSync(path.join(gate, require('../lib/meeting-lock').token()), ''); // this launch holds it
@@ -110,7 +122,7 @@ test('A slow command made of many disk operations is never called stuck', async 
   const started = Date.now();
   assert.equal((await writes.run('finish', finishing(call))).info.status, 'processing');
   assert.ok(Date.now() - started > 200, 'longer than the limit for one operation');
-  assert.deepEqual(logs, []);
+  assert.deepEqual(logs.filter(text => /thread/.test(text)), []);
 });
 
 test('A thread that answers after it was called stuck changes nothing more, and its gate is cleared only after it has ended', async t => {
@@ -124,7 +136,7 @@ test('A thread that answers after it was called stuck changes nothing more, and 
   assert.equal(done.info.status, 'processing');
   assert.deepEqual(writes.stuckCalls(), [A]);
   await assert.rejects(writes.run('rename', { ...a.job, title: 'New' }), { code: 'ESTUCK' });
-  assert.throws(() => Gate.withMutation(A, assert.fail), { code: 'EBUSY' });
+  assert.throws(() => Gate.withMutation(A, assert.fail, a.job), { code: 'EBUSY' });
   assert.ok(left(root).some(name => name.startsWith('.callmd-lock-')), 'its gate stays');
   const files = fs.readdirSync(a.dir);
   wake();
@@ -149,13 +161,25 @@ test('The call a thread got stuck in is finished once at the next launch', async
       process.kill(process.pid, 'SIGKILL');
     });`], { cwd: __dirname, env: { ...process.env, CALL_MD_MEETINGS_DIR: at.root }, encoding: 'utf8', timeout: 20000 });
   assert.match(run.stdout, /ESTUCK \[ '2026-01-01-1010-alpha' \]/, run.stderr);
-  const dir = path.join(at.root, A), job = { id: A, source: Gate.fingerprint(dir), exported: { status: 'pending' }, page: true };
+  const dir = path.join(at.root, A), job = { ...jobOf(A), exported: { status: 'pending' }, page: true };
   assert.equal(Info.read(path.join(dir, 'info.json')).status, 'recording');
   await F.prepare(job);
   assert.equal(F.step('recover', job).info.duration_sec, 60);
   assert.equal(F.step('recover', job).already, true);
   assert.equal(fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').match(/"t":"ended"/g).length, 1);
   assert.deepEqual(left(at.root), []);
+});
+
+test('A thread stuck while it takes the lock of a call: that call is refused, another one is saved', async t => {
+  const lockOf = id => '.callmd-lock-' + require('../lib/paths').profileId(id);
+  const { writes, wake } = await app(t, { fakes: { block: lockOf(A) } });
+  const a = record(A), b = record(B);
+  await assert.rejects(writes.run('finish', finishing(a)));
+  assert.deepEqual(writes.stuckCalls(), [A]);
+  assert.equal((await writes.run('finish', finishing(b))).info.status, 'processing');
+  await assert.rejects(async () => writes.run('rename', { ...a.job, title: 'Mine', titleRevision: 'r' }));
+  assert.equal(a.read().status, 'recording');
+  wake();
 });
 
 test('A thread stuck in the list holds up no other call: its row waits for the next launch', async t => {
@@ -166,16 +190,40 @@ test('A thread stuck in the list holds up no other call: its row waits for the n
   await until(() => Atomics.load(flags, 0) === 1);
   const waits = writes.run('row', { id: B, source: b.source });
   await failure;
-  assert.equal(await waits, false);
+  assert.equal(await waits, 'waits');
   const done = await writes.run('finish', finishing(b));
   assert.equal(done.info.index_pending, true);
-  assert.equal(await writes.run('row', b.job), false, 'not asked while the list may be held');
+  assert.equal(await writes.run('row', b.job), 'waits', 'not asked while the list may be held');
   assert.deepEqual(writes.stuckCalls(), [], 'both calls are saved');
   assert.deepEqual(F.waiting().sort(), [A, B]);
   wake();
   await until(() => !writes.stuck.has(A));
   assert.deepEqual(left(root), []);
   assert.equal(await writes.run('row', b.job), true);
+});
+
+test('While a process that never exits holds the list, calls are saved, their rows wait, and the log says why once', async t => {
+  const { writes, logs, root, index } = await app(t);
+  const holder = spawn(process.execPath, ['-e', `const L = require(${JSON.stringify(require.resolve('../lib/meeting-lock'))});
+    L.learn().then(() => { L.acquire(process.argv[1]); process.stdout.write('held'); }); setInterval(() => {}, 1000);`, path.join(root, '.callmd-index.lock')],
+  { env: { ...process.env, CALL_MD_DEV: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => holder.kill('SIGKILL'));
+  await once(holder.stdout, 'data');
+  for (const id of [A, B]) {
+    const call = record(id);
+    assert.equal((await writes.run('finish', finishing(call))).info.index_pending, true);
+    await assert.rejects(writes.run('row', call.job, { waitMs: 0 }));
+    assert.equal((await writes.run('rename', { ...call.job, title: 'Mine', titleRevision: 'r' })).info?.title ?? call.read().title, 'Mine', 'only the list waits');
+  }
+  assert.deepEqual(logs.filter(text => /index lock/.test(text)), ["index lock held by a process that hasn't exited"]);
+  assert.doesNotMatch(logs.join('\n'), /alpha|beta|callmd-index/, 'no name and no path');
+  holder.kill('SIGKILL');
+  await once(holder, 'exit');
+  writes.tidy([A, B]); // as the next launch does
+  await until(() => !writes.busy);
+  assert.match(index(), /alpha/);
+  assert.match(index(), /beta/);
+  assert.deepEqual(F.waiting(), []);
 });
 
 test('There is one second thread per launch: after it, everything waits for the next', async t => {

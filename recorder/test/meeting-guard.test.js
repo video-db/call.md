@@ -8,17 +8,24 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const G = require('../lib/meeting-guard');
 const lock = require('../lib/meeting-lock');
+const { tryNow } = require('./call-fixture.cjs');
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta';
+const RECORD = id => ({ meeting_id: id, capture_session_id: 'cap-' + id, started_at: '2026-01-01T10:10:00.000Z', status: 'processing' });
+const who = id => ({ source: null, session: 'cap-' + id, started: RECORD(id).started_at });
+const text = (id, more) => JSON.stringify({ ...RECORD(id), ...more });
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
   process.env.CALL_MD_MEETINGS_DIR = root;
-  const a = G.claimNew(A, c => c);
-  const b = G.claimNew(B, c => c);
+  tryNow(root);
+  const made = c => { fs.writeFileSync(path.join(c.dir, 'info.json'), text(c.id)); return c; };
+  const a = G.claimNew(A, made);
+  const b = G.claimNew(B, made);
   return { root, a, b, index: path.join(root, 'index.md') };
 }
 function child(script) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'other-'));
-  const prefix = "const G=require('./meeting-guard'), fs=require('fs'), path=require('path');";
+  const prefix = `const G=require('./meeting-guard'), fs=require('fs'), path=require('path'), who=${JSON.stringify({ [A]: who(A), [B]: who(B) })};
+    require(${JSON.stringify(require.resolve('./call-fixture.cjs'))}).tryNow(process.env.CALL_MD_MEETINGS_DIR);`;
   return spawnSync(process.execPath, ['-e', prefix + script], { cwd: path.dirname(require.resolve('../lib/meeting-guard')),
     env: { ...process.env, CALL_MD_DEV: '1', HOME: home, CALL_MD_DATA: home }, encoding: 'utf8', timeout: 10000 });
 }
@@ -27,9 +34,9 @@ test('Late page reservation cannot change prepared S even on crash: page reserva
   const { a } = setup();
   for (const name of ['.page-post.lock', '.clip-upload.lock']) {
     const file = path.join(a.dir, name);
-    G.withMutation(A, () => fs.mkdirSync(file));
+    G.withMutation(A, () => fs.mkdirSync(file), who(A));
     G.withDelete(A, c => assert.equal(G.hasReservations(c.dir, {}), true));
-    G.withMutation(A, () => fs.rmdirSync(file));
+    G.withMutation(A, () => fs.rmdirSync(file), who(A));
   }
   const { renameSync } = fs;
   const blocked = t.mock.method(fs, 'renameSync', (from, to) => {
@@ -44,36 +51,36 @@ test('Late page reservation cannot change prepared S even on crash: page reserva
   blocked.mock.restore();
   const result = child(`
     for (const name of ['.page-post.lock', '.clip-upload.lock']) {
-      try { G.withMutation('${A}', c=>fs.mkdirSync(path.join(c.dir,name))); process.exit(1); }
+      try { G.withMutation('${A}', c=>fs.mkdirSync(path.join(c.dir,name)), who['${A}']); process.exit(1); }
       catch (e) { if (e.code!=='EBUSY') throw e; }
     }
     process.exit(42);`);
   assert.equal(result.status, 42, result.stderr);
-  assert.deepEqual(fs.readdirSync(a.dir), [G.MARKER]);
+  assert.deepEqual(fs.readdirSync(a.dir).sort(), [G.MARKER, 'info.json']);
   G.withDelete(A, c => fs.renameSync(c.dir, c.tombstone));
-  assert.throws(() => G.withMutation(A, assert.fail), { code: 'EBUSY' });
+  assert.throws(() => G.withMutation(A, assert.fail, who(A)), { code: 'EBUSY' });
   assert.throws(() => G.claimNew(A, assert.fail), { code: 'EEXIST' });
   fs.mkdirSync(a.dir);
-  assert.throws(() => G.withMutation(A, assert.fail), { code: 'EBUSY' });
+  assert.throws(() => G.withMutation(A, assert.fail, who(A)), { code: 'EBUSY' });
   fs.rmSync(a.tombstone, { recursive: true });
-  assert.throws(() => G.withMutation(A, assert.fail, a.source), { code: 'ESTALE' });
+  assert.throws(() => G.withMutation(A, assert.fail, who(A)), { code: 'ENOENT' }, 'an empty folder with its name');
 });
 
 test('Delete A and Stop B preserve B and never resurrect A', () => {
   const { index } = setup();
   const old = '\ufeffnotes\r\nA\r\nlegacy\r\n';
   fs.writeFileSync(index, old);
-  const stop = () => G.withIndex(B, c => G.updateIndexLocked(c, text => text + 'B\r\n'));
+  const stop = () => G.withIndex(B, c => G.updateIndexLocked(c, text => text + 'B\r\n'), who(B));
   G.withIndex(A, c => {
     G.updateIndexLocked(c, text => {
-      const result = child(`try { G.withIndex('${B}', c=>G.updateIndexLocked(c,t=>t+'B')) }
+      const result = child(`try { G.withIndex('${B}', c=>G.updateIndexLocked(c,t=>t+'B'), who['${B}']) }
         catch (e) { if (e.code==='EBUSY') process.exit(42); throw e; }`);
       assert.equal(result.status, 42, result.stderr);
       return text.replace('A\r\n', '');
     });
     c.releaseIndex();
     assert.throws(() => G.updateIndexLocked(c, String), { code: 'EBUSY' });
-  });
+  }, who(A));
   stop();
   assert.equal(fs.readFileSync(index, 'utf8'), '\ufeffnotes\r\nlegacy\r\nB\r\n');
 });
@@ -89,7 +96,7 @@ test('a failed unlock retries the exact token and never replays a commit', async
     }
     return unlink(file);
   });
-  G.withMutation(A, () => calls++);
+  G.withMutation(A, () => calls++, who(A));
   assert.equal(failed, true);
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(calls, 1);
@@ -119,10 +126,10 @@ test('Windows moves never rename a file or directory with an open handle', t => 
     renameSync(from, to);
   });
   const file = path.join(a.dir, 'info.json');
-  G.withMutation(A, c => G.replace(c, file, '{}', () => G.check(c)));
-  G.withIndex(A, c => G.updateIndexLocked(c, () => 'row'));
+  G.withMutation(A, c => G.replace(c, file, text(A, { x: 1 })), who(A));
+  G.withIndex(A, c => G.updateIndexLocked(c, () => 'row'), who(A));
   G.withDelete(A, c => {
-    G.replace(c, c.marker, 'generation', () => G.check(c), c.source, true);
+    G.replace(c, c.marker, 'generation', undefined, true);
     fs.renameSync(c.dir, c.tombstone);
     fs.renameSync(c.tombstone, c.dir);
   });
@@ -147,8 +154,8 @@ test('a different handle after stage publication receives no private bytes', t =
     }
     return openSync(file, ...args);
   });
-  const file = path.join(a.dir, 'info.json');
-  assert.throws(() => G.withMutation(A, c => G.replace(c, file, 'private', () => G.check(c))), { code: 'EBUSY' });
+  const file = path.join(a.dir, 'summary.md');
+  assert.throws(() => G.withMutation(A, c => G.replace(c, file, 'private'), who(A)), { code: 'EBUSY' });
   assert.equal(redirected, true);
   assert.equal(fs.readFileSync(unrelated, 'utf8'), '');
   assert.equal(fs.existsSync(file), false);
@@ -159,7 +166,7 @@ for (const exit of ['mkdir','empty','bound','published','writing','synced','rena
     const { a, root } = setup();
     const result = child(`
       const op = {mkdir:'mkdirSync',empty:'openSync',bound:'writeFileSync',published:'renameSync',
-        writing:'writeFileSync',synced:'fsyncSync',renamed:'renameSync',retiring:'renameSync',retired:'unlinkSync'}['${exit}'];
+        writing:'writeFileSync',synced:'fsyncSync',renamed:'renameSync',retiring:'renameSync',retired:'rmSync'}['${exit}'];
       let payload;
       const open = fs.openSync;
       if (op==='fsyncSync') fs.openSync = function(file,...args) {
@@ -181,10 +188,10 @@ for (const exit of ['mkdir','empty','bound','published','writing','synced','rena
             (op==='fsyncSync' && file===payload) ||
             (op==='mkdirSync' && file.includes('.callmd-init-')) ||
             (op==='openSync' && file.endsWith('payload')) ||
-            (op==='unlinkSync' && file.endsWith('control'))) process.exit(42);
+            (op==='rmSync' && file.endsWith('control'))) process.exit(42);
         return result;
       };
-      G.withMutation('${A}', c=>G.replace(c,path.join(c.dir,'info.json'),'partial',()=>G.check(c)));
+      G.withMutation('${A}', c=>G.replace(c,path.join(c.dir,'summary.md'),'partial'), who['${A}']);
     `);
     assert.equal(result.status, 42, result.stderr);
     const entries = fs.readdirSync(a.stageRoot);
@@ -193,14 +200,14 @@ for (const exit of ['mkdir','empty','bound','published','writing','synced','rena
     const pending = ['published','writing','synced','renamed'].includes(exit);
     assert.equal(staged.length, pending ? 1 : 0);
     assert.equal(unbound.length, pending ? 0 : 1);
-    const committed = path.join(a.dir, 'info.json');
+    const committed = path.join(a.dir, 'summary.md');
     if (['renamed','retiring','retired'].includes(exit)) assert.equal(fs.readFileSync(committed, 'utf8'), 'partial');
     else assert.equal(fs.existsSync(committed), false);
     if (pending && exit !== 'renamed') {
       const payload = path.join(a.stageRoot, staged[0], 'payload');
       assert.equal(fs.readFileSync(payload, 'utf8'), { published: '', writing: 'par', synced: 'partial' }[exit]);
     }
-    const scaffolding = () => unbound.map(name => {
+    const scaffolding = () => unbound.filter(name => fs.existsSync(path.join(a.stageRoot, name))).map(name => {
       const dir = path.join(a.stageRoot, name);
       return fs.readdirSync(dir).map(file => [file, fs.readFileSync(path.join(dir, file), 'utf8')]);
     });
@@ -209,12 +216,12 @@ for (const exit of ['mkdir','empty','bound','published','writing','synced','rena
     const unrelated = path.join(root, 'unrelated.tmp');
     fs.writeFileSync(unrelated, 'leave');
     G.withDelete(A, c => {
-      assert.equal(G.sweepStages(A, c.source), true);
+      assert.equal(G.sweepStages(A), true);
       fs.renameSync(c.dir, c.tombstone);
       fs.rmSync(c.tombstone, { recursive: true });
     });
     assert.equal(fs.readFileSync(unrelated, 'utf8'), 'leave');
-    assert.deepEqual(scaffolding(), before);
+    assert.deepEqual(scaffolding(), before.filter(files => files.length), 'only an empty one is removed');
     assert.equal(fs.readdirSync(a.stageRoot).some(n => n.startsWith('.callmd-stage-')), false);
     assert.equal(fs.existsSync(a.dir), false);
   });
@@ -225,10 +232,10 @@ test('identical private Markdown can skip replacement and every changed file is 
   const sync = t.mock.method(fs, 'fsyncSync');
   const write = (name, data) => {
     const start = sync.mock.callCount();
-    G.withMutation(A, c => G.replace(c, path.join(a.dir, name), data, () => G.check(c)));
+    G.withMutation(A, c => G.replace(c, path.join(a.dir, name), data), who(A));
     return sync.mock.callCount() - start;
   };
-  const durable = write('info.json', '{}');
+  const durable = write('info.json', text(A, { x: 1 }));
   assert.equal(durable, process.platform === 'win32' ? 2 : 5);
   for (const file of [G.MARKER + '.stage', 'page-ack.json', 'summary.md']) assert.equal(write(file, '{}'), durable);
   for (const file of ['transcript.md', 'metrics.md', 'coach-review.md']) {
@@ -276,41 +283,104 @@ test('a sweep preserves a live stage and refuses unexpected children before clea
     }
     return renameSync(from, to);
   });
-  G.withMutation(A, c => G.replace(c, path.join(c.dir, 'info.json'), '{}', () => G.check(c)));
+  G.withMutation(A, c => G.replace(c, path.join(c.dir, 'summary.md'), 'words'), who(A));
   block.mock.restore();
   const other = child(`
-    try { G.withDelete('${A}', c => G.sweepStages(c.id, c.source)); }
+    try { G.withDelete('${A}', c => G.sweepStages(c.id)); }
     catch (e) { if (e.code === 'EBUSY') process.exit(42); throw e; }
   `);
   assert.equal(other.status, 42, other.stderr);
   const unexpected = path.join(stage, 'other');
   fs.writeFileSync(unexpected, 'preserve');
   G.withDelete(A, c => {
-    assert.throws(() => G.sweepStages(A, c.source), { code: 'EBUSY' });
+    assert.throws(() => G.sweepStages(A), { code: 'EBUSY' });
     assert.equal(fs.readFileSync(unexpected, 'utf8'), 'preserve');
     fs.unlinkSync(unexpected);
-    assert.equal(G.sweepStages(A, c.source), true);
+    assert.equal(G.sweepStages(A), true);
   });
   assert.equal(fs.existsSync(stage), false);
 });
 
-for (const [what, field, ok] of [['another drive number, as after a restart', 0, true], ['another file number', 1, false], ['another creation time', 2, false]]) {
-  test('A stage left by a crash is ' + (ok ? 'swept' : 'left alone') + ' when its record has ' + what, () => {
-    const { a } = setup();
-    const died = child(`G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'info.json'), 'half', () => process.exit(42)));`);
-    assert.equal(died.status, 42, died.stderr);
-    const [name] = fs.readdirSync(a.stageRoot).filter(n => n.startsWith('.callmd-stage-'));
-    const record = path.join(a.stageRoot, name, 'control');
-    const binding = JSON.parse(fs.readFileSync(record, 'utf8'));
-    const other = id => id.split(':').map((part, i) => i === field ? String(BigInt(part) + 1n) : part).join(':');
-    fs.writeFileSync(record, JSON.stringify({ ...binding, folder: other(binding.folder), capture: other(binding.capture), payload: other(binding.payload) }));
-    G.withDelete(A, c => {
-      if (ok) assert.equal(G.sweepStages(A, c.source), true);
-      else assert.throws(() => G.sweepStages(A, c.source), { code: 'EBUSY' });
-    });
-    assert.equal(fs.existsSync(path.join(a.stageRoot, name)), !ok);
-  });
+/** A save that a crash left with its text in it. Gives its folder. */
+function unfinished(a) {
+  const died = child(`G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'summary.md'), 'half', () => process.exit(42)), who['${A}']);`);
+  assert.equal(died.status, 42, died.stderr);
+  const [name] = fs.readdirSync(a.stageRoot).filter(n => n.startsWith('.callmd-stage-'));
+  return path.join(a.stageRoot, name);
 }
+
+test('An unfinished save is swept by its name and its dead maker, whatever its numbers are now', () => {
+  const { a } = setup();
+  const stage = unfinished(a), was = G.fingerprint(stage);
+  fs.cpSync(stage, stage + '.copy', { recursive: true });
+  fs.renameSync(stage, stage + '.first');
+  fs.renameSync(stage + '.copy', stage);
+  fs.rmSync(stage + '.first', { recursive: true });
+  assert.notEqual(G.fingerprint(stage), was);
+  assert.equal(G.withMutation(A, () => G.sweepStages(A), who(A)), true);
+  assert.equal(fs.existsSync(stage), false);
+});
+
+for (const [what, damage] of Object.entries({
+  'a record cut short': stage => fs.writeFileSync(path.join(stage, 'control'), '{"owner"'),
+  "another save's record": stage => fs.writeFileSync(path.join(stage, 'control'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(stage, 'control'), 'utf8')), nonce: 'x' })),
+  'no record': stage => fs.unlinkSync(path.join(stage, 'control')),
+  'a strange file': stage => fs.writeFileSync(path.join(stage, 'other'), 'keep'),
+  'a second name for its text': stage => fs.linkSync(path.join(stage, 'payload'), path.join(path.dirname(stage), 'backup')),
+})) test(`An unfinished save with ${what} stays, stops nothing but Delete`, () => {
+  const { a } = setup();
+  const stage = unfinished(a);
+  damage(stage);
+  const list = () => fs.readdirSync(stage).sort().map(name => [name, fs.readFileSync(path.join(stage, name), 'utf8')]);
+  const before = list();
+  assert.equal(G.withMutation(A, () => G.sweepStages(A), who(A)), false);
+  G.withDelete(A, () => assert.throws(() => G.sweepStages(A), { code: 'EBUSY' }));
+  assert.deepEqual(list(), before);
+});
+
+test('A save whose record is only held is not a damaged one: the sweep is tried again', t => {
+  const { a } = setup();
+  const stage = unfinished(a), real = fs.readFileSync;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === path.join(stage, 'control')) throw Object.assign(new Error('held'), { code: 'EPERM', syscall: 'open' });
+    return real(file, ...args);
+  });
+  assert.throws(() => G.withMutation(A, () => G.sweepStages(A), who(A)), { code: 'EPERM' });
+  mock.mock.restore();
+  assert.equal(G.withMutation(A, () => G.sweepStages(A), who(A)), true);
+});
+
+test('A save that fails, or whose clean-up fails halfway, leaves nothing once files can be removed again', t => {
+  for (const [method, match] of [['writeFileSync', file => String(file).endsWith('control')], ['rmSync', file => path.basename(path.dirname(file)).startsWith('.callmd-retired-')], ['rmdirSync', file => /callmd-(init|retired)/.test(file)]]) {
+    const { a, root } = setup(), real = fs[method];
+    const mock = t.mock.method(fs, method, (file, ...args) => {
+      if (match(file)) throw Object.assign(new Error('held'), { code: 'EPERM', syscall: method });
+      return real(file, ...args);
+    });
+    try { G.withMutation(A, c => G.replace(c, path.join(c.dir, 'summary.md'), 'words'), who(A)); } catch (error) { assert.equal(error.code, 'EPERM'); }
+    mock.mock.restore();
+    G.withMutation(A, () => G.sweepStages(A), who(A));
+    assert.deepEqual([...fs.readdirSync(root), ...fs.readdirSync(a.stageRoot)].filter(name => /callmd-(init|stage|retired)/.test(name)), [], method);
+  }
+});
+
+test('A call is gone only after two looks a second apart, both listing index.md and not the call', t => {
+  const { a, index } = setup();
+  let skip = 0;
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, 'now', () => now() + skip);
+  fs.rmSync(a.dir, { recursive: true });
+  assert.deepEqual([G.gone(A), (skip += 2000, G.gone(A))], [false, false], 'without index.md nobody can tell');
+  fs.writeFileSync(index, 'notes');
+  fs.mkdirSync(a.dir);
+  assert.equal(G.gone(A), false, 'it is there');
+  fs.rmdirSync(a.dir);
+  assert.equal(G.gone(A), false, 'the first look');
+  skip += 500;
+  assert.equal(G.gone(A), false, 'too soon');
+  skip += 600;
+  assert.equal(G.gone(A), true);
+});
 
 test('Asking who holds a call is quiet before there is a calls folder', async () => {
   process.env.CALL_MD_MEETINGS_DIR = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'guard-')), 'calls');

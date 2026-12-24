@@ -10,7 +10,7 @@ const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
 const L = require('../lib/meeting-lock');
 const Claim = require('../lib/recording-owner');
-const { T0, line, ending, folders, record, finishing, other } = require('./call-fixture.cjs');
+const { T0, line, ending, folders, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta', C = '2026-01-01-1014-gamma';
 const jsonl = text => text.split('\n').filter(Boolean).map(x => JSON.parse(x));
@@ -25,7 +25,7 @@ function crashed(id, more = '') {
     const call = record(${JSON.stringify(id)}); ${more}; process.exit(42);`);
   assert.equal(run.status, 42, run.stderr);
   const dir = path.join(process.env.CALL_MD_MEETINGS_DIR, id);
-  return { id, dir, job: { id, source: Gate.fingerprint(dir) }, read: () => Info.read(path.join(dir, 'info.json')),
+  return { id, dir, job: jobOf(id), read: () => Info.read(path.join(dir, 'info.json')),
     text: name => fs.readFileSync(path.join(dir, name), 'utf8') };
 }
 /** fs answers with an error for one file, until released. */
@@ -226,15 +226,21 @@ test('index_pending: killed between save and row, and between row and clearing, 
   }
 });
 
-test('index_pending: a call another profile deletes meanwhile never gets a row', () => {
+test('index_pending: a call another profile deletes meanwhile never gets a row', t => {
   const at = setup();
   const call = record(A);
   F.step('finish', finishing(call));
   const run = other(`Gate.withDelete('${A}', c => { fs.writeFileSync(c.marker, ''); fs.renameSync(c.dir, c.tombstone); });`);
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(F.step('row', call.job), false);
-  assert.equal(F.step('waitingRow', { id: A }), false);
-  assert.equal(fs.existsSync(path.join(at.root, 'index.md')), false);
+  const steps = () => ['row', 'waitingRow'].map(name => { try { return F.step(name, name === 'row' ? call.job : { id: A }); } catch (error) { return error.code; } });
+  assert.deepEqual(steps(), ['EBUSY', 'EBUSY'], 'still being deleted');
+  fs.rmSync(Gate.tombstonePath(A), { recursive: true });
+  fs.writeFileSync(path.join(at.root, 'index.md'), 'notes\n');
+  assert.deepEqual(steps(), ['EBUSY', 'EBUSY'], 'one look is not enough');
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, 'now', () => now() + 1100);
+  assert.deepEqual(steps(), [false, false]);
+  assert.equal(at.index(), 'notes\n');
   assert.equal(fs.existsSync(call.dir), false);
   assert.deepEqual(F.waiting(), []);
 });
@@ -262,7 +268,8 @@ test('Two calls stopped together, and a recovery beside a new call, each keep th
     again();`;
   const { spawn } = require('node:child_process');
   const run = id => new Promise((resolve, reject) => {
-    const code = `const fs = require('node:fs'), F = require('./call-files'); F.useData(${JSON.stringify(fs.mkdtempSync(path.join(os.tmpdir(), 'p-')))}); ${script(id)}`;
+    const code = `const fs = require('node:fs'), F = require('./call-files'); F.useData(${JSON.stringify(fs.mkdtempSync(path.join(os.tmpdir(), 'p-')))});
+      require(${JSON.stringify(require.resolve('./call-fixture.cjs'))}).tryNow(process.env.CALL_MD_MEETINGS_DIR); ${script(id)}`;
     const child = spawn(process.execPath, ['-e', code], { cwd: path.join(__dirname, '../lib'), env: { ...process.env, CALL_MD_DEV: '1' }, stdio: ['ignore', 'ignore', 'inherit'] });
     child.once('exit', status => status === 0 ? resolve() : reject(new Error('exit ' + status)));
   });
@@ -306,6 +313,7 @@ test('No step brings back a deleted call or writes into the one that took its pl
     if (what === 'replaced') {
       fs.renameSync(call.dir, path.join(at.root, 'aside'));
       fs.cpSync(path.join(at.root, 'aside'), call.dir, { recursive: true });
+      fs.writeFileSync(call.file('info.json'), JSON.stringify({ ...call.read(), capture_session_id: 'cap-other', started_at: new Date(T0 + 60000).toISOString() }));
     }
     const list = dir => fs.existsSync(dir) && fs.readdirSync(dir).sort().map(n => [n, fs.readFileSync(path.join(dir, n), 'utf8')]);
     const before = list(call.dir);
@@ -317,6 +325,26 @@ test('No step brings back a deleted call or writes into the one that took its pl
     assert.deepEqual(list(call.dir), before, what);
     assert.equal(fs.existsSync(path.join(at.root, 'index.md')), false);
   }
+});
+
+test('A copy of the call put in its place gets the late writes, and Delete still refuses it', () => {
+  setup();
+  const call = record(A);
+  F.step('finish', finishing(call));
+  const swap = () => {
+    fs.renameSync(call.dir, call.dir + '-aside');
+    fs.cpSync(call.dir + '-aside', call.dir, { recursive: true });
+    fs.rmSync(call.dir + '-aside', { recursive: true });
+  };
+  F.takeNotes();
+  swap();
+  assert.notEqual(Gate.fingerprint(call.dir), call.source);
+  assert.equal(F.step('rename', { ...call.job, title: 'Mine', titleRevision: 'r' }).info.title, 'Mine');
+  assert.ok(F.step('event', { ...call.job, event: line(30, 'me', 'late') }));
+  assert.match(call.text('transcript.md'), /late/);
+  assert.equal(F.step('recover', call.job).already, true);
+  assert.equal(F.takeNotes().filter(note => /another number/.test(note.text)).length, 1, 'said once');
+  assert.throws(() => Gate.withDelete(A, c => { swap(); Gate.check(c); }), { code: 'ESTALE' });
 });
 
 test('A step for another recording in the same folder writes nothing', () => {

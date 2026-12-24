@@ -5,7 +5,8 @@
  * images made here; anywhere, the folders named in CALLMD_TEST_VOLUMES (separated as in PATH).
  * Each case runs in its own process with its temporary folder on that drive.
  *   CALLMD_TEST_VOLUMES="E:\;F:\" node --test test/drives.test.js
- * CALLMD_TEST_REMOUNT is a command that mounts such a drive again, between a crash and the next launch.
+ * CALLMD_TEST_REMOUNT is a command that mounts such a drive again, between a crash and the next launch
+ * and during a recording.
  * It runs in sh, or in cmd on Windows, with the drive's folder in CALLMD_VOLUME.
  */
 
@@ -27,15 +28,11 @@ function image(name, type) {
   return at;
 }
 
-/** Takes the drive out and puts it back, where that is possible. */
-function remount(drive) {
+/** The command that takes the drive out and puts it back, where that is possible. */
+function remounts(drive) {
   const at = drive.at(), file = images.get(at);
-  if (file) {
-    execFileSync('/usr/bin/hdiutil', ['detach', '-quiet', at]);
-    execFileSync('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-noautoopen', '-mountpoint', at, file]);
-  } else if (drive.given && process.env.CALLMD_TEST_REMOUNT) {
-    execSync(process.env.CALLMD_TEST_REMOUNT, { stdio: 'inherit', env: { ...process.env, CALLMD_VOLUME: at } });
-  }
+  if (file) return `/usr/bin/hdiutil detach -quiet '${at}' && /usr/bin/hdiutil attach -quiet -nobrowse -noautoopen -mountpoint '${at}' '${file}'`;
+  return (drive.given && process.env.CALLMD_TEST_REMOUNT) || '';
 }
 
 const drives = [
@@ -62,11 +59,12 @@ function onDrive(drive, names, timeout = 120000) {
   const temp = fs.mkdtempSync(path.join(drive.at(), 'callmd-'));
   try {
     let run, output = '';
+    const CALLMD_REMOUNT = remounts(drive), CALLMD_VOLUME = drive.at();
     for (const name of names) {
-      if (name === 'sweep') remount(drive);
+      if (name === 'sweep' && CALLMD_REMOUNT) execSync(CALLMD_REMOUNT, { stdio: 'inherit', env: { ...process.env, CALLMD_VOLUME } });
       run = spawnSync(process.execPath, [path.join(__dirname, 'drive-case.cjs'), name], {
         env: { ...process.env, CALL_MD_DEV: '1', CALL_MD_ANALYTICS: '0', TMPDIR: temp, TEMP: temp, TMP: temp, HOME: path.join(temp, 'home'),
-          CALL_MD_MEETINGS_DIR: path.join(temp, 'calls'), CALL_MD_DATA: path.join(temp, 'data'), CALLMD_FAKE_DRIVE: drive.fake || '' },
+          CALL_MD_MEETINGS_DIR: path.join(temp, 'calls'), CALL_MD_DATA: path.join(temp, 'data'), CALLMD_FAKE_DRIVE: drive.fake || '', CALLMD_REMOUNT, CALLMD_VOLUME },
         encoding: 'utf8', timeout,
       });
       output += run.stdout + run.stderr;

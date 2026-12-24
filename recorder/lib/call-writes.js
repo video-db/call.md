@@ -22,11 +22,14 @@ const stage = require('./meeting-stage');
 const store = require('./store');
 const P = require('./paths');
 
-const TIMING = { checkMs: 1000, stuckChecks: 15, learnMs: 3000, readyMs: 10000, waitMs: 60000, clearMs: 1000 };
+const TIMING = { checkMs: 1000, stuckChecks: 15, learnMs: 3000, readyMs: 10000, waitMs: 60000, retryMs: 20, clearMs: 1000 };
 const FINISHING = new Set(['finish', 'recover']); // until one of these is done, the call isn't saved
 const LISTING = new Set(['row', 'waitingRow']); // these hold the list's lock
+const WAITS = 'waits'; // the answer for a row that is added at the next launch
 
 const failed = (message, code) => Object.assign(new Error(message), { code });
+/** Whatever the system answered may be over in a moment. Only a step itself says that a call is gone. */
+const mayPass = error => store.TRANSIENT_IO.has(error.code) || Boolean(error.syscall);
 const within = (promise, ms) => new Promise(resolve => {
   const timer = setTimeout(resolve, ms);
   promise.then(value => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(); });
@@ -60,7 +63,7 @@ class CallWrites {
     this.starting ??= (async () => {
       if (this.mode) return;
       await within(lock.learn(), this.timing.learnMs); // the thread gets the answers this process has by then
-      try { drive.steady(fs.realpathSync.native(P.userPath(P.meetingsRoot()))); } catch { /* no calls folder yet */ }
+      await this.tryDrive();
       this.thread = await this.open(this.addon);
       this.mode = this.thread ? 'thread' : 'main';
       if (this.mode === 'main') this.log('warn', 'the call thread did not start, the main thread does its work');
@@ -69,12 +72,24 @@ class CallWrites {
     return this.starting;
   }
 
+  /**
+   * Finds out how calls are saved on this drive: at launch, and at Start before the call's folder is made and
+   * hold() is called. Never while a step runs or a call is recorded, and an answer that comes then counts
+   * for nothing.
+   */
+  async tryDrive() {
+    const wanted = () => !this.current && !this.holds.size;
+    if (!wanted()) return;
+    try { await drive.ask(fs.realpathSync.native(P.userPath(P.meetingsRoot())), { log: this.log, wanted }); }
+    catch { /* no calls folder yet */ }
+  }
+
   async open(addon) {
     let worker;
     try {
       worker = new Worker(path.join(__dirname, 'call-thread.js'), {
-        workerData: { memory: addon.memory, dataDir: this.dataDir, addon: addon.allowed, test: this.test,
-          callmdHolder: lock.holder(), callmdStages: stage.checked(), callmdDrives: drive.answers() },
+        workerData: { memory: addon.memory, dataDir: this.dataDir, addon: addon.allowed, naming: store.writersRequired(), test: this.test,
+          callmdHolder: lock.holder(), callmdStages: stage.checked() },
       });
     } catch (error) {
       this.log('warn', 'could not make the call thread', { error: String(error) });
@@ -82,7 +97,11 @@ class CallWrites {
     }
     const thread = { worker, id: worker.threadId, addon, ended: false };
     const ready = new Promise(resolve => {
-      worker.on('message', message => message.ready ? resolve(true) : this.answered(thread, message));
+      worker.on('message', message => {
+        if (!message.ready) return this.answered(thread, message);
+        thread.naming = message.naming;
+        resolve(true);
+      });
       worker.on('error', error => this.log('warn', 'the call thread failed', { error: String(error) }));
       worker.on('exit', () => {
         thread.ended = true;
@@ -110,7 +129,7 @@ class CallWrites {
    */
   run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false } = {}) {
     const refusal = this.refusal(name, job.id);
-    if (refusal === false) return this.mode === 'inline' ? false : Promise.resolve(false);
+    if (refusal === WAITS) return Promise.resolve(WAITS);
     if (refusal) return Promise.reject(refusal);
     if (this.mode === 'inline' && !this.queue.some(task => task.job.id === job.id) && (first || !this.holds.has(job.id))) {
       try {
@@ -118,22 +137,22 @@ class CallWrites {
         if (first) this.holds.delete(job.id);
         return value;
       } catch (error) {
-        if (!store.TRANSIENT_IO.has(error.code)) throw error;
-      }
+        if (!mayPass(error)) throw error;
+      } finally { this.tell(F.takeNotes()); }
     }
     return new Promise((resolve, reject) => {
-      const task = { n: ++this.number, name, job, waitMs, cancelled, first, resolve, reject, at: 0, delay: 20 };
+      const task = { n: ++this.number, name, job, waitMs, cancelled, first, resolve, reject, at: 0, delay: this.timing.retryMs };
       const at = first ? this.queue.findIndex(other => other !== this.current && other.job.id === job.id) : -1;
       this.queue.splice(at < 0 ? this.queue.length : at, 0, task);
       this.next();
     });
   }
 
-  /** Why a command can't be taken: an error, or false for a row that waits for the next launch. */
+  /** Why a command can't be taken: an error, or WAITS for a row that is added at the next launch. */
   refusal(name, id) {
     if (this.closed) return failed('Call.md is closing', 'ECLOSED');
     if (this.stuck.has(id)) return failed('The call is held by a stuck disk operation', 'ESTUCK');
-    if (LISTING.has(name) && [...this.left].some(thread => LISTING.has(thread.task?.name))) return false;
+    if (LISTING.has(name) && [...this.left].some(thread => LISTING.has(thread.task?.name))) return WAITS;
     if (this.mode === 'thread' && this.over) return failed('No call thread is left in this launch', 'ESTUCK');
     return null;
   }
@@ -175,31 +194,44 @@ class CallWrites {
     }
     const { thread } = this;
     thread.task = task;
-    try { thread.worker.postMessage({ n, name, job, drives: drive.answers() }); }
+    try { thread.worker.postMessage({ n, name, job, verdict: drive.handOver() }); }
     catch (error) { return this.done(task, { error }); }
     thread.worker.ref();
     this.watch(thread);
   }
 
-  answered(thread, { n, value, error, stages }) {
+  tell(notes) { for (const { text, detail } of notes) this.log('warn', text, detail); }
+
+  answered(thread, { n, value, error, stages, notes }) {
     if (this.closed || thread !== this.thread || thread.task?.n !== n) return; // too late: its call was given up
     stage.adopt(stages);
+    this.tell(notes);
     clearInterval(thread.watching);
     thread.worker.unref();
     thread.task = null;
-    this.done(this.current, error ? { error: failed(error.message, error.code) } : { value });
+    this.done(this.current, error ? { error: Object.assign(failed(error.message, error.code), error) } : { value });
   }
 
   done(task, { value, error }) {
     this.current = null;
+    if (this.mode !== 'thread') this.tell(F.takeNotes());
     const now = performance.now();
     if (!error) {
       if (FINISHING.has(task.name)) this.unfinished.delete(task.job.id);
       this.settle(task, 'resolve', value);
-    } else if (store.TRANSIENT_IO.has(error.code) && now < task.until) {
+    } else if (mayPass(error) && now < task.until) {
       task.at = Math.min(now + task.delay, task.until);
       task.delay = Math.min(1000, task.delay * 2);
-    } else this.settle(task, 'reject', error);
+      task.held = true;
+      this.answer();
+    } else {
+      if (FINISHING.has(task.name)) this.unfinished.add(task.job.id);
+      if (LISTING.has(task.name) && !this.toldList && Gate.listHeldElsewhere()) {
+        this.toldList = true; // once per launch: the row waits, and the log is part of the diagnostics
+        this.log('warn', "index lock held by a process that hasn't exited");
+      }
+      this.settle(task, 'reject', error);
+    }
     this.next();
   }
 
@@ -207,7 +239,30 @@ class CallWrites {
     this.queue = this.queue.filter(other => other !== task);
     if (task.first) this.holds.delete(task.job.id);
     task[how](value);
-    if (!this.queue.length) for (const resolve of this.waiting?.splice(0) || []) resolve(true);
+    this.answer();
+  }
+
+  /** Whoever waits for the commands is told once there is nothing left that they wait for. */
+  answer() {
+    this.waiting = this.waiting?.filter(({ left, resolve }) => left() || resolve(true));
+  }
+
+  /**
+   * At launch: the rows an earlier launch could not add, and what a crash left of a save. One try each: the next
+   * launch goes on. ids: every call; inside: those with something left in their own folder.
+   */
+  tidy(ids, inside = []) {
+    const once = (name, job) => Promise.resolve().then(() => this.run(name, job, { waitMs: 0 }))
+      .catch(error => this.log('info', 'something left of a save waits for the next launch', { step: name, error: error.code || error.name }));
+    try {
+      for (const id of F.waiting()) once('waitingRow', { id });
+      for (const id of new Set([...inside, ...Gate.leftovers(ids)])) {
+        const info = store.readInfo(path.join(P.meetingsRoot(), id, 'info.json'));
+        if (info && info !== store.READ_BUSY) once('sweep', { id, source: Gate.look(id), ...Gate.whoIs(info) });
+      }
+    } catch (error) {
+      this.log('info', 'what is left of earlier saves waits for the next launch', { error: error.code || error.name });
+    }
   }
 
   // ---------------------------------------------------------------- a stuck thread
@@ -239,7 +294,7 @@ class CallWrites {
       this.stuck.set(id, thread);
       this.current = null;
       this.drop(other => other.job.id === id);
-      if (LISTING.has(task.name)) this.drop(other => LISTING.has(other.name), false);
+      if (LISTING.has(task.name)) this.drop(other => LISTING.has(other.name), WAITS);
     }
     thread.worker.unref();
     if (this.closed || this.over) return;
@@ -292,10 +347,13 @@ class CallWrites {
     this.stuck.delete(id);
   }
 
-  /** Calls that aren't saved because a thread got stuck. They are finished at the next launch, so an update waits for them. */
+  /** Calls that couldn't be saved in this launch. They are finished at the next one, so an update waits for them. */
   stuckCalls() { return [...this.unfinished]; }
 
   // ---------------------------------------------------------------- recording and Quit
+
+  /** Whether every thread of this launch has ended. While one hasn't, the process can't exit normally. */
+  get ended() { return !this.left.size && (!this.thread || this.thread.ended); }
 
   /** The moment Record is pressed. No operation of the disk module starts after this. */
   recordingStarts() {
@@ -310,10 +368,14 @@ class CallWrites {
   /** Whether commands wait or run. A stuck one doesn't count: waiting can't finish it. */
   get busy() { return this.queue.length > 0; }
 
-  /** Waits until every command is settled. Whether that was in time. */
-  async settled(ms) {
-    if (!this.queue.length) return true;
-    return Boolean(await within(new Promise(resolve => (this.waiting ??= []).push(resolve)), ms));
+  /**
+   * Waits until every command is settled. Whether that was in time. quit: a command that has met a held file is
+   * waited for only when it finishes a call. The others hold a file that Call.md can do without.
+   */
+  async settled(ms, { quit = false } = {}) {
+    const left = () => this.queue.some(task => !quit || !task.held || FINISHING.has(task.name));
+    if (!left()) return true;
+    return Boolean(await within(new Promise(resolve => (this.waiting ??= []).push({ left, resolve })), ms));
   }
 
   /** The end of the launch: no new commands, and the threads end. Answers whether they all did. */

@@ -5,7 +5,8 @@
 const fs = require('fs');
 const { randomUUID } = require('node:crypto');
 const path = require('path');
-const { userPath } = require('./paths');
+const P = require('./paths');
+const { userPath } = P;
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -98,16 +99,21 @@ function removeLeftTemps(dir) {
 const TEMP_NAME = /^\.callmd-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
 const TEMP_AGE_MS = 60_000; // far longer than a save takes; a writer that does lose its temp starts again with a fresh one
 
-/** At launch: removes the temps an earlier run left in a call's folder. pin gives the call's read(), only when there is one to remove. */
+/**
+ * At launch: removes the temps an earlier run left in a call's folder. pin gives the call's read(), only when there is one to remove.
+ * True when the call's own sweep has something to remove there too (meeting-guard.js).
+ */
 function sweepTemps(dir, pin) {
-  let names;
+  let names, others;
   try {
-    names = fs.readdirSync(userPath(dir)).filter((entry) => TEMP_NAME.test(entry));
+    const all = fs.readdirSync(userPath(dir));
+    names = all.filter((entry) => TEMP_NAME.test(entry));
+    others = all.some((entry) => entry.startsWith('.callmd-save-'));
   } catch {
-    return; // unreadable: the next launch looks again
+    return false; // unreadable: the next launch looks again
   }
   const capture = names.length && pin();
-  if (!capture) return;
+  if (!capture) return others;
   for (const name of names) {
     const tmp = path.join(dir, name);
     try {
@@ -117,6 +123,7 @@ function sweepTemps(dir, pin) {
       // still held: the next launch tries again
     }
   }
+  return others;
 }
 
 // A pathname can point at another call between checking and opening it.
@@ -172,8 +179,9 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
+  const guarded = beforeUnnamed(file);
   if (renameOptions?.capture) return freshFiles(() => writeForCapture(file, data, mode, renameOptions.capture, renameOptions));
-  ensureDir(path.dirname(file));
+  if (!guarded) ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(userPath(tmp), data, { mode });
@@ -193,7 +201,84 @@ function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   }
 }
 
+/** The call whose folder a path lies in, or null. */
+function callOf(file) {
+  const [id, ...rest] = path.relative(P.meetingsRoot(), path.resolve(file)).split(path.sep);
+  return rest.length && P.isMeetingId(id) ? id : null;
+}
+
+// Every write into a call names its writer (WRITERS), and test/call-writers.test.js reads the source for one that doesn't.
+// The app also turns this on at launch, on the main thread and the call thread: such a write then throws in a
+// development or test run. A release says so once in its log and saves as before, but never makes the folder again.
+let naming = null;
+let told = false;
+/** throws: whether an unnamed write throws. log: takes the one line for the app's log. */
+function requireWriters({ throws, log }) {
+  naming = { throws: Boolean(throws), log };
+  told = false;
+}
+/** 'throw' or 'log' once requireWriters() was called, else null. */
+const writersRequired = () => naming && (naming.throws ? 'throw' : 'log');
+
+/** Right before a write without a writer's name. Throws for a call that is being deleted. True when the folder must not be made. */
+function beforeUnnamed(file) {
+  const id = callOf(file);
+  if (!id) return false;
+  require('./meeting-guard').notDeleting(id);
+  if (!naming) return false;
+  if (naming.throws) throw Object.assign(new Error('A write into a call without its writer'), { code: 'EINVAL' });
+  if (!told) naming.log('a write into a call did not name its writer');
+  told = true;
+  return true;
+}
+
+// Who writes into the folder of a call that has ended, on the main thread. Each is tried against a Delete at
+// each of its steps (test/call-writers.test.js), so a new one can't be added without that.
+const WRITERS = new Set(['export', 'delivery', 'label', 'page', 'clip', 'media', 'actions']);
+
+/**
+ * Saves info.json of a call, or a small file beside it, inside the call's guard: never into another call, one that is
+ * deleted, or a folder that isn't there. writer: a name from WRITERS. base: the record value was made from, when it
+ * is a copy. requires: fields that must not have changed since then. intent: a request is sent once this is saved.
+ * capture: as in writeFileAtomic; false when the call was replaced. info: whose call a file beside the record is for.
+ * A held file is tried once more after 20 ms. Whoever needs longer waits outside the main thread's way.
+ */
+function writeCall(file, value, { tries = 2, ...options }) {
+  return retrying(() => tryWriteCall(file, value, options), { tries });
+}
+
+function tryWriteCall(file, value, { writer, base, requires, strict, intent, capture, info }) {
+  if (!WRITERS.has(writer)) throw Object.assign(new Error('Unknown writer of a call: ' + writer), { code: 'EINVAL' });
+  if (capture && !stillThere(capture)) return false;
+  const Info = require('./meeting-info');
+  try {
+    if (path.basename(file) === 'info.json') Info.commit(userPath(file), value, { base, requires, strict, intent });
+    else {
+      const Gate = require('./meeting-guard');
+      Gate.withMutation(path.basename(path.dirname(file)), c => Gate.replace(c, userPath(file), `${JSON.stringify(value, null, 2)}\n`, undefined, intent),
+        { ...Gate.whoIs(info), source: Info.witness(info) });
+    }
+  } catch (error) {
+    if (capture && error.code === 'EANOTHER') return false;
+    throw error;
+  }
+}
+
+/** Runs a local write again, up to 280 ms later, when the system refuses it for a moment. Never one that sends something. */
+async function patiently(run) {
+  for (const ms of [40, 80, 160]) {
+    try {
+      return run();
+    } catch (error) {
+      if (!TRANSIENT.has(error?.code)) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, ms));
+  }
+  return run();
+}
+
 function writeJson(file, value, mode = FILE_MODE, renameOptions) {
+  if (renameOptions?.writer) return writeCall(file, value, renameOptions);
   return writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
 }
 
@@ -201,8 +286,11 @@ function writeJson(file, value, mode = FILE_MODE, renameOptions) {
 const READ_BUSY = Symbol('read busy');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
+/** A call's record also remembers what it was read from, so a change to it can be put on top of the record as it is then. */
 function readJsonStrict(file) {
-  return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
+  const raw = fs.readFileSync(userPath(file), 'utf8');
+  const value = JSON.parse(raw);
+  return path.basename(file) === 'info.json' ? require('./meeting-info').remember(file, value, raw) : value;
 }
 
 function readJson(file, fallback = null, busy = fallback) {
@@ -251,6 +339,7 @@ function readText(file, fallback = '', { strict = false } = {}) {
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
 function appendJsonLine(file, value, capture) {
   userPath(file);
+  const guarded = beforeUnnamed(file);
   if (capture) {
     return freshFiles(() => {
       if (!retrying(() => stillThere(capture))) return false;
@@ -270,7 +359,7 @@ function appendJsonLine(file, value, capture) {
       }
     });
   }
-  ensureDir(path.dirname(file));
+  if (!guarded) ensureDir(path.dirname(file));
   fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
 }
 
@@ -283,6 +372,10 @@ function readJsonLines(file, { strict = false } = {}) {
     if (strict && error.code !== 'ENOENT') throw error;
     return [];
   }
+  return parseJsonLines(text);
+}
+
+function parseJsonLines(text) {
   const out = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -293,13 +386,6 @@ function readJsonLines(file, { strict = false } = {}) {
     }
   }
   return out;
-}
-
-/** Appends one line. afterPart: the last write may have left part of a line, so this one starts on a line of its own. */
-function appendLine(file, line, { afterPart = false } = {}) {
-  userPath(file);
-  ensureDir(path.dirname(file));
-  fs.appendFileSync(userPath(file), `${afterPart ? '\n' : ''}${line}\n`, { mode: FILE_MODE });
 }
 
 module.exports = {
@@ -314,7 +400,10 @@ module.exports = {
   sleepSync,
   writeFileAtomic,
   writeJson,
-  appendLine,
+  WRITERS,
+  requireWriters,
+  writersRequired,
+  patiently,
   readJson,
   readJsonStrict,
   READ_BUSY,
@@ -323,5 +412,6 @@ module.exports = {
   readText,
   appendJsonLine,
   readJsonLines,
+  parseJsonLines,
   sweepTemps,
 };

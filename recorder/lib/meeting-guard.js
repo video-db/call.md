@@ -7,11 +7,12 @@ const P = require('./paths');
 const lock = require('./meeting-lock');
 const drive = require('./drive');
 const { stageRoot, stageRoots } = require('./meeting-stage');
-const { sameBirth, sameRecorded, withoutCompanions } = require('./file-id');
+const { isOrdinary, withoutCompanions, absent, missingFor, readText, identify } = require('./file-id');
 const { stat, stamp, fingerprint, fail } = lock;
 const MARKER = '.callmd-deleting';
 const RECORDING = '.callmd-recording';
 const digest = id => P.profileId(id.normalize('NFC').toLowerCase());
+const LIST_LOCK = '.callmd-index.lock';
 const active = new Map();
 const refused = new Set(); // calls a stuck thread may still be writing: nobody in this launch may
 
@@ -24,29 +25,90 @@ function paths(id) {
 }
 
 function locks(c) {
-  return { gate: path.join(c.root, '.callmd-lock-' + c.key), rootLock: path.join(c.root, '.callmd-index.lock') };
+  return { gate: path.join(c.root, '.callmd-lock-' + c.key), rootLock: path.join(c.root, LIST_LOCK) };
 }
 
-/** Before a command, outside every lock: asks the system about whoever holds this call or the list. */
+/**
+ * Before a command, outside every lock: asks the system about whoever holds this call or the list.
+ * A holder that can't be looked at now is one nobody asked about, and that counts as alive.
+ */
 async function investigate(id) {
-  let c;
-  try { c = paths(id); }
-  catch (error) {
-    if (error.code === 'ENOENT') return; // no calls folder yet: nobody holds anything
-    throw error;
-  }
-  const { gate, rootLock } = locks(c);
-  await lock.investigateLocks([gate, rootLock]);
-  const holders = stages(c).map(({ dir }) => {
-    try { return JSON.parse(fs.readFileSync(path.join(dir, 'control'), 'utf8')).owner; } catch { return null; }
-  });
+  const holders = [];
+  try {
+    const c = paths(id);
+    const { gate, rootLock } = locks(c);
+    holders.push(lock.holderOf(gate), lock.holderOf(rootLock));
+    for (const { dir } of stages(c)) {
+      try { holders.push(JSON.parse(fs.readFileSync(path.join(dir, 'control'), 'utf8')).owner); } catch { /* swept by who can read it */ }
+    }
+  } catch { /* no calls folder yet, or it can't be listed now */ }
   await Promise.all(holders.filter(Boolean).map(lock.investigate));
 }
 
-function tombstonePath(id) { return paths(id).tombstone; }
-function check(c, expected = c.source) {
+/** Whether another process that hasn't exited holds the list of calls. */
+function listHeldElsewhere() {
+  try { return lock.heldElsewhere(path.join(fs.realpathSync.native(P.userPath(P.meetingsRoot())), LIST_LOCK)); }
+  catch { return false; } // no calls folder
+}
+
+const GONE_MS = 1000;
+/**
+ * Whether the call is really gone: the calls folder lists index.md and not the call, at two looks at least
+ * a second apart. False whenever that can't be told, so work on a call is only dropped on this answer.
+ */
+function gone(id) {
+  try {
+    const c = paths(id);
+    return !absent(path.join(c.root, 'index.md')) && missingFor(c.dir)?.ms >= GONE_MS;
+  } catch { return false; }
+}
+
+/** The identity of a call's folder now, for a caller that has none. */
+function look(id) { return fingerprint(paths(id).dir); }
+
+/** Throws while the call is being deleted. For the few writes that don't come through the check below. */
+function notDeleting(id) {
+  let c;
+  try { c = paths(id); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; } // no calls folder yet
   if (stat(c.tombstone) || stat(c.marker)) fail();
-  if (fingerprint(c.dir) !== expected) fail('ESTALE');
+}
+
+function tombstonePath(id) { return paths(id).tombstone; }
+
+/** What a record says about which recording it is. An empty value is a missing one. */
+const given = value => typeof value === 'string' && value ? value : null;
+const whoIs = info => ({ session: given(info.capture_session_id), started: given(info.started_at) });
+/** Whether a record is the one of this recording: 'same', 'another', or how much is missing to say so: 'one' or 'both'. */
+function compare(id, who, info) {
+  const now = whoIs(info), named = info.meeting_id ?? null;
+  if ((named !== null && named !== id) || now.session !== given(who.session) || now.started !== given(who.started)) return 'another';
+  if (!now.session && !now.started) return 'both';
+  return now.session && now.started && named !== null ? 'same' : 'one';
+}
+
+/**
+ * The one check that this folder still holds the call, right before every write into it. The call's own
+ * record decides. The folder's number only backs up a record in which something is missing, and only where
+ * numbers mean something. While a call is recorded or finished its claim is the second proof.
+ * Throws EANOTHER for another call, EDAMAGED for a record that names no recording, and in every other
+ * case, where it can't tell now, something to try again.
+ */
+function check(c) {
+  if (stat(c.tombstone) || stat(c.marker)) fail();
+  const now = fingerprint(c.dir);
+  if (c.deleting) return now === c.source || fail('ESTALE');
+  const claimed = () => readText(path.join(c.dir, RECORDING)) === c.claim || fail();
+  if (c.fresh) return !c.claim || claimed(); // it has no record yet
+  let info;
+  try { info = JSON.parse(fs.readFileSync(path.join(c.dir, 'info.json'), 'utf8')); }
+  catch (error) { if (error.syscall) throw error; }
+  if (!info || typeof info !== 'object') fail();
+  const is = compare(c.id, c.who, info);
+  if (is === 'another') fail(drive.verdict(c.root) ? 'EANOTHER' : 'EBUSY'); // another drive may be in its place
+  if ((c.claim && info.status === 'recording' && claimed()) || is === 'same' || c.who.person) return true;
+  if (is === 'both') fail('EDAMAGED');
+  return (drive.verdict(c.root)?.steady && now === c.who.source) || fail();
 }
 
 function sync(action, c) {
@@ -56,11 +118,17 @@ function sync(action, c) {
   return value;
 }
 
-function enter(id, action, index, create) {
+/**
+ * Runs an action under the call's lock, and the list's when index is set.
+ * who: which call the caller means, { source, session, started }. session and started are null when its
+ * record has none. claim: the recording claim, for a call this process records or finishes. person: the
+ * person asked for this themselves, as with a rename.
+ */
+function enter(id, action, { index = false, create = false, who = null, deleting = false } = {}) {
   if (active.size || refused.has(digest(id))) fail();
   if (create) fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true, mode: 0o700 });
-  const c = paths(id);
-  c.steady = drive.steady(c.root); // before any identity is taken
+  const c = { ...paths(id), who, claim: who?.claim, deleting };
+  c.steady = drive.verdict(c.root)?.steady === true;
   c.stageRoot = stageRoot(c.root);
   const { gate, rootLock } = locks(c);
   // Clear abandoned holders before either lock. Never wait for a second lock.
@@ -71,8 +139,8 @@ function enter(id, action, index, create) {
   try {
     if (index) releaseRoot = lock.acquire(rootLock);
     release = lock.acquire(gate);
-    c.source = stat(c.dir) ? fingerprint(c.dir) : null;
-    c.target = stat(c.tombstone) ? fingerprint(c.tombstone) : null;
+    c.source = missingFor(c.dir) ? null : fingerprint(c.dir);
+    c.target = absent(c.tombstone) ? null : fingerprint(c.tombstone);
     c.indexHeld = () => Boolean(releaseRoot);
     active.set(c.key, c);
     return sync(action, c);
@@ -83,19 +151,29 @@ function enter(id, action, index, create) {
   }
 }
 
-/** Delete recognises a folder it moved by its number, so it is refused on a drive without steady numbers. */
-function withDelete(id, action) {
+function named(who) {
+  if (!who || who.session === undefined || who.started === undefined) fail('EINVAL');
+  return who;
+}
+/** Delete recognises a folder it moved by its number, so it is refused where numbers mean nothing. */
+function withDelete(id, action, { index = false } = {}) {
   return enter(id, c => {
     if (!c.steady) fail('ENOTSUP');
     return sync(action, c);
-  }, false, false);
+  }, { index, deleting: true });
 }
-function withIndex(id, action) { return enter(id, action, true, false); }
-function withMutation(id, action, expected) {
+function withIndex(id, action, who) {
+  return enter(id, c => { check(c); return sync(action, c); }, { index: true, who: named(who) });
+}
+function withMutation(id, action, who) {
+  return enter(id, c => { check(c); return sync(action, c); }, { who: named(who) });
+}
+/** For the call this process is recording: writes back what went missing in its folder. The folder has to be there. */
+function withRepair(id, action, who) {
   return enter(id, c => {
-    check(c, expected);
+    if (!c.source || c.target || stat(c.marker)) fail();
     return sync(action, c);
-  }, false, false);
+  }, { who: named(who) });
 }
 
 function claimNew(id, action, reserved) {
@@ -103,16 +181,16 @@ function claimNew(id, action, reserved) {
     if (c.source || c.target || reserved?.(id) || stages(c).length) fail('EEXIST');
     fs.mkdirSync(c.dir, { mode: 0o700 });
     c.source = fingerprint(c.dir);
-    check(c);
+    c.fresh = true;
     return sync(action, c);
-  }, false, true);
+  }, { create: true });
 }
 
 /** A thread that was stopped has exited: clears the gate, list lock and stages it left for this call. */
 function clearThread(id, thread) {
   lock.threadEnded(thread);
   refuse(id, false);
-  enter(id, c => { if (c.source || c.target) sweepStages(id, c.source || c.target); }, true, false);
+  enter(id, c => { if (c.source || c.target) sweepStages(id); }, { index: true });
 }
 
 /** While a stuck thread may still hold a call, this launch writes nothing into it. */
@@ -141,10 +219,10 @@ function flush(dir) {
 }
 
 function move(dir, to, expected) {
-  if (stat(to) || privateStat(dir, true) !== expected) fail();
+  if (stat(to) || fingerprint(dir) !== expected) fail();
   try { fs.renameSync(dir, to); }
   catch (error) { if (stat(dir) || !stat(to)) throw error; }
-  if (stat(dir) || privateStat(to, true) !== expected) fail();
+  if (stat(dir) || fingerprint(to) !== expected) fail();
   flush(path.dirname(to));
 }
 
@@ -153,55 +231,83 @@ function stages(c) {
     .filter(name => name.startsWith('.callmd-stage-' + c.key + '-')).map(name => ({ name, root, dir: path.join(root, name) })));
 }
 
-const finished = new Set();
-// ours: whether a payload is the one the stage was made for.
-function retire(dir, binding, control, ours) {
-  const { nonce } = binding;
-  const folder = privateStat(dir, true);
-  if (!sameRecorded(binding.folder, folder) || privateStat(path.join(dir, 'control'), false) !== control) fail();
-  const names = withoutCompanions(fs.readdirSync(dir));
-  if (names.some(name => name !== 'payload' && name !== 'control')) fail();
-  const file = path.join(dir, 'payload');
-  if (stat(file)) {
-    if (!ours(privateStat(file, false), folder)) fail();
-    fs.unlinkSync(file);
-  }
-  const retired = path.join(path.dirname(dir), '.callmd-retired-' + nonce);
-  move(dir, retired, folder);
-  const record = path.join(retired, 'control');
-  if (privateStat(record, false) !== control) fail();
-  fs.unlinkSync(record);
-  fs.rmdirSync(retired);
-  finished.delete(binding.owner);
+/** Which of these calls have an unfinished save left beside the calls, for the sweep at launch. */
+function leftovers(ids) {
+  const root = fs.realpathSync.native(P.userPath(P.meetingsRoot()));
+  const names = [root, ...stageRoots(root)].flatMap(dir => fs.readdirSync(dir)).filter(name => /^\.callmd-(stage|init|retired|save)-/.test(name));
+  return names.length ? ids.filter(id => names.some(name => name.split('-')[2] === digest(id))) : [];
 }
 
-function sweepStages(id, capture) {
+const finished = new Set();
+const files = names => withoutCompanions(names).filter(name => name !== 'payload' && name !== 'control');
+/** Removes a save's folder. folder, control: their identities a moment ago, so one that was swapped in is left alone. */
+function retire(c, dir, { owner, nonce }, folder, control) {
+  if (fingerprint(dir) !== folder || identify(stat(path.join(dir, 'control'))) !== control || files(fs.readdirSync(dir)).length) fail();
+  const payload = path.join(dir, 'payload'), saved = stat(payload);
+  if (saved && !isOrdinary(saved)) fail();
+  if (saved) fs.unlinkSync(payload);
+  const retired = path.join(path.dirname(dir), '.callmd-retired-' + c.key + '-' + nonce);
+  unremoved.add(retired); // also when the move reports an error it didn't have
+  move(dir, retired, folder);
+  clear(retired);
+  finished.delete(owner);
+}
+
+const unremoved = new Set(); // folders this launch made for a save and couldn't remove yet
+/** Removes a folder this process made, with the two files it can have put there. */
+function clear(dir) {
+  unremoved.add(dir);
+  for (const name of ['payload', 'control']) fs.rmSync(path.join(dir, name), { force: true });
+  try { fs.rmdirSync(dir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  unremoved.delete(dir);
+}
+
+/** The record of an unfinished save, or null when it is damaged. Throws while it is held. */
+function bindingOf(c, name, dir) {
+  const record = path.join(dir, 'control'), payload = stat(path.join(dir, 'payload'));
+  if (files(fs.readdirSync(dir)).length || !isOrdinary(stat(record)) || (payload && !isOrdinary(payload))) return null;
+  const text = fs.readFileSync(record, 'utf8');
+  try {
+    const binding = JSON.parse(text);
+    return binding.key === c.key && name === '.callmd-stage-' + c.key + '-' + binding.nonce && lock.parse(binding.owner) ? binding : null;
+  } catch { return null; }
+}
+
+/**
+ * Clears the unfinished saves of a call whose maker is dead: the call's key and the save's own name in its
+ * record say whose they are. Answers false when a damaged one was left. Delete refuses those.
+ */
+function sweepStages(id) {
   const c = active.get(digest(id));
-  if (!c || c.id !== id || !capture || ![c.source, c.target].includes(capture)) fail();
+  if (!c || c.id !== id) fail();
+  let whole = true;
   for (const { name, dir } of stages(c)) {
-    const folder = privateStat(dir, true);
-    const record = path.join(dir, 'control');
-    const control = privateStat(record, false);
-    let binding;
-    try { binding = JSON.parse(fs.readFileSync(record, 'utf8')); } catch { fail(); }
-    if (!sameRecorded(binding?.folder, folder) || binding.key !== c.key || !sameRecorded(binding.capture, capture) ||
-        !/^[a-f0-9-]{36}$/.test(binding.nonce) || name !== '.callmd-stage-' + c.key + '-' + binding.nonce ||
-        !(finished.has(binding.owner) || lock.abandoned(binding.owner))) fail();
-    retire(dir, binding, control, (payload, at) => sameBirth(payload, binding.payload, at));
+    const folder = fingerprint(dir), control = identify(stat(path.join(dir, 'control')));
+    const binding = bindingOf(c, name, dir);
+    if (!binding && c.deleting) fail();
+    if (!binding) whole = false;
+    else if (finished.has(binding.owner) || lock.abandoned(binding.owner)) retire(c, dir, binding, folder, control);
+    else fail();
   }
-  if (stages(c).length) fail();
+  for (const dir of unremoved) try { clear(dir); } catch { /* next time */ }
+  // What a crash left before or after that has no words of a call. rmdir only removes an empty folder.
+  for (const root of stageRoots(c.root)) for (const name of fs.readdirSync(root)) {
+    if (['init', 'retired'].some(kind => name.startsWith(`.callmd-${kind}-${c.key}-`))) try { fs.rmdirSync(path.join(root, name)); } catch { /* not empty */ }
+  }
   sweepPlain(c);
-  return true;
+  return whole;
 }
 
 // Where numbers mean nothing: a temporary file beside the real one, as up to 2.2.0. Its name has the
 // call's key, so whoever holds the call's gate next may remove one a crash left.
 const plainName = c => '.callmd-save-' + c.key + '-';
+const tempName = (c, dir) => path.join(dir, plainName(c) + randomUUID());
 function replacePlainly(c, file, data, before, intent) {
-  const temp = path.join(path.dirname(file), plainName(c) + randomUUID());
+  const temp = tempName(c, path.dirname(file));
   try {
     fs.writeFileSync(temp, data, { flag: 'wx', mode: 0o600, flush: true });
     before();
+    standing(c);
     try { fs.renameSync(temp, file); }
     catch (error) { if (intent || stat(temp) || !fs.readFileSync(file).equals(Buffer.from(data))) throw error; }
   } catch (error) {
@@ -219,10 +325,17 @@ function sweepPlain(c) {
 
 const markdownViews = new Set(['transcript.md', 'metrics.md', 'coach-review.md']);
 
+/** Right before the move of every save: the call is still there, or it is where its Delete has put it. */
+function standing(c) {
+  if (!c.target) check(c);
+  else if (fingerprint(c.tombstone) !== c.target || stat(c.dir)) fail();
+}
+
 // Never admit an unbound directory to the sweep. No private payload bytes
 // exist until both the record and the directory move have been verified.
-function replace(c, file, data, before, capture = c.source, intent = false) {
-  if (active.get(c.key) !== c || !capture) fail();
+// before: what else has to hold right before the move.
+function replace(c, file, data, before = () => {}, intent = false) {
+  if (active.get(c.key) !== c) fail();
   if (!c.steady) return replacePlainly(c, file, data, before, intent);
   // Skip only byte-identical private Markdown. On Windows, rewrite to
   // establish the owner-only ACL through the private staging directory.
@@ -232,58 +345,62 @@ function replace(c, file, data, before, capture = c.source, intent = false) {
       existing.uid === BigInt(process.getuid()) && !(existing.mode & 0o077n) &&
       fs.readFileSync(file).equals(Buffer.from(data))) {
     before();
+    standing(c);
     return;
   }
   const nonce = randomUUID();
-  const temp = path.join(c.stageRoot, '.callmd-init-' + nonce);
+  const temp = path.join(c.stageRoot, '.callmd-init-' + c.key + '-' + nonce);
   const dir = path.join(c.stageRoot, '.callmd-stage-' + c.key + '-' + nonce);
   const owner = lock.token();
   fs.mkdirSync(temp, { mode: 0o700 });
-  const folder = privateStat(temp, true);
-  const payload = path.join(temp, 'payload');
-  const record = path.join(temp, 'control');
-  // Windows needs the stage and its children closed for each move.
-  const empty = fs.openSync(payload, 'wx', 0o600);
-  let identity;
-  try { identity = stamp(fs.fstatSync(empty, { bigint: true })); }
-  finally { fs.closeSync(empty); }
-  if (privateStat(payload, false) !== identity) fail();
-  const binding = { owner, nonce, folder, capture, key: c.key, payload: identity };
-  let control;
+  let folder, control;
   try {
-    fs.writeFileSync(record, JSON.stringify(binding), { mode: 0o600, flag: 'wx', flush: true });
+    folder = privateStat(temp, true);
+    const payload = path.join(temp, 'payload');
+    const record = path.join(temp, 'control');
+    // Windows needs the stage and its children closed for each move.
+    const empty = fs.openSync(payload, 'wx', 0o600);
+    let saved;
+    try { saved = stamp(fs.fstatSync(empty, { bigint: true })); }
+    finally { fs.closeSync(empty); }
+    if (privateStat(payload, false) !== saved) fail();
+    fs.writeFileSync(record, JSON.stringify({ owner, nonce, key: c.key }), { mode: 0o600, flag: 'wx', flush: true });
     control = privateStat(record, false);
     flush(temp);
     move(temp, dir, folder);
     const bound = path.join(dir, 'payload');
-    if (privateStat(bound, false) !== binding.payload || privateStat(path.join(dir, 'control'), false) !== control) fail();
+    if (privateStat(bound, false) !== saved || privateStat(path.join(dir, 'control'), false) !== control) fail();
     // Reopen without truncation and prove this is still the bound empty file.
     const fd = fs.openSync(bound, 'r+');
     try {
       const current = fs.fstatSync(fd, { bigint: true });
-      if (stamp(current) !== binding.payload || current.nlink !== 1n || current.size !== 0n) fail();
+      if (stamp(current) !== saved || current.nlink !== 1n || current.size !== 0n) fail();
       fs.writeFileSync(fd, data);
       fs.fsyncSync(fd);
-      // exFAT and FAT32 give a file another number with its first bytes. The handle is still this file.
-      binding.payload = stamp(fs.fstatSync(fd, { bigint: true }));
     } finally { fs.closeSync(fd); }
     before();
-    if (privateStat(bound, false) !== binding.payload) fail();
+    if (privateStat(bound, false) !== saved) fail();
+    standing(c);
     try { fs.renameSync(bound, file); }
-    catch (error) { if (intent || stat(bound) || !stat(file) || privateStat(file, false) !== binding.payload) throw error; }
-    if (privateStat(file, false) !== binding.payload || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
+    catch (error) { if (intent || stat(bound) || !stat(file) || privateStat(file, false) !== saved) throw error; }
+    if (privateStat(file, false) !== saved || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
   } finally {
     // Cleanup cannot change the result of an already committed replacement.
-    if (control) {
-      finished.add(owner);
-      try { retire(dir, binding, control, payload => payload === binding.payload); } catch { /* Swept under the same gate on retry or deletion. */ }
-    }
+    try {
+      if (stat(temp)) clear(temp);
+      else if (control) {
+        finished.add(owner);
+        retire(c, dir, { owner, nonce }, folder, control);
+      }
+    } catch { /* Swept under the same gate on retry or deletion. */ }
   }
 }
 
 function readIndex(file) {
-  if (!stat(file)) return null;
-  if (!stat(file)?.isFile()) fail();
+  if (!stat(file)?.isFile()) {
+    if (absent(file)) return null; // only a list that really isn't there is an empty one
+    fail();
+  }
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
 }
 function updateIndexLocked(c, transform) {
@@ -295,13 +412,11 @@ function updateIndexLocked(c, transform) {
   if (next !== (original ?? '')) {
     replace(c, file, next, () => {
       if (!c.indexHeld() || readIndex(file) !== original) fail();
-      if (!c.target) check(c);
-      else if (fingerprint(c.tombstone) !== c.target || stat(c.dir)) fail();
-    }, c.target || c.source);
+    });
   }
   if ((readIndex(file) ?? '') !== next) fail();
   return next;
 }
 
-module.exports = { investigate, MARKER, RECORDING, withDelete, withMutation, claimNew, withIndex, clearThread, refuse, sweepStages, updateIndexLocked,
-  hasReservations, fingerprint, tombstonePath, check, replace };
+module.exports = { investigate, listHeldElsewhere, gone, look, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
+  sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, check, replace };

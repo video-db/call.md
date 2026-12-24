@@ -59,7 +59,8 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 // ----------------------------------------------------------------- data
 
 /** strict: a transcript that cannot be read throws, so it is never taken for a call without speech. */
-function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false } = {}) {
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false, read } = {}) {
+  if (read) return loadStrictly(dir, info, read);
   return {
     dir,
     info: info || {},
@@ -67,6 +68,20 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
     summary: store.readText(path.join(dir, 'summary.md')) || '',
     summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
     coach: store.readJson(path.join(dir, COACH_JSON), null),
+  };
+}
+
+/** The same, where a file that is held is never taken for a missing one: read throws for it. */
+function loadStrictly(dir, info, read) {
+  const text = name => read(path.join(dir, name)) ?? '';
+  const parse = line => { try { return JSON.parse(line); } catch { return null; } };
+  return {
+    dir,
+    info: info || {},
+    events: text('events.jsonl').split('\n').map(parse).filter(Boolean),
+    summary: text('summary.md'),
+    summaryData: parse(text(SUMMARY.SUMMARY_JSON)),
+    coach: parse(text(COACH_JSON)),
   };
 }
 
@@ -773,8 +788,8 @@ function momentsFor(model) {
 const page = () => require('./review-page');
 
 /** coach-review.md for one meeting folder, as it should be now: { name, text, model }. */
-function reviewFile(dir, { now = Date.now(), claudeApp, info } = {}) {
-  const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
+function reviewFile(dir, { now = Date.now(), claudeApp, info, read } = {}) {
+  const model = buildReview(loadMeeting(dir, info, { read }), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
   return { name: COACH_MD, text: renderCoachMarkdown(model), model };
 }
 

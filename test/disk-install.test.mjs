@@ -256,6 +256,37 @@ test('an update offline from an incomplete runtime fails at once with a clear me
   }
 });
 
+test('an earlier runtime that cannot be copied is not needed: the update downloads instead, and a repair waits', () => {
+  // Part of the packages arrives, then a file is locked, as by a virus scanner.
+  const stop = (code) => `fs.promises.cp = async (from, to, o) => { await cp(from, to, o); if (from.endsWith('node_modules')) { fs.writeFileSync(require('path').join(to, 'half'), ''); throw Object.assign(new Error('${code}: a file'), { code: '${code}' }); } };`;
+  for (const platform of ['darwin', 'win32']) {
+    const c = computer(platform);
+    atPins(() => null, () => c.install());
+    const before = c.state().runtime;
+    const files = snapshot(before);
+    assert.notEqual(c.install(['--no-launch'], preload(c, stop('ENOSPC'))).status, 0);
+    assert.equal(c.state().error, 'the disk is full');
+    assert.equal(count(c.log(), /^npm ci --/gm), 1, 'no download onto a full disk');
+    assert.equal(c.install(['--no-launch', '--force'], preload(c, stop('EBUSY'))).status, 0, c.installLog());
+    const { status, runtime } = c.state();
+    assert.equal(status, 'ready');
+    assert.notEqual(runtime, before);
+    assert.equal(c.ask('return C.runtimeState(data).ready;'), true);
+    assert.deepEqual([/^npm ci --/gm, /^electron install/gm].map((re) => count(c.log(), re)), [2, 2]);
+    assert.ok(!fs.existsSync(path.join(runtime, 'node_modules', 'half')), 'nothing of the half copy is kept');
+    assert.deepEqual(fs.readFileSync(addonIn(runtime)), program(platform === 'darwin' ? 'darwin-arm64' : 'win32-x64'));
+    assert.match(c.installLog(), /that copy failed, so everything is downloaded: EBUSY/);
+    assert.deepEqual(snapshot(before), files);
+
+    fs.writeFileSync(addonIn(runtime), 'damaged');
+    c.install(['--no-launch', '--force'], preload(c, stop('EBUSY')));
+    assert.equal(c.repair().tries, 1);
+    assert.ok(!c.runtimes().includes(`${path.basename(runtime)}.2`), 'the repair left nothing');
+    assert.equal(count(c.log(), /^npm ci --/gm), 2, 'and downloaded nothing');
+    assert.equal(c.ask('return C.runtimeState(data).ready;'), true);
+  }
+});
+
 test('other packages are never taken from an earlier runtime', () => {
   const c = computer('win32');
   c.install();

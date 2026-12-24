@@ -441,7 +441,7 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
   const runtime = runtimeCandidate(dataDir);
   const repair = path.resolve(runtime) !== path.resolve(active.dir);
   // The rest comes from a finished runtime when there is one: the damaged one's own, or an earlier version's.
-  const source = reusableRuntime(dataDir);
+  let source = reusableRuntime(dataDir);
   const goOn = async () => {
     if (addonOnly && (await busyNow(dataDir))) throw Object.assign(new Error('the recorder is busy'), { busy: true });
   };
@@ -473,7 +473,16 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
 
     if (source) {
       log(`the packages, Electron and the capture program come from ${source}`);
-      await copyRuntime(source, runtime, goOn);
+      try {
+        await copyRuntime(source, runtime, goOn);
+      } catch (error) {
+        // A repair can wait. A full disk has no room for a download either.
+        if (addonOnly || error.code === 'ENOSPC') throw error;
+        log(`that copy failed, so everything is downloaded: ${error.message}`);
+        source = null;
+        fs.rmSync(paths.userPath(runtime), { recursive: true, force: true, maxRetries: 3 });
+        store.ensureDir(runtime);
+      }
     }
     const deps = store.readJson(path.join(runtime, '.deps.json'));
     if (!(deps && deps.lock_sha256 === packagesHash() && fs.existsSync(paths.userPath(path.join(runtime, 'node_modules'))))) {

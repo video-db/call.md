@@ -495,6 +495,24 @@ for (const [what, change] of [
   });
 }
 
+test('signed out past the time limit, and the person signs in: the list is read at once, not at the next look', async () => {
+  const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+  const { c } = await recordAndStop(ctx);
+  const files = FakeCaptureClient.files.splice(0);
+  ctx.account.signedIn = false;
+  await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
+  ctx.rec.delivery.t.lookEveryMs = 60_000;
+  await tick(100); // the looks already set are over
+  FakeCaptureClient.files.push(...files);
+  ctx.account.signedIn = true;
+  await tick(100);
+  assert.equal(ctx.rec.startable(), false, 'no look by itself');
+  ctx.rec.signedIn();
+  await until(() => ctx.rec.startable(), 500, 'the list to be read');
+  assert.ok(!did(c, 'shutdown'));
+  await ctx.rec.shutdown();
+});
+
 test('a file closed after its time was up is still delivered, with and without a new recording', async () => {
   for (const next of [false, true]) {
     const ctx = setup({ deliveryTiming: { finishWaitMs: 80 } });

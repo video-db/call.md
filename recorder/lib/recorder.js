@@ -5370,6 +5370,7 @@ class Recorder {
 
   signedIn() {
     this.pages.signedIn();
+    this.delivery.signedIn();
     for (const [id, video] of this.pendingRenames) this.labelVideo(id, video, { renameOnly: true });
   }
 

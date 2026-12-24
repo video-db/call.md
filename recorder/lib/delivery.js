@@ -769,6 +769,11 @@ class Delivery {
     return this.looking;
   }
 
+  /** Signed in: a file that could not be listed may be now, and a start is held for it (startHeld). Not at the next look, but at once. */
+  signedIn() {
+    if (!this.closed && this.unlisted.size) this.lookAgain(this.sender());
+  }
+
   /** After news of a file: a look already under way may go by an older list, so one more follows it. */
   lookAgain(client) {
     const before = this.looking;

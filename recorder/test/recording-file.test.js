@@ -507,8 +507,12 @@ test('signed out past the time limit, and the person signs in: the list is read 
   ctx.account.signedIn = true;
   await tick(100);
   assert.equal(ctx.rec.startable(), false, 'no look by itself');
+  const looks = () => c.calls.filter((x) => x[0] === 'command' && x[1] === 'listLocalRecordings').length;
+  const before = looks();
   ctx.rec.signedIn();
   await until(() => ctx.rec.startable(), 500, 'the list to be read');
+  await tick(100);
+  assert.equal(looks(), before + 1, 'once');
   assert.ok(!did(c, 'shutdown'));
   await ctx.rec.shutdown();
 });
@@ -846,7 +850,7 @@ function quitMenu(recorder, updateReady = false) {
     quitWaiting: () => Boolean(quitPending), restartForUpdate, updateView, requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, cancelFailedQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
   })`].join('\n'), {
     recorder, Q, questions, auth, NAME: 'Call.md', path, DATA: recorder.d.dataDir,
-    process, app, powerMonitor, BUSY_WORDS: {}, queueMicrotask,
+    process, app, powerMonitor, BUSY_WORDS: {}, QUIT_ASKS: '', queueMicrotask,
     store: { writeJson() {} }, log() {}, notify: (notice) => notices.push(notice),
     appWindow: { open: (_, { row }) => rows.push(row), post() {} }, settingsOpen: () => false,
     updater: updateReady ? { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) } : null,

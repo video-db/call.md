@@ -76,7 +76,7 @@ async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, fr
     live: (status) => status === 'recording' || status === 'paused',
     // Quit, with its real functions: only the exit itself is written down.
     Q, path, DATA: dataDir, store: { writeJson: noop }, notify: noop, queueMicrotask, updateRestartTimer: null, publishUpdate: noop, updater: null,
-    ask: async (kind, { card }) => { context.questions.set(kind, card); }, shutdownAndExit: (why) => seen.exits.push(why),
+    ask: async (kind, { card }) => { context.questions.set(kind, card); }, removeRecorderJson: noop, QUIT_ASKS: main.match(/const QUIT_ASKS = '(.*)';/)[1], shutdownAndExit: (why) => seen.exits.push(why),
     frontApp: () => Promise.resolve(null), askGeneration: 0, refreshTray: noop,
   });
   vm.runInContext(`onExpired = ${main.match(/^    onExpired: (\(message[^]*?^    \}),$/m)[1]}`, context);
@@ -446,6 +446,7 @@ test('signed out, a call that would be recorded by itself opens no sign-in page,
   await tick(60);
   nothing();
   // The sign-in ends while such a call's recording begins.
+  assert.equal(a.seen.logs.filter((l) => l.msg === 'a detected call was not recorded automatically: signed out').length, 2);
   assert.equal(a.context.startRecording({ source: 'call-detected' }).ok, true);
   await a.rec.startPromise;
   assert.deepEqual([a.seen.signIns, a.rec.status, a.rec.m], [0, 'idle', null]);
@@ -631,7 +632,7 @@ test('a call that starts while Quit waits, and the quit is then called off: not 
 
 test('Quit was chosen while a detected call was about to be recorded: it is not', () => {
   const step = main.match(/async function recordActionNow\([\s\S]*?\n\}/)[0];
-  assert.match(step, /await askMicrophoneFirst\(\);\n  if \(source === 'call-detected' && \(quitting \|\| quitPending\)\) return null;[^\n]*\n  const r = startRecording\(/, 'checked after the last wait, right before the start');
+  assert.match(step, /await askMicrophoneFirst\(\);\n  if \(source === 'call-detected' && \(quitting \|\| quitPending \|\| quitAsked\(\)\)\) return null;[^\n]*\n  const r = startRecording\(/, 'checked after the last wait, right before the start');
 });
 
 // ------------------------------------------------------------------ past the time limit, and the capture program can't list its files
@@ -663,22 +664,128 @@ test('the capture program can not list its files: past the time limit the bar lo
   assert.equal(a.rec.start({ source: 'cli' }).message, REOPEN, 'and to the plugin');
   assert.deepEqual(a.accepted(), []);
 
+  // What the line says, and nothing more: quit, and reopen.
   a.context.requestQuit({ fromMenu: true });
-  assert.equal(quitWaits(a.context), true);
-  a.context.requestQuit({ fromMenu: true });
-  const card = a.context.questions.get('quit-now');
-  assert.equal(card.text, 'Call.md closes by itself once it is ready. Quit now, and it finishes the next time Call.md opens.');
-  a.context.answerQuitNow('quit-now', card.intent);
+  asks(a);
+  pressQuitCard(a, 'quit-now');
   assert.deepEqual(a.seen.exits, ['quit-now']);
   await a.rec.shutdown();
-
   const b = await app(t, {}, { from: a });
-  await until(() => b.rec.startable(), 2000, 'a start to be possible');
   b.context.recordAction('widget', {});
   await until(() => b.rec.status === 'recording', 2000, 'the recording');
   assert.equal(b.accepted().length, 1);
   const info = JSON.parse(fs.readFileSync(path.join(a.first.dir, 'info.json'), 'utf8'));
   assert.notEqual(info.export.status, 'failed', 'and the last recording is still expected');
+});
+
+/** Past the time limit with no list: Record says to quit and reopen Call.md. */
+async function pastLimit(t, settings = {}) {
+  const a = await app(t, settings, { finishWaitMs: 100 });
+  const { listFiles } = a.client;
+  a.listAgain = () => { a.client.listFiles = listFiles; };
+  a.seen.bar = true;
+  a.context.setWidgetVisible = (visible) => { a.seen.bar = visible; };
+  unlisted(a);
+  await a.rec.stop('user');
+  await until(() => a.rec.fileUnlisted(), 2000, 'the time to be up');
+  return a;
+}
+const quitCard = (a) => a.context.questions.get('quit-now') || null;
+/** The card asks, and nothing waits to close behind it. */
+function asks(a) {
+  assert.deepEqual([quitCard(a).tag, quitCard(a).text], ['Your recording is still processing.', 'Quitting now may cut it short.']);
+  assert.deepEqual(quitCard(a).actions.map((x) => x.label), ['Quit now', 'Keep processing']);
+  assert.deepEqual([quitWaits(a.context), a.seen.exits], [false, []]);
+}
+/** As the controls send it (onPillAction). */
+const pressQuitCard = (a, id) => a.context.answerQuitNow(id, quitCard(a).intent);
+/** A handler main.js gives to app, powerMonitor or the control server. */
+const handler = (a, pattern) => vm.runInContext(`(${main.match(pattern)[1]})`, a.context);
+const beforeQuit = (a) => handler(a, /app\.on\('before-quit', (\(event\) => \{[^]*?\n  \})\);/)({ preventDefault() {} });
+const plugin = (a) => handler(a, /'POST \/quit': (\(b\) => \{[^]*?\n    \}),/)({});
+
+for (const [how, quit] of [['menu, bar or taskbar', (a) => a.context.requestQuit({ fromMenu: true })], ['Dock or keyboard', beforeQuit], ['plugin', plugin]]) {
+  test(`the same: one Quit from the ${how} asks at once, and Quit now quits`, async (t) => {
+    const a = await pastLimit(t);
+    const answer = quit(a);
+    asks(a);
+    if (how === 'plugin') assert.equal(answer.message, 'The last recording is still saving. To quit anyway, choose Quit now in Call.md. That may cut it short.');
+    pressQuitCard(a, 'quit-now');
+    assert.deepEqual([a.seen.exits, quitCard(a)], [['quit-now'], null]);
+  });
+}
+
+for (const id of ['quit-keep', 'dismiss']) {
+  test(`the same: ${id === 'dismiss' ? 'the × of that card' : 'Keep processing'} leaves Call.md open with its bar, nothing waits to close, and the next Quit asks again`, async (t) => {
+    const a = await pastLimit(t);
+    a.context.requestQuit({ fromMenu: true });
+    a.client.emit('meeting-detected', DETECTED);
+    pressQuitCard(a, id);
+    assert.deepEqual([quitCard(a), quitWaits(a.context), a.seen.bar, a.seen.exits], [null, false, true, []]);
+    await tick(60);
+    assert.deepEqual([a.seen.cards, a.context.waitingCall], [[], null], 'a call noticed meanwhile is not offered');
+    a.context.recordAction('widget', {});
+    assert.equal(a.seen.flashes.at(-1), REOPEN);
+    a.client.emit('meeting-detected', { ...DETECTED, app: 'com.microsoft.teams2' });
+    await until(() => a.seen.cards.length === 1, 1000, 'the next call to be noticed');
+    a.context.requestQuit({ fromMenu: true });
+    asks(a);
+  });
+}
+
+for (const [how, end] of [['the file closes', (a) => a.client.fileReady({ sessionId: 'cap-1' })], ['the list can be read again', (a) => a.listAgain()]]) {
+  for (const call_action of ['ask', 'record']) {
+    test(`the same: ${how} while the card is up, so it goes by itself, Call.md stays open and calls are noticed again (${call_action})`, async (t) => {
+      const a = await pastLimit(t, { call_action });
+      a.context.requestQuit({ fromMenu: true });
+      a.client.emit('meeting-detected', DETECTED);
+      end(a);
+      await until(() => !quitCard(a), 2000, 'the card to go');
+      await tick(60);
+      assert.deepEqual([a.seen.cards, a.seen.starts, a.seen.exits, a.seen.bar, quitWaits(a.context)], [[], [], [], true, false], 'the call noticed meanwhile is left alone');
+      a.context.onMeeting({ kind: 'detected', ...DETECTED, app: 'com.microsoft.teams2' }, { busy: false });
+      if (call_action === 'ask') return assert.equal(a.seen.cards.length, 1);
+      await until(() => a.rec.status === 'recording', 2000, 'the next call to be recorded');
+      a.context.requestQuit({ fromMenu: true });
+      assert.ok(a.context.questions.get('quit'), 'and Quit asks its usual question about it');
+      assert.deepEqual([quitCard(a), a.seen.exits], [null, []]);
+    });
+  }
+}
+
+test('the same: a recording that starts takes the card away', async (t) => {
+  const a = await pastLimit(t);
+  a.context.requestQuit({ fromMenu: true });
+  a.listAgain();
+  await until(() => a.rec.startable(), 2000, 'a start to be possible');
+  a.context.recordAction('widget', {});
+  assert.equal(quitCard(a), null, 'at once');
+  await until(() => a.rec.status === 'recording', 2000, 'the recording');
+  assert.deepEqual([quitCard(a), a.seen.exits], [null, []]);
+});
+
+for (const [how, why, end] of [
+  ['the system shuts down', 'system-shutdown', (a) => handler(a, /powerMonitor\.on\('shutdown', (\(e\) => \{[^]*?\n  \})\);/)({ preventDefault() {} })],
+  ['Windows ends the session', 'session-end', (a) => handler(a, /\n(function onSessionEnd\([^]*?\n\})/)(null, 'end')],
+  ['a signal arrives', 'signal', (a) => { vm.runInContext('quitBySignal = true; quitDirect = true', a.context); beforeQuit(a); }],
+]) {
+  for (const up of [true, false]) {
+    test(`the same: ${how} ${up ? 'with the card up' : 'and no card is up'}: Call.md closes and asks nothing`, async (t) => {
+      const a = await pastLimit(t);
+      if (up) a.context.requestQuit({ fromMenu: true });
+      const card = quitCard(a);
+      end(a);
+      assert.deepEqual([a.seen.exits, quitWaits(a.context)], [[why], false]);
+      assert.equal(quitCard(a), up ? card : null, 'nothing new is asked');
+    });
+  }
+}
+
+test('within the time limit one Quit shows no card and waits, as always', async (t) => {
+  const a = await app(t);
+  await a.rec.stop('user');
+  a.context.requestQuit({ fromMenu: true });
+  assert.deepEqual([quitCard(a), quitWaits(a.context), a.seen.exits], [null, true, []]);
 });
 
 for (const when of ['before', 'after']) {

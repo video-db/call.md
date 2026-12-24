@@ -218,11 +218,12 @@ function quitPill() {
  * Quit again while Call.md waits for a stopped recording to process: asked on the controls, which show for it.
  * Keep processing is the main button, and what its × means.
  */
-function quitNowPill() {
+// waits: Call.md is waiting to close. Not when Record says to quit and reopen (recorder.fileUnlisted): Quit asks first there.
+function quitNowPill({ waits = true } = {}) {
   return {
     kind: 'quit-now',
     tag: 'Your recording is still processing.',
-    text: 'Call.md closes by itself once it is ready. Quit now, and it finishes the next time Call.md opens.',
+    text: waits ? 'Call.md closes by itself once it is ready. Quit now, and it finishes the next time Call.md opens.' : 'Quitting now may cut it short.',
     actions: [
       { id: 'quit-now', label: 'Quit now' },
       { id: 'quit-keep', label: 'Keep processing', primary: true },

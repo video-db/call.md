@@ -128,3 +128,37 @@ test('The answer holds only for the very folder it was made for', async t => {
   fs.renameSync(root + '-out', root);
   assert.equal(steady(), true, 'the drive is back');
 });
+
+test('A share on Windows is not steady, though a try there goes well', async t => {
+  const { root, steady } = launch(t);
+  assert.equal(drive.tryOut(root), true);
+  const native = t.mock.method(fs.realpathSync, 'native', () => '\\\\server\\calls');
+  assert.equal(drive.tryOut(root), false);
+  await drive.ask(root);
+  assert.ok(native.mock.callCount());
+  assert.equal(steady(), false);
+});
+
+test('A drive that cannot say the real path of the calls folder is not steady', async t => {
+  const { root, steady } = launch(t);
+  t.mock.method(fs.realpathSync, 'native', () => { throw Object.assign(new Error('refused'), { code: 'EISDIR' }); });
+  await drive.ask(root);
+  assert.equal(steady(), false);
+});
+
+test('What a crash left of a try is removed by a later launch, and nothing else', async t => {
+  const { root, writes } = launch(t);
+  const nonce = require('node:crypto').randomUUID();
+  const old = ['.callmd-test-' + nonce, '.callmd-drive-try-' + '0'.repeat(60) + '-' + nonce];
+  const kept = ['.callmd-test-mine', '.callmd-test-' + nonce.replace(/^./, c => c === 'a' ? 'b' : 'a')];
+  for (const name of [...old, ...kept]) fs.mkdirSync(path.join(root, name));
+  fs.writeFileSync(path.join(root, old[1], 'file'), 'try');
+  fs.writeFileSync(path.join(root, old[0] + '.file'), 'try');
+  const full = '.callmd-test-' + require('node:crypto').randomUUID();
+  fs.mkdirSync(path.join(root, full));
+  fs.writeFileSync(path.join(root, full, 'notes.txt'), 'mine');
+  const hoursAgo = new Date(Date.now() - 2 * 3600_000);
+  for (const name of [...old, old[0] + '.file', kept[0], full]) fs.utimesSync(path.join(root, name), hoursAgo, hoursAgo);
+  await writes.tryDrive();
+  assert.deepEqual(fs.readdirSync(root).sort(), [...kept, full].sort(), 'the last kept one is a try of a moment ago');
+});

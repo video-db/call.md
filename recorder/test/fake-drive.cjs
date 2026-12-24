@@ -8,6 +8,8 @@
  *            of another length gives another number
  *   linux    FAT32 on Linux: one mode for the whole drive, and numbers handed out as files are looked at
  *   private  the same, mounted for its owner only, so only a refused mode change shows it
+ *   share    a share on Windows of such a drive: the try goes well and the calls folder keeps its number, but a
+ *            call's folder and its files get another one at every look
  *   refuses  nothing can be tried out on it
  */
 const fs = require('node:fs');
@@ -59,6 +61,21 @@ if (kind === 'linux' || kind === 'private') {
     return s;
   });
   fs.chmodSync = () => { throw Object.assign(new Error('not permitted'), { code: 'EPERM' }); };
+}
+
+if (kind === 'share') {
+  const SHARE = '\\\\server';
+  const local = at => typeof at === 'string' && at.startsWith(SHARE) ? at.slice(SHARE.length) : at;
+  for (const name of Object.keys(real)) {
+    if (name.endsWith('Sync')) fs[name] = Object.assign((...args) => real[name](...args.map(local)), real[name]);
+  }
+  fs.realpathSync.native = at => SHARE + real.realpathSync.native(local(at));
+  let next = 900000000000n;
+  for (const name of ['lstatSync', 'statSync']) fs[name] = (at, ...args) => {
+    const s = real[name](local(at), ...args);
+    if (typeof s?.ino === 'bigint' && /[\\/]\d{4}-\d\d-\d\d-\d{4}-/.test(String(at))) s.ino = next++;
+    return s;
+  };
 }
 
 if (kind === 'refuses') {

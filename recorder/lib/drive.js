@@ -30,6 +30,7 @@ const WAITS_MS = [20, 60, 200, 500, 1000];
 async function ask(root, { log = () => {}, wanted = () => true } = {}) {
   if (verdict(root)) return;
   const id = idOf(root);
+  sweepTries(root);
   let steady, failed;
   for (const ms of [0, ...WAITS_MS]) {
     if (ms) await new Promise(resolve => setTimeout(resolve, ms));
@@ -55,6 +56,7 @@ function tryOut(root) {
     const now = stat(at);
     return Boolean(was.ino && now && now.ino === was.ino && now.birthtimeNs === was.birthtimeNs);
   };
+  if (onShare(root)) return false;
   fs.mkdirSync(dir, { mode: 0o700 });
   try {
     if (!keepsModes(dir)) return false;
@@ -69,6 +71,34 @@ function tryOut(root) {
   } finally {
     // A leftover holds nothing of a call.
     for (const left of [dir, moved, file]) try { fs.rmSync(left, { recursive: true, force: true }); } catch {}
+  }
+}
+
+/**
+ * A share on Windows, also one with a drive letter: its real path starts with two backslashes. What the server
+ * keeps it on can give out other numbers later, after a try that went well. A drive that can't say its real
+ * path isn't trusted either.
+ */
+function onShare(root) {
+  try { return fs.realpathSync.native(root).startsWith('\\\\'); } catch { return true; }
+}
+
+const TRY = /^\.callmd-(test|drive-try-0{60})-[0-9a-f-]{36}(\.file)?$/;
+/** Removes what a crash in the middle of a try left. It is empty, or holds one file of our own. */
+function sweepTries(root) {
+  let names;
+  try { names = fs.readdirSync(root).filter(name => TRY.test(name)); } catch { return; }
+  for (const name of names) {
+    const at = path.join(root, name);
+    try {
+      const is = stat(at);
+      if (Date.now() - Number(is.mtimeMs) < 3600_000) continue; // another Call.md may be trying now
+      if (!is.isDirectory()) fs.unlinkSync(at);
+      else {
+        fs.rmSync(path.join(at, 'file'), { force: true });
+        fs.rmdirSync(at); // only an empty one
+      }
+    } catch { /* at a later launch */ }
   }
 }
 

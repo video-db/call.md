@@ -1,1 +1,0 @@
-- **Windows:** The plugin installs when your user name has accented or non-Latin letters

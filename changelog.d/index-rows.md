@@ -1,1 +1,0 @@
-- Your meeting index keeps earlier calls when its file is briefly unavailable

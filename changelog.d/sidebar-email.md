@@ -1,1 +1,0 @@
-- Long email addresses no longer widen the sidebar.

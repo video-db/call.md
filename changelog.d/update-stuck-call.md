@@ -1,1 +1,0 @@
-- Updates install even when a call is stuck in processing

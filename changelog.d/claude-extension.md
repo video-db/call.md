@@ -1,1 +1,0 @@
-- Turning off Claude also removes its local extension copy.

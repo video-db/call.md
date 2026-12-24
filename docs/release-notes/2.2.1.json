@@ -1,0 +1,95 @@
+{
+  "version": "2.2.1",
+  "entries": [
+    {
+      "fragment": "mute-pause-held-files.md",
+      "text": "- Mute and Pause stop recording even when a call file is busy.",
+      "number": 288,
+      "type": "fix"
+    },
+    {
+      "fragment": "update-stuck-call.md",
+      "text": "- Updates install even when a call is stuck in processing.",
+      "number": 292,
+      "type": "fix"
+    },
+    {
+      "fragment": "call-writing.md",
+      "text": "- Late summaries and coach insights stay with the call they came from.",
+      "number": 285,
+      "type": "fix"
+    },
+    {
+      "fragment": "index-rows.md",
+      "text": "- Your meeting index keeps earlier calls when its file is briefly unavailable.",
+      "number": 287,
+      "type": "fix"
+    },
+    {
+      "fragment": "call-after-stop.md",
+      "text": "- Automatic recording now catches calls that start right after another ends.",
+      "number": 291,
+      "type": "fix"
+    },
+    {
+      "fragment": "shared-page-held-files.md",
+      "text": "- Shared call pages stay complete when another program has a call's file open.",
+      "number": 294,
+      "type": "fix"
+    },
+    {
+      "fragment": "windows-user-names.md",
+      "text": "- **Windows:** The plugin installs when your user name has accented or non-Latin letters.",
+      "number": 290,
+      "type": "fix"
+    },
+    {
+      "fragment": "windows-plugin-setup.md",
+      "text": "- **Windows:** The plugin sets up without the Microsoft Visual C++ Redistributable.",
+      "number": 289,
+      "type": "fix"
+    },
+    {
+      "fragment": "chatgpt-windows.md",
+      "text": "- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.",
+      "number": 281,
+      "type": "fix"
+    },
+    {
+      "fragment": "restart-offer.md",
+      "text": "- Reopening Call.md while it quits cancels the restart you had queued.",
+      "number": 276,
+      "type": "fix"
+    },
+    {
+      "fragment": "claude-extension.md",
+      "text": "- Turning off Claude also removes its local extension copy.",
+      "number": 277,
+      "type": "fix"
+    },
+    {
+      "fragment": "unavailable-updates.md",
+      "text": "- Settings hides Check for updates when updates are unavailable.",
+      "number": 278,
+      "type": "fix"
+    },
+    {
+      "fragment": "ask-live-region.md",
+      "text": "- Ask no longer repeats the sharing countdown to screen readers every minute.",
+      "number": 280,
+      "type": "fix"
+    },
+    {
+      "fragment": "sidebar-email.md",
+      "text": "- Long email addresses no longer widen the sidebar.",
+      "number": 275,
+      "type": "fix"
+    },
+    {
+      "fragment": "speaker-name.md",
+      "text": "- The speaker button's tooltip is shorter.",
+      "number": 279,
+      "type": "fix"
+    }
+  ]
+}

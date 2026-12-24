@@ -102,6 +102,10 @@ class MediaJob {
     return info === store.READ_BUSY ? null : info;
   }
 
+  save(info) {
+    if (store.writeJson(this.file, info, undefined, { capture: this.origin?.read }) === false) throw new MediaPaused();
+  }
+
   current(info = this.readCurrent(this.file)) {
     if (!info || (this.origin && !this.origin.current()) || this.expected !== revision(info)) throw new MediaPaused();
     return info;
@@ -204,7 +208,7 @@ class MediaJob {
       now.export = { status: 'ready', video_id: result.videoId, stream_url: streamUrl, player_url: playerUrl, length_sec: lengthSec };
       if (now.status === 'processing') now.status = 'complete';
     } else throw new MediaPaused();
-    store.writeJson(this.file, now);
+    this.save(now);
   }
 
   // Persist intent before a chargeable request. If the process disappears
@@ -214,7 +218,7 @@ class MediaJob {
     if (Object.hasOwn(info, 'media_pending')) throw new MediaPaused();
     info.media_pending = randomUUID();
     try {
-      store.writeJson(this.file, info);
+      this.save(info);
     } catch {
       throw new MediaPaused();
     }
@@ -248,7 +252,7 @@ class MediaJob {
         delete info.media_pending;
         let saved = false;
         try {
-          store.writeJson(this.file, info);
+          this.save(info);
           saved = true;
         } catch {
           // A local fault does not count against the service's attempt limit.

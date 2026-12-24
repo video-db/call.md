@@ -22,17 +22,29 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** fs.renameSync, tried again a few times when the system refuses it for a moment. */
-function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
+/** Runs a short local step, again a few times when the system refuses it for a moment. */
+function retrying(run, { tries = 5 } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
-      rename(userPath(from), userPath(to));
-      return;
+      return run();
     } catch (error) {
       if (attempt >= tries || !TRANSIENT.has(error && error.code)) throw error;
       sleepSync(20 * attempt);
     }
   }
+}
+
+/** fs.renameSync, tried again a few times when the system refuses it for a moment. */
+function renameRetrying(from, to, { tries, rename = fs.renameSync } = {}) {
+  retrying(() => rename(userPath(from), userPath(to)), { tries });
+}
+
+// Whether the capture a write belongs to is still there. A busy read is
+// neither yes nor no: it throws, so retrying() asks again.
+function stillThere(capture) {
+  const info = capture();
+  if (info === READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+  return !!info;
 }
 
 function matchesFile(opened, stat) {
@@ -43,17 +55,13 @@ function matchesFile(opened, stat) {
 // A pathname can point at another call between checking and opening it.
 // Open only an empty file, then verify both the capture and the handle before
 // giving it any private bytes. A false return means the write was superseded.
-function writeForCapture(file, data, mode, check) {
+// Every retry checks the capture and the temp again before it goes on.
+function writeForCapture(file, data, mode, check, { tries } = {}) {
   const tmp = path.join(path.dirname(file), `.callmd-${randomUUID()}.tmp`);
   let opened;
   const matches = (stat, size) => matchesFile(opened, stat) && (size === undefined || stat.size === size);
-  const current = () => {
-    const info = check();
-    if (info === READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
-    return !!info;
-  };
   const stillOurs = size => {
-    if (!current()) return false;
+    if (!stillThere(check)) return false;
     try {
       return matches(fs.lstatSync(tmp, { bigint: true }), size);
     } catch (error) {
@@ -64,23 +72,25 @@ function writeForCapture(file, data, mode, check) {
   const size = BigInt(Buffer.byteLength(data));
   let saved = false;
   try {
-    if (!current()) return false;
+    if (!retrying(() => stillThere(check), { tries })) return false;
     const fd = fs.openSync(tmp, 'wx', mode);
     try {
       opened = fs.fstatSync(fd, { bigint: true });
-      if (!matches(opened, 0n) || !stillOurs(0n)) return false;
+      if (!matches(opened, 0n) || !retrying(() => stillOurs(0n), { tries })) return false;
       fs.writeFileSync(fd, data);
       if (!matches(fs.fstatSync(fd, { bigint: true }), size)) return false;
     } finally {
       fs.closeSync(fd);
     }
-    if (!stillOurs(size)) return false;
-    fs.renameSync(tmp, file);
-    saved = true;
+    return retrying(() => {
+      if (!stillOurs(size)) return false;
+      fs.renameSync(tmp, file);
+      saved = true;
+    }, { tries });
   } finally {
     if (opened && !saved) {
       try {
-        if (stillOurs()) fs.unlinkSync(tmp);
+        retrying(() => { if (stillOurs()) fs.unlinkSync(tmp); }, { tries });
       } catch {
         // A replacement or an unreadable path is never ours to clean up.
       }
@@ -91,7 +101,7 @@ function writeForCapture(file, data, mode, check) {
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
-  if (renameOptions?.capture) return writeForCapture(file, data, mode, renameOptions.capture);
+  if (renameOptions?.capture) return writeForCapture(file, data, mode, renameOptions.capture, renameOptions);
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -171,15 +181,11 @@ function readText(file, fallback = '', { strict = false } = {}) {
 function appendJsonLine(file, value, capture) {
   userPath(file);
   if (capture) {
-    const current = () => {
-      const info = capture();
-      return !!info && info !== READ_BUSY;
-    };
-    if (!current()) return false;
+    if (!retrying(() => stillThere(capture))) return false;
     const fd = fs.openSync(file, 'a', FILE_MODE);
     try {
       const opened = fs.fstatSync(fd, { bigint: true });
-      if (!matchesFile(opened, fs.lstatSync(file, { bigint: true })) || !current()) return false;
+      if (!retrying(() => matchesFile(opened, fs.lstatSync(file, { bigint: true })) && stillThere(capture))) return false;
       fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
     } finally {
       fs.closeSync(fd);
@@ -224,6 +230,7 @@ module.exports = {
   TRANSIENT,
   TRANSIENT_IO,
   ensureDir,
+  retrying,
   renameRetrying,
   sleepSync,
   writeFileAtomic,

@@ -26,9 +26,14 @@ function pinWriting(rec, id, known) {
   const file = path.join(dir, 'info.json');
   let folder, capture;
   try {
-    folder = directory(dir);
+    // A call held for a moment by another program is still there.
+    const info = store.retrying(() => {
+      folder = directory(dir);
+      const now = store.readInfo(file);
+      if (now === store.READ_BUSY && !known) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+      return now;
+    });
     if (!folder) return null;
-    const info = store.readInfo(file);
     capture = identity(id, info === store.READ_BUSY ? known : info);
     if (!capture || (known && capture !== identity(id, known)) || directory(dir) !== folder) return null;
   } catch {
@@ -48,10 +53,9 @@ function pinWriting(rec, id, known) {
     }
   }
 
-  const current = () => {
-    const info = read();
-    return !!info && info !== store.READ_BUSY;
-  };
+  // Only a proven replacement or removal ends the work. A busy read proves
+  // neither, and every write checks read() again before it saves anything.
+  const current = () => read() !== null;
   return { key: folder + '\0' + capture, dir, file, read, current };
 }
 

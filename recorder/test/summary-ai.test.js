@@ -949,3 +949,78 @@ for (const [kind, phase] of [['summary', 'pending'], ['coach', 'pending'], ['sum
     assert.equal(calls(), 1);
   });
 }
+
+// The next reads of info.json find it held by another program, as a virus scan does on Windows.
+function holdInfo(t, dir) {
+  const read = store.readInfo;
+  const held = { next: 0, seen: 0 };
+  t.mock.method(store, 'readInfo', file => {
+    if (held.next && file === path.join(dir, 'info.json')) {
+      held.next--;
+      held.seen++;
+      return store.READ_BUSY;
+    }
+    return read(file);
+  });
+  return held;
+}
+
+test('a busy read just before sending keeps the chosen writer', async t => {
+  const { rec, id, dir, state, calls } = fixture(t);
+  const held = holdInfo(t, dir);
+  let asked = 0;
+  t.mock.method(require('../lib/summary-engines'), 'engineOf', () => {
+    if (!asked++) held.next = 1;
+    return 'claude';
+  });
+  rec.d.claudeText = async (prompt, log, canSend) => canSend() ? { ok: true, text: JSON.stringify(reply) } : { ok: false, reason: 'failed' };
+  await rec.summarizeMeeting(id);
+  assert.equal(held.seen, 1);
+  assert.equal(state().engine, 'claude');
+  assert.equal(calls(), 0);
+});
+
+for (const kind of ['summary', 'coach']) {
+  test('a busy read as the ' + kind + ' request leaves does not fail it', async t => {
+    let held;
+    const { rec, id, dir } = fixture(t, { generate: async (collection, prompt, { guard }) => {
+      held.next = 1;
+      guard();
+      return kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' };
+    } });
+    held = holdInfo(t, dir);
+    rec.renderReview = () => {};
+    await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
+    assert.equal(held.seen, 1);
+    assert.equal(store.readJson(path.join(dir, kind + '.json')).status, 'ready');
+  });
+
+  test('a ' + kind + ' asked for while the call is busy is still written', async t => {
+    const { rec, id, dir, calls } = fixture(t, { generate: async () => kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' } });
+    const held = holdInfo(t, dir);
+    rec.renderReview = () => {};
+    held.next = 3;
+    await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
+    assert.equal(held.seen, 3);
+    assert.equal(store.readJson(path.join(dir, kind + '.json')).status, 'ready');
+    assert.equal(calls(), 1);
+  });
+}
+
+test('a rename refused for a moment does not lose the coach pending mark or leave a temp', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  const rename = fs.renameSync;
+  let refused = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(dir, 'coach.json') && refused < 2) {
+      refused++;
+      throw Object.assign(new Error('held'), { code: 'EPERM' });
+    }
+    return rename(from, to);
+  });
+  assert.equal(rec.markCoachPending(pinWriting(rec, id)), true);
+  assert.equal(refused, 2);
+  assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'pending');
+  assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+});

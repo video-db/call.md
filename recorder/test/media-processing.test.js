@@ -3025,3 +3025,93 @@ test('Review appends and links the ready recording once for the original capture
   assert.deepEqual(store.readJsonLines(path.join(dir, 'events.jsonl')).map(row => row.player_url), [url]);
   assert.equal(page.mock.callCount(), 1);
 });
+
+for (const reads of [1, 7]) {
+  test(`a call held for ${reads} reads just after its ready save still gets its event, link, page and notice`, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    const summary = path.join(dir, 'summary.md');
+    fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+    f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+    const page = t.mock.method(f.rec.pages, 'update', () => {});
+    const notify = t.mock.method(f.rec.d, 'notify', () => {});
+    const label = t.mock.method(f.rec, 'labelVideo', () => {});
+    const rename = fs.renameSync, read = store.readInfo;
+    let left = 0, seen = 0, saved = false;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to);
+      if (to === f.info && !saved && f.read().export.status === 'ready') { saved = true; left = reads; }
+    });
+    t.mock.method(store, 'readInfo', file => {
+      if (left && file === f.info) { left--; seen++; return store.READ_BUSY; }
+      return read(file);
+    });
+    await f.rec.review(id, { open: false, spend: false });
+    assert.equal(seen, reads);
+    const url = f.read().export.player_url;
+    assert.deepEqual(store.readJsonLines(path.join(dir, 'events.jsonl')).map(row => row.player_url), [url]);
+    assert.ok(store.readText(summary).includes(url));
+    assert.ok(page.mock.callCount() > 0);
+    assert.equal(notify.mock.callCount(), 1);
+    assert.equal(label.mock.callCount(), 1);
+  });
+}
+
+test('a refused rename of the summary keeps the recording link and everything after it', async t => {
+  const f = fixture(t);
+  const summary = path.join(path.dirname(f.info), 'summary.md');
+  fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+  f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+  const notify = t.mock.method(f.rec.d, 'notify', () => {});
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  const rename = fs.renameSync;
+  let refused = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === summary && !refused++) throw Object.assign(new Error('held'), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  await f.rec.review(id, { open: false, spend: false });
+  assert.equal(refused, 2);
+  assert.ok(store.readText(summary).includes(f.read().export.player_url));
+  assert.equal(notify.mock.callCount(), 1);
+});
+
+for (const [step, matches] of [
+  ['ownership proof', data => data.export.video_id],
+  ['render intent', data => data.media_pending],
+  ['finished mix', data => data.export.stage === 'rendered'],
+  ['failed export', data => data.export.status === 'failed'],
+]) {
+  test(`a swap just before the ${step} is saved leaves the copied call unchanged`, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    if (step === 'ownership proof') {
+      const info = f.read();
+      delete info.media_owner;
+      store.writeJson(f.info, info);
+      f.replies.owner = { videoId: video.videoId };
+      f.replies.links = { streamUrl: stream, playerUrl: null, lengthSec: 120 };
+    } else {
+      f.replies.lookup = { ready: false, streams: [{ id: 'mic', side: 'me' }] };
+      f.replies.render = { status: 'done', streamUrl: stream };
+      if (step === 'failed export') f.replies.export = { state: 'none' };
+      for (let i = 0; i < 3; i++) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', src: 'me', ts: Date.now(), start: i, end: i + 1, text: 'A few words' });
+    }
+    const write = store.writeJson;
+    let original;
+    t.mock.method(store, 'writeJson', (file, data, ...args) => {
+      if (!original && file === f.info && matches(data)) {
+        original = fs.readFileSync(f.info, 'utf8');
+        fs.renameSync(dir, dir + '-original');
+        fs.mkdirSync(dir);
+        fs.writeFileSync(f.info, original);
+      }
+      return write(file, data, ...args);
+    });
+    await f.rec.review(id, { open: false, spend: false });
+    assert.ok(original, 'the write was reached');
+    assert.equal(fs.readFileSync(f.info, 'utf8'), original);
+    assert.deepEqual(fs.readdirSync(dir), ['info.json']);
+  });
+}

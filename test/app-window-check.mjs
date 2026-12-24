@@ -582,6 +582,20 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(await p.locator('.empty .record').isEnabled(), true);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-empty-${scheme}`); }
 
+    // The address truncates within the existing sidebar at both widths.
+    const email = 'product.research.and.development@example.com';
+    for (const width of [721, 1180]) {
+      await p.setViewportSize({ width, height: 760 });
+      await push({ account: { signedIn: true, email: 'a@b.test' }, calls: [] });
+      const sidebar = p.locator('.sidebar');
+      const before = (await sidebar.boundingBox()).width;
+      await push({ account: { signedIn: true, email }, calls: [] });
+      const label = p.locator('#account-label');
+      assert.equal((await sidebar.boundingBox()).width, before, 'account stays within the sidebar at ' + width);
+      assert.equal(await label.getAttribute('title'), email);
+      assert.ok(await label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+    }
+
     assert.deepEqual(pageErrors, []);
   } finally {
     if (cdp) await cdp.close().catch(() => {});

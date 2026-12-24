@@ -13,6 +13,7 @@ function harness() {
   const recorder = Object.create(Recorder.prototype);
   let busy = [];
   recorder.busyWith = () => busy;
+  recorder.log = () => {};
   const calls = [];
   const timers = [];
   const context = {

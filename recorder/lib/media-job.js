@@ -82,7 +82,8 @@ class MediaReceipt {
 }
 
 class MediaJob {
-  constructor(recorder, id, info, { readCurrent = store.readJson } = {}) {
+  constructor(recorder, id, info, { readCurrent = store.readJson, origin } = {}) {
+    this.origin = origin;
     this.readCurrent = readCurrent;
     this.rec = recorder;
     this.id = id;
@@ -92,8 +93,21 @@ class MediaJob {
     this.generation = recorder.balanceAccount;
   }
 
+  // An export check started by Review can outlive the review wait. Even a
+  // byte-for-byte copy in a new directory belongs to a different review.
+  readForCommit() {
+    if (!this.origin) return store.readJson(this.file);
+    const info = this.origin.read();
+    if (!info) throw new MediaPaused();
+    return info === store.READ_BUSY ? null : info;
+  }
+
+  save(info) {
+    if (store.writeJson(this.file, info, undefined, { capture: this.origin?.read }) === false) throw new MediaPaused();
+  }
+
   current(info = this.readCurrent(this.file)) {
-    if (!info || this.expected !== revision(info)) throw new MediaPaused();
+    if (!info || (this.origin && !this.origin.current()) || this.expected !== revision(info)) throw new MediaPaused();
     return info;
   }
 
@@ -132,7 +146,7 @@ class MediaJob {
     const verified = revision({ ...this.info, media_owner: owner });
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
-      const now = store.readJson(this.file);
+      const now = this.readForCommit();
       if (!now) continue;
       if (revision(now) === verified) break; // another waiter saved this proof
       if (revision(now) !== this.expected) throw new MediaPaused();
@@ -194,7 +208,7 @@ class MediaJob {
       now.export = { status: 'ready', video_id: result.videoId, stream_url: streamUrl, player_url: playerUrl, length_sec: lengthSec };
       if (now.status === 'processing') now.status = 'complete';
     } else throw new MediaPaused();
-    store.writeJson(this.file, now);
+    this.save(now);
   }
 
   // Persist intent before a chargeable request. If the process disappears
@@ -204,7 +218,7 @@ class MediaJob {
     if (Object.hasOwn(info, 'media_pending')) throw new MediaPaused();
     info.media_pending = randomUUID();
     try {
-      store.writeJson(this.file, info);
+      this.save(info);
     } catch {
       throw new MediaPaused();
     }
@@ -227,7 +241,7 @@ class MediaJob {
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
-      const info = store.readJson(this.file);
+      const info = this.readForCommit();
       if (info && revision(info) !== this.expected) throw new MediaPaused();
       if (info) {
         const changedWait = Boolean(info.export?.status_check) !== Boolean(next.status_check);
@@ -238,7 +252,7 @@ class MediaJob {
         delete info.media_pending;
         let saved = false;
         try {
-          store.writeJson(this.file, info);
+          this.save(info);
           saved = true;
         } catch {
           // A local fault does not count against the service's attempt limit.

@@ -3,6 +3,7 @@
 /** Small file helpers: atomic JSON writes, owner-only modes, append-only JSONL. */
 
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const path = require('path');
 const { userPath } = require('./paths');
 
@@ -21,12 +22,11 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** fs.renameSync, tried again a few times when the system refuses it for a moment. */
-function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
+/** Runs a short local step, again a few times when the system refuses it for a moment. */
+function retrying(run, { tries = 5 } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
-      rename(userPath(from), userPath(to));
-      return;
+      return run();
     } catch (error) {
       if (attempt >= tries || !TRANSIENT.has(error && error.code)) throw error;
       sleepSync(20 * attempt);
@@ -34,9 +34,145 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
   }
 }
 
+/** fs.renameSync, tried again a few times when the system refuses it for a moment. */
+function renameRetrying(from, to, { tries, rename = fs.renameSync } = {}) {
+  retrying(() => rename(userPath(from), userPath(to)), { tries });
+}
+
+// Whether the capture a write belongs to is still there. A busy read is
+// neither yes nor no: it throws, so retrying() asks again.
+function stillThere(capture) {
+  const info = capture();
+  if (info === READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+  return !!info;
+}
+
+function matchesFile(opened, stat) {
+  return stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
+    stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs;
+}
+
+// The call is still there but the name no longer leads to the file opened for it.
+// Unlike a replaced call this is a failure: it is retried on a fresh file, then thrown.
+const NOT_OURS = 'ECALLFILE';
+const FRESH_FILES = 3;
+function notOurs(file) {
+  return Object.assign(new Error('Another file took the place of ' + path.basename(file)), { code: NOT_OURS });
+}
+
+function freshFiles(run) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return run();
+    } catch (error) {
+      if (attempt >= FRESH_FILES || error.code !== NOT_OURS) throw error;
+    }
+  }
+}
+
+function statOf(file) {
+  try {
+    return fs.lstatSync(file, { bigint: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// A temp another program still held when its save gave up: path -> the file's identity.
+// It has the call's words in it, so the next save in that folder removes it, or a later launch does.
+const leftTemps = new Map();
+function removeLeftTemps(dir) {
+  for (const [tmp, opened] of leftTemps) {
+    if (path.dirname(tmp) !== dir) continue;
+    try {
+      const stat = statOf(tmp);
+      if (stat && matchesFile(opened, stat)) fs.unlinkSync(tmp);
+      leftTemps.delete(tmp);
+    } catch {
+      // still held: the save after this one tries again
+    }
+  }
+}
+
+const TEMP_NAME = /^\.callmd-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+const TEMP_AGE_MS = 60_000; // far longer than a save takes; a writer that does lose its temp starts again with a fresh one
+
+/** At launch: removes the temps an earlier run left in a call's folder. pin gives the call's read(), only when there is one to remove. */
+function sweepTemps(dir, pin) {
+  let names;
+  try {
+    names = fs.readdirSync(userPath(dir)).filter((entry) => TEMP_NAME.test(entry));
+  } catch {
+    return; // unreadable: the next launch looks again
+  }
+  const capture = names.length && pin();
+  if (!capture) return;
+  for (const name of names) {
+    const tmp = path.join(dir, name);
+    try {
+      const stat = statOf(tmp);
+      if (stat?.isFile() && stat.nlink === 1n && Date.now() - Number(stat.mtimeMs) > TEMP_AGE_MS && stillThere(capture)) fs.unlinkSync(tmp);
+    } catch {
+      // still held: the next launch tries again
+    }
+  }
+}
+
+// A pathname can point at another call between checking and opening it.
+// Open only an empty file, then verify both the capture and the handle before
+// giving it any private bytes. A false return means the call was replaced.
+// Every retry checks the capture and the temp again before it goes on.
+function writeForCapture(file, data, mode, check, { tries } = {}) {
+  const tmp = path.join(path.dirname(file), `.callmd-${randomUUID()}.tmp`);
+  const size = BigInt(Buffer.byteLength(data));
+  let opened;
+  const stillOurs = expected => {
+    if (!stillThere(check)) return false;
+    const stat = statOf(tmp);
+    if (!stat || !matchesFile(opened, stat) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
+    return true;
+  };
+  let saved = false;
+  try {
+    if (!retrying(() => stillThere(check), { tries })) return false;
+    const fd = fs.openSync(tmp, 'wx', mode);
+    try {
+      opened = fs.fstatSync(fd, { bigint: true });
+      if (!retrying(() => stillOurs(0n), { tries })) return false;
+      try {
+        fs.writeFileSync(fd, data);
+      } finally {
+        // exFAT and FAT32 number a file by its first block, so it changes with the
+        // first bytes. The handle is still this file: take its identity again.
+        opened = fs.fstatSync(fd, { bigint: true });
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const result = retrying(() => {
+      if (!stillOurs(size)) return false;
+      fs.renameSync(tmp, file);
+      saved = true;
+    }, { tries });
+    if (saved) removeLeftTemps(path.dirname(file));
+    return result;
+  } finally {
+    if (opened && !saved) {
+      try {
+        retrying(() => { if (stillOurs()) fs.unlinkSync(tmp); }, { tries });
+      } catch (error) {
+        // A replacement is never ours to clean up. A file that is only held is removed later.
+        if (TRANSIENT.has(error.code)) leftTemps.set(tmp, opened);
+      }
+    }
+  }
+}
+
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
+  if (renameOptions?.capture) return freshFiles(() => writeForCapture(file, data, mode, renameOptions.capture, renameOptions));
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -58,7 +194,7 @@ function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
 }
 
 function writeJson(file, value, mode = FILE_MODE, renameOptions) {
-  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
+  return writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
 }
 
 // A temporarily unreadable meeting is different from a missing or invalid one.
@@ -113,8 +249,27 @@ function readText(file, fallback = '', { strict = false } = {}) {
 }
 
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
-function appendJsonLine(file, value) {
+function appendJsonLine(file, value, capture) {
   userPath(file);
+  if (capture) {
+    return freshFiles(() => {
+      if (!retrying(() => stillThere(capture))) return false;
+      const fd = fs.openSync(file, 'a', FILE_MODE);
+      try {
+        const opened = fs.fstatSync(fd, { bigint: true });
+        const ours = retrying(() => {
+          const stat = statOf(file);
+          if (!stillThere(capture)) return false;
+          if (!stat || !matchesFile(opened, stat)) throw notOurs(file);
+          return true;
+        });
+        if (!ours) return false;
+        fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+  }
   ensureDir(path.dirname(file));
   fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
 }
@@ -152,7 +307,9 @@ module.exports = {
   DIR_MODE,
   TRANSIENT,
   TRANSIENT_IO,
+  NOT_OURS,
   ensureDir,
+  retrying,
   renameRetrying,
   sleepSync,
   writeFileAtomic,
@@ -166,4 +323,5 @@ module.exports = {
   readText,
   appendJsonLine,
   readJsonLines,
+  sweepTemps,
 };

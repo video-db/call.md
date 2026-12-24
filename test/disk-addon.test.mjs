@@ -33,9 +33,11 @@ const id = (file) => {
 let runtimeDir, release, disk;
 if (source) {
   const bytes = fs.readFileSync(source);
-  runtimeDir = tmp();
-  fs.mkdirSync(path.join(runtimeDir, 'native'));
-  fs.writeFileSync(path.join(runtimeDir, ADDON), bytes);
+  // Windows keeps a loaded addon's file until this process has ended, after the temp folder is removed. There it
+  // gets one folder per build beside the temp folder, used again by the next run.
+  runtimeDir = process.platform === 'win32' ? path.join(path.dirname(fs.realpathSync.native(os.tmpdir())), `callmd-disk-${sha256(bytes).slice(0, 16)}`) : tmp();
+  fs.mkdirSync(path.join(runtimeDir, 'native'), { recursive: true });
+  if (!fs.existsSync(path.join(runtimeDir, ADDON))) fs.writeFileSync(path.join(runtimeDir, ADDON), bytes);
   release = { disk: { ...RELEASE.disk, targets: { ...RELEASE.disk.targets, [key]: { path: TARGETS[key], sha256: sha256(bytes) } } } };
   const loaded = load({ runtimeDir, release });
   assert.equal(loaded.native, 'available', loaded.reason);

@@ -872,3 +872,139 @@ test('switching to another file after a failure clears the old percent and time 
   assert.ok(seen.states.slice(statesBeforeLook).some((s) => s[0] === 'cap-2' && s[2] === null), 'direct runLook switch publishes reset');
   await d.shutdown();
 });
+
+// ------------------------------------------------------------------ a call with several files (capture started again during it)
+
+/** Two files of one call, both still being closed by the kept process. */
+function twoFiles(options) {
+  const ctx = setup(options);
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  const open = { stage: 'finalizing', durationSeconds: null };
+  const files = [addFile(client, 'live-cap-1-a', open), addFile(client, 'live-cap-1-b', open)];
+  ctx.d.keep(client, 'cap-1', { several: true });
+  return { ...ctx, client, files };
+}
+const said = (client, name, f, change = {}) => {
+  const { result, ...rest } = change;
+  Object.assign(f, change);
+  client.binaryManager.emit(name, { recordingId: f.recordingId, sessionId: f.sessionId, ...rest, ...(result ? { result } : {}) });
+};
+const closes = (client, f, durationSeconds = 300) => said(client, 'local-recording-ready', f, { stage: 'awaiting_token', durationSeconds });
+const ended = (client) => client.calls.some((c) => c[0] === 'shutdown');
+const RESULT = { videoId: 'm-1', playerUrl: null, streamUrl: 'https://stream.example/1.m3u8' };
+
+for (const [order, first] of [['the first', 0], ['the second', 1]]) {
+  for (const [what, tell] of [
+    ['is ready', (client, f) => closes(client, f)],
+    ['fails to close', (client, f) => said(client, 'local-recording-failed', f, { stage: 'failed', durationSeconds: null })],
+  ]) {
+    test(`several files: ${order} ${what} while the other is still open: not closed until the list shows none open`, async () => {
+      const { d, seen, client, files } = twoFiles({ timing: { finishWaitMs: 5000 } });
+      assert.equal(d.finishing(), true);
+      tell(client, files[first]);
+      assert.equal(d.finishing(), true, 'one file says nothing about the other');
+      await tick(80);
+      assert.equal(d.finishing(), true, 'nor once the list was read');
+      assert.equal(d.job('cap-1').state, 'finishing');
+      assert.deepEqual([relays(client), ended(client), seen.failed], [[], false, []]);
+      closes(client, files[1 - first], 120);
+      await until(() => !d.finishing(), 1000, 'both files to be closed');
+      await until(() => relays(client).length === 1, 1000, 'the token');
+      const sent = what === 'is ready' ? files[first] : files[1 - first];
+      assert.equal(relays(client)[0].recordingId, sent.recordingId, 'the longest is sent, as before');
+      await d.shutdown();
+    });
+  }
+}
+
+test('several files: one is ready before the list could be read: the time limit still ends the wait', async () => {
+  const { d, client, files } = twoFiles({ timing: { finishWaitMs: 250 } });
+  client.listFiles = () => { throw new Error('busy'); };
+  closes(client, files[0]);
+  await tick(80);
+  assert.equal(d.finishing(), true);
+  await until(() => !d.finishing(), 1000, 'the time to be up');
+  assert.equal(d.job('cap-1').state, 'waiting');
+  await d.shutdown();
+});
+
+for (const [route, complete] of [
+  ['the event', (client, f) => said(client, 'processing-complete', f, { stage: 'complete', durationSeconds: 300, result: RESULT })],
+  ['the list', (client, f) => Object.assign(f, { stage: 'complete', durationSeconds: 300, result: RESULT })],
+]) {
+  test(`several files: VideoDB has one (${route} says so) while the other is still open: ready at once, and the process is kept until that one is closed`, async () => {
+    const { d, seen, client, files } = twoFiles({ timing: { finishWaitMs: 5000 } });
+    await tick(20);
+    complete(client, files[0]);
+    await until(() => seen.ready.length === 1, 1000, 'the recording');
+    assert.equal(seen.ready[0][1].video_id, 'm-1');
+    assert.equal(d.job('cap-1'), null, 'the call has its recording');
+    await tick(80);
+    assert.equal(d.finishing(), true, 'the other file is still open');
+    assert.deepEqual([d.kept === client, ended(client)], [true, false], 'its process is not ended');
+    closes(client, files[1]);
+    await until(() => !d.finishing(), 1000, 'the other file to be closed');
+    await until(() => ended(client), 1000, 'the process to end');
+    assert.deepEqual([seen.ready.length, relays(client).length, d.busy()], [1, 0, false], 'nothing more is sent for this call');
+    await d.shutdown();
+  });
+
+  test(`several files: VideoDB has one (${route}) and the other never closes: the time limit ends the wait and the process`, async () => {
+    const { d, seen, client, files } = twoFiles({ timing: { finishWaitMs: 200 } });
+    complete(client, files[0]);
+    await until(() => seen.ready.length === 1, 1000, 'the recording');
+    assert.equal(d.finishing(), true);
+    await until(() => !d.finishing(), 1000, 'the time to be up');
+    await until(() => ended(client), 1000, 'the process to end');
+    assert.equal(seen.logs.filter((l) => /still not closed/.test(l.msg)).length, 1);
+    await d.shutdown();
+  });
+}
+
+test('the time a call\'s files may take to close counts once: a second file, a new list or a new capture process does not start it again', async () => {
+  const opened = [];
+  const { d, seen, client, files } = twoFiles({
+    timing: { finishWaitMs: 400 },
+    open: async () => {
+      const next = new FakeCaptureClient({ sessionToken: 'st' });
+      for (const f of FakeCaptureClient.files) f.owner = next; // still closing it, as far as this one says
+      opened.push(next);
+      return next;
+    },
+  });
+  const { since } = d.closing.get('cap-1');
+  closes(client, files[0]);
+  await tick(80);
+  assert.equal(d.closing.get('cap-1').since, since, 'not by the second file or the list');
+  client.crash();
+  assert.equal(d.finishing(), false, 'no process closes anything now');
+  await until(() => opened.length === 1 && d.finishing(), 1000, 'the next process to say it is open');
+  assert.equal(d.closing.get('cap-1').since, since, 'nor by the next process');
+  await until(() => !d.finishing(), 1000, 'the time to be up');
+  assert.ok(Date.now() - since >= 400);
+  await tick(80);
+  assert.equal(d.finishing(), false, 'and a list that still shows it open does not start it again');
+  assert.deepEqual(seen.failed, []);
+  await d.shutdown();
+});
+
+test('a list that was on its way when the file closed does not hold up the next recording until the next look', async () => {
+  for (const several of [false, true]) {
+    const { d } = setup({ timing: { finishWaitMs: 60_000, commandMs: 1000, lookEveryMs: 60_000 } });
+    const client = await recorded(d);
+    const list = client.listFiles.bind(client);
+    client.listFiles = async () => {
+      const old = list();
+      await tick(30);
+      return old;
+    };
+    d.keep(client, 'cap-1', { several });
+    d.look(client).catch(() => {});
+    await tick(10);
+    client.fileReady();
+    await tick(200);
+    assert.equal(d.finishing(), false);
+    assert.notEqual(d.job('cap-1').state, 'finishing');
+    await d.shutdown();
+  }
+});

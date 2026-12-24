@@ -1226,6 +1226,8 @@ function showDetected(card, signal, { events, now }) {
 /** A meeting signal from the capture program (recorder.js onMeetingSignal). */
 function onMeeting(signal, info) {
   if (quitting) return; // nothing is asked or recorded once Call.md is quitting
+  // Nor once Quit was chosen and waits for a recording. Called off, calls are noticed again as usual.
+  if (quitPending && signal.kind === 'detected') return;
   // Noticed by the camera alone, the capture program names no app: the one in front then is most likely the call's.
   if (signal.kind === 'detected' && !signal.app && IS_MAC && !signal.guessed) {
     frontApp()
@@ -2409,6 +2411,7 @@ async function recordActionNow(source, extra = {}) {
   // macOS asks for the microphone on behalf of Call.md itself, before anything records, as Record.md does:
   // asked by the capture program instead, the question would come once the recording had begun.
   await askMicrophoneFirst();
+  if (source === 'call-detected' && (quitting || quitPending)) return null; // Quit was chosen since the call was noticed
   const r = startRecording({ source, ...(eventId ? { eventId } : {}), ...(extra.title && !eventId ? { title: extra.title } : {}) });
   if (r && r.ok !== false) tipStartFrom = source; // the shortcut tip follows a start from the bar
   return r && r.ok !== false ? 'start' : null;

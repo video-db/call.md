@@ -462,6 +462,39 @@ test('a file closed after its time was up is still delivered, with and without a
   }
 });
 
+test('a file still being closed when its time was up and Call.md restarted: the next launch delivers it, marked', async () => {
+  const first = setup({ deliveryTiming: { finishWaitMs: 80 } });
+  const { m, c } = await recordAndStop(first);
+  await until(() => !first.rec.delivery.finishing(), 2000, 'the wait to run out');
+  await first.rec.shutdown();
+  assert.ok(did(c, 'shutdown'));
+  assert.equal(infoOf(m.dir).export.status, 'pending', 'nothing is given up');
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  again.rec.resumeExportPolls();
+  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'a token for the late file');
+  client().delivered({ sessionId: 'cap-1', videoId: 'm-late' });
+  await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the late recording');
+  assert.deepEqual([infoOf(m.dir).export.video_id, infoOf(m.dir).export.partial], ['m-late', 'salvaged']);
+  await again.rec.shutdown();
+});
+
+test('a file whose capture process was ended while closing it, and which the next one reports as failed with no length: said so, and nothing on disk is deleted', async () => {
+  const ctx = setup({ deliveryTiming: { finishWaitMs: 80 } });
+  const { m, c } = await recordAndStop(ctx);
+  const before = fs.readdirSync(m.dir);
+  await until(() => !ctx.rec.delivery.finishing(), 2000, 'the wait to run out');
+  assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+  Object.assign(FakeCaptureClient.files[0], { stage: 'failed', durationSeconds: null });
+  await ctx.rec.startPromise;
+  await until(() => infoOf(m.dir).export.status === 'failed', 2000, 'the failure');
+  assert.equal(infoOf(m.dir).export.reason, 'file_failed');
+  assert.ok(did(c, 'shutdown'));
+  assert.deepEqual(before.filter((name) => !fs.existsSync(path.join(m.dir, name))), []);
+  const commands = FakeCaptureClient.instances.flatMap((x) => x.calls.filter((call) => call[0] === 'command').map((call) => call[1]));
+  assert.deepEqual([...new Set(commands)].filter((name) => !['listLocalRecordings', 'relayRecording', 'getWindows'].includes(name)), [], 'the capture program is told to delete nothing');
+  await ctx.rec.shutdown();
+});
+
 test('a relaunch that finds a file still open: a start is offered exactly when it is accepted', async (t) => {
   const first = setup();
   const { m, c } = await recordAndStop(first);

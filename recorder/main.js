@@ -1056,6 +1056,7 @@ function showControls({ byPerson = false } = {}) {
  * Hiding them (the minus, or the menu) lasts until one of those.
  */
 let lastStatus = 'idle';
+let lastClosing = false;
 // The bar during this recording: the pill unless Expand was chosen in it (widget-minimise.js). Not saved: the next
 // recording starts small again. Development only: CALL_MD_QA_FULL_BAR keeps recordings on the full bar for the app
 // check's older cases, and POST /qa-full-bar switches it for the minimise cases.
@@ -1066,7 +1067,6 @@ const EXPAND_NUDGES = 2;
 const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
 let lastSignedIn = null;
-let idleWaiters = [];
 const live = (status) => status === 'recording' || status === 'paused';
 
 // ------------------------------------------------------- the call card
@@ -1080,15 +1080,59 @@ let cardWin = null;
 let callCards = []; // newest last
 const notNow = new Map(); // app id -> until when "Not now" holds
 let heldCall = null; // a detected call from an app that is not a known call app, waiting CC.holdMs before its card
+// While the last recording is being saved, a start is refused. These two wait for it and begin once (startWaiting).
+let waitingStart = null; // the one the person asked for: Stop and record, a reminder, Coming up
+let waitingCall = null; // a call detected meanwhile: { signal, info, since, unheard, timer }
+const CARD_WAIT_MS = 10_000; // the longest its card is held back for that
 
 function showCards() {
   if (cardWin) cardWin.show(callCards);
 }
 
-/** Forgets the detected call that waits for its card (signing out, quitting): it must not ask or record later. */
+/** Forgets the detected call that waits, and a start that does (signing out, quitting): they must not ask or record later. */
 function dropHeldCall() {
   clearTimeout(heldCall);
   heldCall = null;
+  dropWaitingCall();
+  dropWaitingStart();
+}
+
+function dropWaitingCall() {
+  clearTimeout(waitingCall?.timer);
+  waitingCall = null;
+}
+
+/** The last recording is still being saved: Record would be refused. */
+const savingLast = () => recorder.status === 'stopping' || (recorder.status === 'idle' && recorder.fileClosing());
+
+/** The same for the bar, the menus and the window. Signed out they offer signing in instead, which nothing holds up. */
+const closingShown = () => recorder.fileClosing() && Boolean(auth.status().signedIn);
+
+/** A detected call waits until the last recording is saved. Its card waits CARD_WAIT_MS at most: its Record then waits instead. */
+function holdCall(signal, info) {
+  const was = waitingCall;
+  if (was && !CC.knownCallApp(signal.app) && CC.knownCallApp(was.signal.app)) return;
+  const wait = was || { since: Date.now(), timer: null };
+  Object.assign(wait, { signal, info, unheard: false });
+  waitingCall = wait;
+  if (was) return;
+  wait.timer = setTimeout(() => {
+    // Recorded by itself, it waits for as long as it takes; with another start waiting, that one goes first.
+    if (waitingCall !== wait || waitingStart || !savingLast() || getSettings().call_action === 'record') return;
+    waitingCall = null;
+    onMeeting({ ...wait.signal, held: true, waited: true }, { ...(wait.info || {}), busy: false });
+  }, CARD_WAIT_MS);
+}
+
+/** Calls off the start that waits for the last recording to be saved. Whether there was one. */
+function dropWaitingStart() {
+  const wait = waitingStart;
+  if (!wait) return false;
+  waitingStart = null;
+  clearTimeout(wait.timer);
+  log('info', 'the start that waited was called off');
+  wait.resolve(null);
+  return true;
 }
 
 function putCard(card) {
@@ -1182,6 +1226,8 @@ function showDetected(card, signal, { events, now }) {
 /** A meeting signal from the capture program (recorder.js onMeetingSignal). */
 function onMeeting(signal, info) {
   if (quitting) return; // nothing is asked or recorded once Call.md is quitting
+  // Nor once Quit was chosen and waits for a recording, or for an answer. Called off, calls are noticed again as usual.
+  if ((quitPending || quitAsked()) && signal.kind === 'detected') return;
   // Noticed by the camera alone, the capture program names no app: the one in front then is most likely the call's.
   if (signal.kind === 'detected' && !signal.app && IS_MAC && !signal.guessed) {
     frontApp()
@@ -1203,16 +1249,20 @@ function onMeeting(signal, info) {
   if (signal.kind === 'ended' && heldCall) {
     clearTimeout(heldCall); // over before its card: nothing to ask, nothing to stop
     heldCall = null;
+    if (waitingCall) waitingCall.unheard = true; // the end names no app: it may have been that one's
     return;
   }
   if (signal.kind === 'detected' && heldCall) {
     clearTimeout(heldCall); // a known call app took over
     heldCall = null;
   }
+  if (signal.kind === 'ended') dropWaitingCall();
+  else if (!signal.waited && savingLast()) return holdCall(signal, info);
   const now = Date.now();
   // What the signal leads to is decided in lib/callcard.js (meetingStep); here it is carried out.
   const context = {
-    settings: getSettings(),
+    // Its end may have been missed while it waited: asked about, never recorded unasked.
+    settings: signal.unheard ? { ...getSettings(), call_action: 'ask' } : getSettings(),
     cards: callCards,
     dismissed: notNow,
     dnd: dndActive(now),
@@ -1241,6 +1291,10 @@ function onMeeting(signal, info) {
 function cardAction(card, id) {
   dropCard(card.id);
   if (card.kind === 'detected' && id === 'record') {
+    if (savingLast()) {
+      if (!auth.status().signedIn) return startSignIn({ from: 'record_button' });
+      return startWhenIdle({ source: 'call-card', ...(card.eventId ? { eventId: card.eventId } : { title: card.recordTitle }) }, { stop: recorder.stopPromise });
+    }
     if (recorder.status !== 'idle') return showControls();
     recordAction('call-card', { title: card.recordTitle, ...(card.eventId ? { eventId: card.eventId } : {}) });
   } else if (card.kind === 'calendar') {
@@ -1332,11 +1386,12 @@ function onRecorderState(snap) {
       guideSignIn();
       tipSoon(15_000); // after the Saved card
     }
-    if (status === 'idle' && idleWaiters.length) {
-      const waiting = idleWaiters;
-      idleWaiters = [];
-      setImmediate(() => waiting.forEach((go) => go())); // after this state change has been handled
-    }
+  }
+  quitAskEnds();
+  if ((waitingStart || waitingCall) && status === 'idle' && !snap.closing) setImmediate(startWaiting); // after this state change has been handled
+  if (Boolean(snap.closing) !== lastClosing) {
+    lastClosing = Boolean(snap.closing);
+    appWindow?.refresh(); // Record in the window follows it
   }
   // Signed in or out (a recording start that signed in, a refused token): Settings shows it.
   if (Boolean(snap.signed_in) !== lastSignedIn) {
@@ -1671,6 +1726,7 @@ function pushState(popOutAt) {
   const m = recorder.m;
   const state = {
     status: recorder.status,
+    closing: closingShown(), // the bar says Saving until a start is accepted
     elapsedMs: m && m.clock ? m.clock.elapsedMs(Date.now()) : 0,
     // The recording's longest length (Settings plus every Keep going): the timer says how much is left near the end.
     limitMs: m && m.limit ? recorder.limitMs(m) : null,
@@ -2238,24 +2294,69 @@ async function askMicrophoneFirst() {
 
 function startRecording(opts) {
   const r = recorder.start(opts);
-  if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') flash({ kind: 'hint', text: r.message, ms: 9000 });
+  if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') {
+    // A longer line, so it stays longer. As a notification it is the same words, without the tag.
+    const how = recorder.fileUnlisted() ? { ...(widgetShown() ? { tag: 'Recording' } : {}), ms: 12_000 } : { ms: 9000 };
+    flash({ kind: 'hint', text: r.message, ...how });
+  }
   return r;
 }
 
-/** Starts once nothing is starting, recording or saving any more (at most 30 seconds from now). */
-function startWhenIdle(opts, timeoutMs = 30_000) {
-  if (recorder.status === 'idle' && !recorder.m && !recorder.startPromise) return Promise.resolve(startRecording(opts));
+/**
+ * Starts once nothing is starting, recording or being saved any more: at most 30 seconds from now, or from the end of
+ * stop. Then the recorder says why not. One start waits at a time (the newest), and Stop, Quit or signing out ends the wait.
+ */
+function startWhenIdle(opts, { stop = null, timeoutMs = 30_000 } = {}) {
+  dropWaitingStart();
+  if (recorder.startable() || recorder.fileUnlisted()) return Promise.resolve(startRecording(opts)); // the second: refused, and says how to record now
   return new Promise((resolve) => {
-    const go = () => {
-      clearTimeout(timer);
-      resolve(startRecording(opts));
+    const wait = { opts, signIns: auth.signIns, since: Date.now(), timer: null, resolve };
+    waitingStart = wait;
+    const arm = () => {
+      if (waitingStart !== wait) return;
+      wait.timer = setTimeout(() => {
+        waitingStart = null;
+        log('info', 'a start waited too long for the last recording to be saved', { ms: Date.now() - wait.since });
+        resolve(recorder.status === 'idle' || recorder.status === 'stopping' ? startWaited(wait) : null);
+      }, timeoutMs);
     };
-    const timer = setTimeout(() => {
-      idleWaiters = idleWaiters.filter((f) => f !== go);
-      resolve(null);
-    }, timeoutMs);
-    idleWaiters.push(go);
+    if (stop) stop.then(arm, arm);
+    else arm();
   });
+}
+
+/**
+ * Begins the start that waited, or lets it go: once the person signed in by themselves meanwhile, called that off, or still
+ * has that page open, a recording would come unannounced. Signed out otherwise, the start opens its own sign-in page.
+ */
+function startWaited(wait) {
+  if (auth.pending || auth.signIns !== wait.signIns) {
+    log('info', 'the start that waited was let go: a sign-in of its own');
+    return null;
+  }
+  return startRecording({ ...wait.opts, signIns: wait.signIns });
+}
+
+/**
+ * The last recording is saved: the start that waited begins, and the detected call is asked about or recorded as if noticed now.
+ * The same when nobody can say whether it is (recorder.fileUnlisted): the start is refused then, with how to record now.
+ */
+function startWaiting() {
+  if (!recorder.startable() && !recorder.fileUnlisted()) return;
+  const wait = waitingStart;
+  const call = waitingCall;
+  waitingStart = null;
+  dropWaitingCall();
+  if (wait) {
+    clearTimeout(wait.timer);
+    log('info', 'a start waited for the last recording to be saved', { ms: Date.now() - wait.since });
+    wait.resolve(startWaited(wait));
+  }
+  if (call) {
+    log('info', 'a detected call waited for the last recording to be saved', { ms: Date.now() - call.since });
+    if (call.unheard && getSettings().call_action === 'record') log('info', 'a detected call is asked about, not recorded: its end may have been missed', { app: call.signal.app || null });
+    onMeeting({ ...call.signal, held: true, unheard: call.unheard }, { ...(call.info || {}), busy: recorder.status !== 'idle' });
+  }
 }
 
 /**
@@ -2311,6 +2412,10 @@ async function recordActionNow(source, extra = {}) {
     if (r) ui(sectionOf(source), verb);
     return r;
   }
+  if (source === 'call-detected' && !auth.status().signedIn) {
+    log('info', 'a detected call was not recorded automatically: signed out');
+    return null; // nobody pressed anything: no sign-in page opens by itself
+  }
   if (status === 'signin') {
     // The sign-in tab was closed: open the same page again.
     startSignIn({ from: 'record_button' });
@@ -2330,6 +2435,7 @@ async function recordActionNow(source, extra = {}) {
   // macOS asks for the microphone on behalf of Call.md itself, before anything records, as Record.md does:
   // asked by the capture program instead, the question would come once the recording had begun.
   await askMicrophoneFirst();
+  if (source === 'call-detected' && (quitting || quitPending || quitAsked())) return null; // Quit was chosen since the call was noticed
   const r = startRecording({ source, ...(eventId ? { eventId } : {}), ...(extra.title && !eventId ? { title: extra.title } : {}) });
   if (r && r.ok !== false) tipStartFrom = source; // the shortcut tip follows a start from the bar
   return r && r.ok !== false ? 'start' : null;
@@ -2366,6 +2472,7 @@ function sectionOf(source) {
 
 /** The square button, the stop shortcut and Stop recording or Cancel in the menus. */
 function stopAction() {
+  const waited = dropWaitingStart();
   // A recording that started another way during the count (the shortcut, the call card) ends the count-in.
   if (counting && (recorder.m || recorder.startPromise)) counting = false;
   if (counting) {
@@ -2382,7 +2489,7 @@ function stopAction() {
     act(recorder.stop('user'), 'stop the recording');
     return recorder.status === 'starting' ? 'cancel' : 'stop';
   }
-  return null;
+  return waited ? 'cancel' : null;
 }
 
 /**
@@ -2471,7 +2578,7 @@ function recordMeeting(eventId, source = 'reminder') {
     return;
   }
   if (recorder.m || recorder.startPromise) {
-    act(recorder.stop('user'), 'stop the recording').then(() => startWhenIdle({ eventId, source }));
+    startWhenIdle({ eventId, source }, { stop: act(recorder.stop('user'), 'stop the recording') });
     return;
   }
   startWhenIdle({ eventId, source });
@@ -2504,6 +2611,7 @@ function meetingAction(msg) {
 }
 
 function onPillAction(id, slot, intent) {
+  if (slot === 'quit-now') return answerQuitNow(id, intent); // also when it has just closed: never an answer to the card behind it
   const pill = (slot && questions.get(slot)) || questions.current();
   if (!pill) return;
   if (pill.slot === 'quit') {
@@ -2579,6 +2687,7 @@ function menuState() {
   const settings = getSettings();
   return {
     status: snap.status,
+    closing: closingShown(),
     title: snap.meeting ? snap.meeting.title : null,
     // During a recording what is muted; before one, what the next recording leaves out (the bar's switches).
     muted: snap.meeting && snap.meeting.muted ? { ...snap.meeting.muted } : { ...(recorder.nextMuted || { me: false, them: false }) },
@@ -3514,6 +3623,7 @@ function signInErrorCode(error) {
  * sign in again.
  */
 function cancelSignIn() {
+  dropWaitingStart(); // else it would open the page again, or record after another sign-in
   const waiting = auth.pending;
   // 'signin': the start it waited for is called off quietly, as the question below says what happened.
   if (recorder.status === 'signin' && (recorder.m || recorder.startPromise)) act(recorder.stop('signin'), 'cancel the recording');
@@ -4027,7 +4137,7 @@ async function appState() {
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
     namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
     reminders: signed.signedIn ? { enabled: reminders?.enabled !== false, lead_minutes: reminders?.lead_minutes, paused: dndActive(), skipped: loadReminders().skipped } : null,
-    recording: { id: m?.id, title: m?.renamed ? m.title : undefined, speaking: Boolean(m?.live && callSpeaking(Date.now())), calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
+    recording: { id: m?.id, title: m?.renamed ? m.title : undefined, speaking: Boolean(m?.live && callSpeaking(Date.now())), calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', closing: Boolean(recorder && closingShown()), elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
@@ -6418,7 +6528,10 @@ function routes() {
     }),
     // window: true opens the window picker on the controls for this recording; false records audio only (start --window / --no-window).
     'POST /start': (b) => recorder.start({ title: b.title, eventId: b.event_id, source: 'cli', ...(typeof b.window === 'boolean' ? { window: b.window } : {}) }),
-    'POST /stop': () => recorder.stop('user'),
+    'POST /stop': () => {
+      dropWaitingStart();
+      return recorder.stop('user');
+    },
     'POST /pause': () => recorder.pause(),
     'POST /resume': () => recorder.resume(),
     'POST /mute': (b) => recorder.setMuted(b.side, b.muted !== false),
@@ -6464,8 +6577,9 @@ function routes() {
       }
       // A plain control request may stop the current call, never one started during the reply gap.
       if (quitPending || recordingNotReady({ forQuit: true }) || recorder.m || recorder.pending) {
+        const message = quitAsks() ? QUIT_ASKS : quitNotice();
         requestQuit().catch(report);
-        return { ok: true, waiting: true, message: quitNotice() };
+        return { ok: true, waiting: true, message };
       }
       const generation = quitGeneration;
       setTimeout(() => {
@@ -6476,6 +6590,7 @@ function routes() {
   };
 }
 
+const QUIT_ASKS = 'The last recording is still saving. To quit anyway, choose Quit now in Call.md. That may cut it short.';
 const BUSY_WORDS = {
   recording: 'recording',
   starting: 'starting a recording',
@@ -6592,15 +6707,32 @@ function quitNotice() {
   return recorder.notReady().length > 1 ? 'Call.md closes once your recordings are ready.' : 'Call.md closes once your recording is ready.';
 }
 
+/** The card is up and nothing waits to close (quitAsks). */
+const quitAsked = () => !quitPending && Boolean(questions.get('quit-now'));
+
+/** Record says to quit and reopen Call.md: waiting for that recording could take without end, so Quit asks at once instead. */
+const quitAsks = () => !quitPending && recordingNotReady({ forQuit: true }) && recorder.fileUnlisted();
+
+const QUIT_LATE_MS = 2000;
+let quitAskEndedAt = -Infinity;
+/** The file is closed, or can be listed: the card goes, and Quit is the usual one again. A press of Quit now may still be on its way. */
+function quitAskEnds() {
+  if (!quitAsked() || recorder.fileUnlisted()) return;
+  quitAskEndedAt = Date.now();
+  setPill('quit-now', null);
+}
+
+async function showQuitNow(pill) {
+  const card = questions.get('quit-now');
+  if (card) setPill('quit-now', card); // to the front
+  else await ask('quit-now', { card: pill });
+}
+
 // The menu, bar, Dock and keyboard all arrive here. Repeated control requests never override a wait.
 async function requestQuit({ fromMenu = false } = {}) {
   if (quitting) return;
   if (quitPending) {
-    if (fromMenu) {
-      const card = questions.get('quit-now');
-      if (card) setPill('quit-now', card);
-      else await ask('quit-now', { card: { ...Q.quitNowPill(), intent: quitPending.id } });
-    }
+    if (fromMenu) await showQuitNow({ ...Q.quitNowPill(), intent: quitPending.id });
     return;
   }
   if (fromMenu && Q.quitNeedsConfirm(recorder.status)) {
@@ -6610,6 +6742,11 @@ async function requestQuit({ fromMenu = false } = {}) {
       await ask('quit', { card: Q.quitPill() });
     }
     return;
+  }
+  if (quitAsks()) {
+    log('info', 'quit asks first: the last recording is still being saved');
+    dropHeldCall();
+    return showQuitNow(Q.quitNowPill({ waits: false }));
   }
   if (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true })) return quitAfterProcessing();
   commitQuit('quit', fromMenu);
@@ -6627,6 +6764,7 @@ function quitAfterProcessing() {
   quitWaited = true;
   const wait = { id: ++quitGeneration, pageNotices: new Set(), deadline: Date.now() + QUIT_AFTER_PROCESSING_MS, stopping: true };
   quitPending = wait;
+  dropHeldCall();
   wait.timer = setInterval(checkQuit, 2000);
   setWidgetVisible(false);
   // Register intent before Stop. Stop registers its recording before the first await.
@@ -6723,10 +6861,14 @@ function cancelQueuedRestart() {
 }
 
 function answerQuitNow(id, intent) {
-  if (!quitPending || quitPending.id !== intent) return;
+  // The card that asks with nothing waiting has no intent (requestQuit). Pressed just as it closed by itself, Quit now still quits.
+  const late = id === 'quit-now' && intent === undefined && Date.now() - quitAskEndedAt < QUIT_LATE_MS;
+  if (!late && (!questions.get('quit-now') || quitPending?.id !== intent)) return;
+  // Never a recording that began since: Quit asks its own question about that one.
+  if (!quitPending && (recorder.m || recorder.pending || recorder.startPromise || recorder.stopPromise || counting)) return;
   setPill('quit-now', null);
   if (id !== 'quit-now') {
-    setWidgetVisible(false);
+    if (quitPending) setWidgetVisible(false);
     return;
   }
   commitQuit('quit-now');
@@ -7064,8 +7206,11 @@ async function boot() {
     clear: () => credentials.clear(),
     onRevokeFailure: (text) => flash({ kind: 'hint', text, ms: 7000 }),
     onTemporaryFailure: (text) => flash({ kind: 'hint', text, ms: 7000 }),
-    onExpired: (message) => {
+    onExpired: (message, { refused } = {}) => {
       askGeneration++;
+      // Refused, as after signing out: what waits for the last recording must not record, or open the sign-in page, later.
+      // Not after a reply that was lost: a short drop must not cost a call.
+      if (refused) dropHeldCall();
       recorder.publish();
       settingsChanged();
       refreshTray(true);
@@ -7138,6 +7283,9 @@ async function boot() {
       caption,
       tipNice: niceCoachTip,
       meeting: (signal, info) => onMeeting(signal, info),
+      meetingUnheard: () => {
+        if (waitingCall) waitingCall.unheard = true;
+      },
     },
     notify: recorderNotify,
     track: trackFromRecorder,

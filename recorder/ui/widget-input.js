@@ -40,6 +40,7 @@ mainBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   if (countdown > 0) return stopCount();
   if (countdown < 0) return; // already sent
+  if (view() === 'stopping') return; // nothing starts while saving
   // The main process says first whether it can start (a missing permission opens the Permissions card instead).
   if (view() === 'idle') {
     window.callmd
@@ -67,7 +68,7 @@ speakerBtn.addEventListener('click', (e) => {
 chMe.addEventListener('click', (e) => {
   e.stopPropagation();
   // During a recording: mute or unmute. Before one, the count-in or the start: off or on for it (never refused, so never stuck).
-  if (state.status !== 'stopping') send({ type: 'mute', side: 'me' });
+  if (view() !== 'stopping') send({ type: 'mute', side: 'me' });
 });
 
 peopleBtn.addEventListener('click', (e) => {

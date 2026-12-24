@@ -114,6 +114,7 @@ function clock(ms) {
 
 function view() {
   const s = state.status;
+  if (s === 'idle' && state.closing) return 'stopping'; // the last recording's file is still being closed: no start is accepted yet
   if (s === 'idle' && state.blocked) return 'blocked';
   if (s === 'idle' && !state.signedIn) return 'signedout';
   if (s === 'idle' && countdown) return 'counting';

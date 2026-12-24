@@ -353,6 +353,7 @@ class AudioCapture {
     this.starts = 0; // capture processes that recorded in this session: more than one leaves more than one file
     this.client = null;
     this.closed = false; // stopped for good: nothing may start again
+    this.stopping = false; // and its process is being told so: it still notices calls
     this.token = null;
     this.sessionId = null;
     this.windowChannel = null; // the video channel the session records: "window:<token>", or the placeholder
@@ -944,6 +945,7 @@ class AudioCapture {
    */
   async stop() {
     this.closed = true;
+    this.stopping = true;
     const client = this.client;
     if (!client) return;
     const keep = this.local && this.delivery;
@@ -966,7 +968,7 @@ class AudioCapture {
   hearMeetings(client) {
     for (const [event, kind] of [['meeting-detected', 'detected'], ['meeting-ended', 'ended']]) {
       client.on(event, (e) => {
-        if (this.client !== client || this.closed || !this.onMeeting) return;
+        if (this.client !== client || (this.closed && !this.stopping) || !this.onMeeting) return;
         this.onMeeting(meetingSignal(kind, e));
       });
     }

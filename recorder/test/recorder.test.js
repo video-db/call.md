@@ -5082,7 +5082,7 @@ function pageRoutes(recorder, auth, copied) {
   const context = vm.createContext({
     recorder, auth, P, process: { env: {} }, setup: {}, activeKeys: {}, IS_MAC: false, askGeneration: 0,
     analytics: { identify: noop, remember: () => ({}) }, clipboard: { writeText: value => copied.push(value) },
-    flash: noop, askSignIn: noop, notify: noop, accelText: noop, setPill: noop, track: noop, dropHeldCall: noop,
+    flash: noop, askSignIn: noop, notify: noop, accelText: noop, setPill: noop, track: noop, dropHeldCall: noop, dropWaitingStart: noop,
     showControls: noop, showSetup: noop, log: noop, refreshTray: noop, settingsChanged: noop,
     connectAfterSignIn: noop, setUserProperties: noop,
   });

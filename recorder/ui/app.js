@@ -142,7 +142,7 @@
   function listViewMode(state, query = '') {
     const r = (state && state.recording) || {};
     const active = Boolean(r.active || r.status === 'recording' || r.status === 'paused');
-    const busy = Boolean(active || (typeof r.status === 'string' && r.status !== 'idle'));
+    const busy = Boolean(active || r.closing || (typeof r.status === 'string' && r.status !== 'idle'));
     const visible = visibleCalls(state && state.calls, query);
     const live = liveRowModel(state, query);
     const trimmed = text(query).trim();
@@ -315,7 +315,7 @@
   const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Map(), leaving: new Map(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
   const recordingBusy = () => {
     const r = S.state.recording || {};
-    return Boolean(r.active || (typeof r.status === 'string' && r.status !== 'idle'));
+    return Boolean(r.active || r.closing || (typeof r.status === 'string' && r.status !== 'idle'));
   };
   // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
   function notice(message) {
@@ -618,7 +618,7 @@
       if (!skipped && reminders?.enabled !== false && !reminders?.paused) items.push(['Skip reminder', () => action({ type: 'meeting-skip', id })]);
       more.hidden = !items.length;
       const joinable = calendar.joinable(event, now, reminders) && !skipped;
-      const disabled = !joinable || joiningMeeting || recording?.status === 'starting' || recording?.status === 'stopping';
+      const disabled = !joinable || joiningMeeting || recording?.status === 'starting' || recording?.status === 'stopping' || Boolean(recording?.closing);
       const label = recording?.active ? 'Stop and record' : link ? 'Join and record' : 'Record';
       if (act.textContent !== label) act.textContent = label;
       act.setAttribute('aria-label', `${label}: ${event.title}`);

@@ -83,6 +83,20 @@ function fixture(t) {
   return { root, put };
 }
 
+test('a patch bump updates the real guide download and command without rewriting version history', t => {
+  const { root, put } = fixture(t);
+  for (const file of ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'recorder/package.json',
+    'recorder/package-lock.json', 'README.md', 'docs/guide.md']) {
+    cpSync(new URL('../' + file, import.meta.url), join(root, file));
+  }
+  const { plugin, guide, changelog } = readRelease(root);
+  const { base, next } = decision(plugin.version, [{ number: 1, labels: ['fix'] }]);
+  put('CHANGELOG.md', changelog.replace('## 2.0.10', '## ' + base));
+  bump(root, { base, next, sources: sources() });
+  assert.equal(readRelease(root).guide, guide.replace(downloads(base).Ubuntu, downloads(next).Ubuntu)
+    .replace(`sudo apt install ./call.md-${base}-linux-x64.deb`, `sudo apt install ./call.md-${next}-linux-x64.deb`));
+});
+
 test('freeze updates all product versions and preflight accepts the result', t => {
   const { root } = fixture(t);
   assert.match(versionProblems(readRelease(root))[0], /CHANGELOG/);

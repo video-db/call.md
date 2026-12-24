@@ -69,6 +69,8 @@ const TIMING = Object.freeze({
   resumeMs: 2_000, // after a launch, files that wait are taken up this soon
   restartMs: 60_000, // a kept process that ended by itself is started again after this
   healthyMs: 10 * 60_000, // one that ran this long before it ended was not failing: the count of tries starts over
+  stallMs: 10 * 60_000, // Restart when done stops waiting for a file that made no progress for this long
+  stallEveryMs: 5_000, // counted this often, at most twice this per count: a sleep adds almost nothing
 });
 const RESTARTS = 3; // at most this often per launch
 // One cap for every way a file gets a token again (it asks, VideoDB rejects the token, a new capture process asks, a look finds it
@@ -123,6 +125,7 @@ class Delivery {
    *   publish()                   refresh the live display independently of the save
    *   onUnheard()                 the kept process ended or does not close its file: it may miss the end of a call
    *   open()               -> Promise<client|null>: a capture process only for sending (after a launch); null when it cannot start now
+   *   onHold()             what an update waits for may have changed (holdsUpdate)
    *   timing
    */
   constructor(deps) {
@@ -142,7 +145,11 @@ class Delivery {
     this.recording = null; // the capture process of the recording that runs now
     this.live = null; // and its capture session: its files get no token until it stopped
     this.asked = new Map(); // recording id -> { at, client }: when it last got a token, and from which capture process
-    this.exhausted = new Set(); // recording ids that got every token they may (said once in the log): their asks are not answered
+    this.exhausted = new Set(); // recording ids refused a token since their last one, as they got every one they may (said once in the log): their asks are not answered
+    this.given = new Map(); // recording id -> { client, at }: its last token, until a list asked for later says where the file stands
+    this.turn = 0; // orders hand-overs and lists
+    this.moves = new Map(); // session id -> { idle, files }: how long since its file made progress (holdsUpdate)
+    this.stallTimer = null;
     this.handed = new Map(); // recording id -> how many tokens the capture program took for it (kept by d.tokens, when given)
     this.looking = null; // the look under way: one at a time
     this.timer = null;
@@ -366,9 +373,105 @@ class Delivery {
       ...patch,
     };
     this.jobs.set(sessionId, job);
+    this.moved(job);
     if (!quiet || switched) this.save(sessionId);
     this.tellFinishing();
     return job;
+  }
+
+  // ---- what an update waits for
+
+  /**
+   * Notes a file's progress: a later stage than it had, once each, or a higher percent than the last report. A lower
+   * percent is an upload that started again: counted from there. 'retrying' is no stage.
+   */
+  moved(job, percent = null) {
+    let move = this.moves.get(job.sessionId);
+    if (!move) {
+      this.moves.set(job.sessionId, move = { idle: 0, files: new Map() });
+      this.countStall();
+    }
+    const id = job.recordingId || '';
+    if (id && !move.files.has(id) && move.files.has('')) {
+      move.files.set(id, move.files.get('')); // the same file, named now
+      move.files.delete('');
+    }
+    const file = move.files.get(id) || { stage: -1, percent: null };
+    const stage = job.uploaded ? 3 : { finishing: 0, waiting: 1, sending: 2 }[job.state] ?? -1;
+    if (stage > file.stage) {
+      file.stage = stage;
+      move.idle = 0;
+    }
+    if (percent !== null) {
+      if (file.percent !== null && percent > file.percent) move.idle = 0;
+      file.percent = percent;
+    }
+    move.files.set(id, file);
+  }
+
+  countStall() {
+    if (this.stallTimer || this.closed) return;
+    let last = performance.now();
+    this.stallTimer = setInterval(() => {
+      const now = performance.now();
+      this.stalled(now - last);
+      last = now;
+    }, this.t.stallEveryMs);
+    this.stallTimer.unref?.();
+  }
+
+  stalled(ms) {
+    for (const move of this.moves.values()) move.idle += Math.min(ms, 2 * this.t.stallEveryMs);
+    this.tell('onHold');
+  }
+
+  stopStall() {
+    clearInterval(this.stallTimer);
+    this.stallTimer = null;
+  }
+
+  /** Whether the capture program is sending this file, as far as Call.md knows: a token it may have taken counts. */
+  isSending(job) {
+    if (job.terminal) return false;
+    if (job.state === 'sending' || job.state === 'retrying') return true;
+    const given = this.given.get(job.recordingId);
+    return Boolean(given && given.client === this.sender());
+  }
+
+  /** Whether a file cut off now could not go on after a relaunch: a new capture process needs another token. Not known counts as yes. */
+  onLastToken(job) {
+    if (!this.cap) return false;
+    if (!job.recordingId) return true;
+    let taken = this.handed.get(job.recordingId);
+    if (taken === undefined) {
+      try {
+        taken = this.keptCount(job.sessionId, job.recordingId);
+      } catch {
+        return true;
+      }
+    }
+    return taken > TOKEN_REPLACEMENTS;
+  }
+
+  /**
+   * Whether a file on its way holds an update. mode 'quit': only one still being closed, within its
+   * time (finishing; a new recording can wait longer, startHeld).
+   * 'restart' (Restart when done, which nobody watches): also one being sent on its last token until its end is saved,
+   * and any other until it made no progress for stallMs or was refused a token with nothing being sent.
+   */
+  holdsUpdate(mode) {
+    if (this.finishing()) return true;
+    if (mode !== 'restart') return false;
+    return [...this.jobs.values()].some((job) => {
+      const { idle } = this.moves.get(job.sessionId);
+      const sending = this.isSending(job);
+      const last = this.onLastToken(job);
+      if (last && (sending || job.terminal)) return true;
+      if (job.uploaded) return false; // VideoDB has it: what is left is an export
+      if (job.stuck && !sending) return false; // not closed in its time
+      if (last && !sending && this.exhausted.has(job.recordingId)) return false;
+      return idle < this.t.stallMs;
+    });
   }
 
   tell(name, ...args) {
@@ -481,6 +584,7 @@ class Delivery {
         const endsAt = eta !== null && eta >= 0 ? Date.now() + eta * 1000 : null;
         const shownBefore = known ? shownPercent(known) : null;
         const job = this.setJob(id, { recordingId: recordingId || (known && known.recordingId), state: 'sending', percent, endsAt }, { quiet: true });
+        this.moved(job, percent);
         // Told whenever the job enters sending or what the surfaces show changes (42 -> 44, or 99.6 rounding to none).
         const shownNow = shownPercent(job);
         if (!known || known.state !== 'sending' || shownBefore !== shownNow) this.save(id);
@@ -500,6 +604,7 @@ class Delivery {
       }
       case 'recording-relay-failed':
         if (other) break;
+        if (p.retrying !== true) this.given.delete(recordingId || known?.recordingId); // it stopped sending
         if (p.retrying === true) {
           this.setJob(id, { state: 'retrying' });
           this.log('info', 'recording file: not delivered yet, the capture program keeps trying');
@@ -588,8 +693,11 @@ class Delivery {
     if (job && job.recordingId) {
       this.asked.delete(job.recordingId);
       this.handed.delete(job.recordingId);
+      this.given.delete(job.recordingId);
     }
     this.jobs.delete(sessionId);
+    this.moves.delete(sessionId);
+    if (!this.jobs.size) this.stopStall();
     this.dead.delete(sessionId);
     this.tellFinishing();
     this.release().catch(() => {});
@@ -603,10 +711,7 @@ class Delivery {
     if (!this.handed.has(recordingId)) {
       let n = 0;
       try {
-        const kept = this.d.tokens ? this.d.tokens.read(sessionId, recordingId) : undefined;
-        // Only a key that was never written is zero. Anything else that is not a count (a word, a negative or fractional
-        // number, null) is damage, and damage counts as every token spent: it can never extend the budget.
-        n = kept === undefined ? 0 : Number.isSafeInteger(kept) && kept >= 0 ? kept : TOKEN_REPLACEMENTS + 1;
+        n = this.keptCount(sessionId, recordingId);
       } catch (error) {
         if (!this.unsure.has(recordingId)) {
           this.unsure.add(recordingId);
@@ -618,6 +723,14 @@ class Delivery {
       this.handed.set(recordingId, n);
     }
     return this.handed.get(recordingId);
+  }
+
+  /** The count on disk. Throws when it cannot be read just now. */
+  keptCount(sessionId, recordingId) {
+    const kept = this.d.tokens ? this.d.tokens.read(sessionId, recordingId) : undefined;
+    // Only a key that was never written is zero. Anything else that is not a count (a word, a negative or fractional
+    // number, null) is damage, and damage counts as every token spent: it can never extend the budget.
+    return kept === undefined ? 0 : Number.isSafeInteger(kept) && kept >= 0 ? kept : TOKEN_REPLACEMENTS + 1;
   }
 
   /** Writes a count. Returns whether it is on disk; one that could not be written is kept to be written again later. */
@@ -705,6 +818,13 @@ class Delivery {
       return false;
     }
     let sent = null;
+    const given = { client, at: ++this.turn };
+    this.given.set(job.recordingId, given);
+    this.exhausted.delete(job.recordingId); // a refusal belongs to the token before this one
+    const notTaken = (answer) => {
+      if (this.refused(answer) && this.given.get(job.recordingId) === given) this.given.delete(job.recordingId);
+      if (this.cap) this.refundIfRefused(sessionId, job.recordingId, answer);
+    };
     try {
       // The token goes to the capture program only, and is never logged. The command goes at once after the checks above
       // (nothing in between waits), as it always did.
@@ -717,10 +837,8 @@ class Delivery {
       const late = error && error.code === 'timeout';
       // "Already running" and "not finalized" are fine: the capture program is on it, or will ask.
       this.log('info', 'recording file: the token was not taken', { code: codeOf(error) });
-      if (this.cap) {
-        if (late && sent && typeof sent.then === 'function') sent.then(() => {}, (answer) => this.refundIfRefused(sessionId, job.recordingId, answer)); // the answer may still come
-        else this.refundIfRefused(sessionId, job.recordingId, error);
-      }
+      if (late && sent && typeof sent.then === 'function') sent.then(() => {}, notTaken); // the answer may still come
+      else notTaken(error);
       this.schedule(this.t.lookEveryMs);
       return false;
     }
@@ -783,9 +901,11 @@ class Delivery {
   async runLook(client) {
     if (this.closed || !client || !this.waits()) return null;
     let list;
+    let asked;
     try {
       let heard;
       do {
+        asked = ++this.turn;
         heard = this.heard; // a file closed while the list was on its way: that list may still call it open
         const answer = await withTimeout(client.binaryManager.sendCommand('listLocalRecordings', {}), this.t.commandMs, 'listLocalRecordings');
         list = answer && Array.isArray(answer.recordings) ? answer.recordings : [];
@@ -808,6 +928,7 @@ class Delivery {
     for (const [sessionId, listed] of bySession) {
       const job = this.jobs.get(sessionId);
       if (!job || job.terminal) continue;
+      for (const { recordingId } of listed) if (this.given.get(recordingId)?.at < asked) this.given.delete(recordingId); // this list is newer than its token
       let entries = listed;
       const gone = this.cap ? this.dead.get(sessionId) : null;
       if (gone && gone.size) {
@@ -1041,6 +1162,7 @@ class Delivery {
     const until = Date.now() + waitMs;
     while (this.finishing() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
     this.closed = true;
+    this.stopStall();
     for (const timer of this.saves.values()) clearTimeout(timer);
     this.saves.clear();
     clearTimeout(this.timer);

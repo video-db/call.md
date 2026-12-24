@@ -599,6 +599,7 @@ class Recorder {
       open: () => this.openSender(),
       tokens: { read: (sessionId, recordingId) => this.readTokensHanded(sessionId, recordingId), write: (sessionId, recordingId, n) => this.keepTokensHanded(sessionId, recordingId, n) },
       onMeeting: (signal) => this.onMeetingSignal(null, signal),
+      onHold: () => this.d.updateHoldChanged?.(),
       timing: deps.deliveryTiming,
     });
     this.ticker = setInterval(() => this.tick().catch((e) => this.log('error', 'tick failed', { error: String(e) })), TICK_MS);
@@ -734,6 +735,19 @@ class Recorder {
     if (this.reviewJobs.size) out.push('coach_review');
     if (this.summaryJobs.size) out.push('summary');
     return out;
+  }
+
+  /**
+   * What an update waits for: recording, starting, saving, the summary and the coach always. A call page and an export
+   * go on at the next launch, so they never do. For a file on its way see delivery.holdsUpdate: mode 'quit' for an
+   * update on Quit, 'restart' for Restart when done and Windows' installer. A restart also waits for the last lines of a
+   * recording that is ready while another program holds its files (whenFree).
+   */
+  holdsUpdate(mode) {
+    const held = this.busyWith().filter((what) => what !== 'export' && what !== 'delivery');
+    if (this.delivery.holdsUpdate(mode)) held.push('delivery');
+    if (mode === 'restart' && !held.includes('saving') && [...(this.outcomeWaits || [])].some(({ until }) => performance.now() < until)) held.push('saving');
+    return held;
   }
 
   snapshot() {
@@ -5732,10 +5746,19 @@ class Recorder {
       }
     };
     if (!origin) return attempt();
-    const done = store.withInfo(origin.file, info => info ? attempt() : false, { read: origin.read, cancelled: () => this.closed });
+    const waiting = store.withInfo(origin.file, info => info ? attempt() : false, { read: origin.read, cancelled: () => this.closed });
+    if (waiting instanceof Promise) {
+      const wait = { until };
+      (this.outcomeWaits ||= new Set()).add(wait);
+      const over = () => {
+        this.outcomeWaits.delete(wait);
+        this.d?.updateHoldChanged?.();
+      };
+      waiting.then(over, over);
+    }
     // A wait can end with Quit, a crash or a drive that is taken out.
-    if (done !== true) this.owe(meetingId, what, origin, info);
-    return done;
+    if (waiting !== true) this.owe(meetingId, what, origin, info);
+    return waiting;
   }
 
   // A file that may wait while its caller goes on: delivery takes any answer but false for saved, and must get it at once.

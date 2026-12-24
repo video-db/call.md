@@ -73,7 +73,7 @@ const CodexConfig = require('./lib/codex-config');
 const Clients = require('./lib/connected-clients');
 const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
 const { Recorder } = require('./lib/recorder');
-const { windowSupport, WINDOW_RECORDING, SCREEN_OPTIONAL } = require('./lib/capture');
+const { windowSupport, WINDOW_RECORDING, SCREEN_OPTIONAL, captureEnded } = require('./lib/capture');
 const { startControlServer, unknownEndpoint } = require('./lib/control');
 const localMcp = require('./lib/local-mcp');
 const codexMcp = require('./lib/codex-mcp');
@@ -85,6 +85,7 @@ const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
+const { captureLeft } = require('./lib/capture-left');
 const { offerMove } = require('./lib/mac-move');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
 const { trayMenu, controlsMenu, appMenu, HELP_LINKS, recentCallsMenuItems, header: menuHeader, menuSymbolImage } = require('./lib/menus');
@@ -923,6 +924,7 @@ function createWidget() {
   win.webContents.on('did-start-loading', () => {
     if (widget !== win) return;
     widgetReady = false;
+    counting = false; // a count-in ends with its page
     gate?.reset(false);
   });
   win.webContents.on('render-process-gone', (_e, details) => {
@@ -945,6 +947,7 @@ function createWidget() {
   widget.on('session-end', (e) => onSessionEnd(e, 'end'));
   win.on('closed', () => {
     if (widget !== win) return;
+    counting = false;
     widgetGate = null;
     widget = null;
     widgetReady = false;
@@ -2448,9 +2451,11 @@ async function recordActionNow(source, extra = {}) {
  * go: it reached zero and the start follows, which takes them over.
  */
 let counting = false;
+let countedUntil = 0; // it reached zero: its start is on its way, for no longer than the bar says Starting…
 function countIn(phase, go = false) {
   if (phase === 'end') {
     counting = false;
+    if (go === true) countedUntil = Date.now() + 4000;
     if (recorder) recorder.coolStart({ go: go === true });
     return { ok: true };
   }
@@ -6517,6 +6522,7 @@ function routes() {
     'GET /status': () => ({
       ...recorder.publish(),
       atomic_idle_quit: true, // Older versions could quit even if a recording started after the reply.
+      update_held: installerHeld().length > 0, // Windows' installer asks this; older versions only say busy
       widget_visible: widgetShown(),
       widget_bounds: widget && !widget.isDestroyed() ? widget.getBounds() : null,
       content_protected: contentProtected,
@@ -6566,12 +6572,13 @@ function routes() {
     'POST /quit': (b) => {
       // { when_idle: true } (an update): only when nothing would be cut short.
       if (b && b.when_idle) {
-        const busy = busyWith();
+        const heldBy = b.installer ? installerHeld : busyWith;
+        const busy = heldBy();
         if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${[...new Set(busy.map((k) => BUSY_WORDS[k] || k))].join(', ')}, so it keeps running for now.` };
         // Leave time for the HTTP reply. A recording can start in that gap.
         // Recheck and close the start gate in one turn, without going through app.quit().
         setTimeout(() => {
-          if (!busyWith().length) beginQuit(b.installer ? 'installer' : 'quit');
+          if (!heldBy().length) beginQuit(b.installer ? 'installer' : 'quit');
         }, 100);
         return { ok: true };
       }
@@ -6606,6 +6613,20 @@ function busyWith() {
   const busy = [...recorder.busyWith()];
   if (auth && auth.pending && !busy.includes('signing_in')) busy.push('signing_in');
   return busy;
+}
+
+/**
+ * A recording is about to start and the recorder doesn't know of it yet: Stop and record, a call recorded by itself that
+ * waits for the last file, or Record's count-in. A restart waits for it, so that it never ends one half started. A press that
+ * comes later is refused (Recorder.start): the last check and that refusal are one turn (restartForUpdate, beginQuit).
+ */
+function startComing() {
+  return Boolean(waitingStart || counting || Date.now() < countedUntil || (waitingCall && getSettings().call_action === 'record'));
+}
+
+/** What Windows' installer waits for, run by hand: as Restart when done, so it never cuts off a file on its last token. */
+function installerHeld() {
+  return [...recorder.holdsUpdate('restart'), ...(startComing() ? ['starting'] : []), ...(auth && auth.pending ? ['signing_in'] : [])];
 }
 
 let endpoint = null; // { port, token } of the control server, for recorder.json
@@ -6880,14 +6901,15 @@ async function shutdownAndExit(why) {
   log('info', 'quitting', { why, recording: Boolean(recorder && recorder.m) });
   const via = why.startsWith('quit') || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
   track('callmd_app_quit', { via, recording: Boolean(recorder && recorder.m), waited_for_processing: quitWaited });
-  // Decided before the recorder stops: an update never goes in over a recording or one still processing.
-  const busyAtQuit = updatesBusy();
+  // Decided before the recorder stops: an update never goes in over a recording or one still being saved.
+  const held = heldReasons(why === 'update' ? 'restart' : 'quit');
   const rotation = auth?.shutdown().catch(report);
   const deadline = performance.now() + QUIT_WAIT_MS;
   const timer = setTimeout(async () => {
     log('warn', 'quitting: the recording took too long to save; the next launch finishes it', { why });
     // Bounded too (auth.shutdown), and never a reason not to exit.
     await Promise.race([rotation, new Promise((r) => setTimeout(r, 2000))]);
+    if (updateRestart) app.relaunch(); // the update stays for the next time, and Call.md is not left closed
     exitNow();
   }, QUIT_WAIT_MS);
   try {
@@ -6899,7 +6921,7 @@ async function shutdownAndExit(why) {
   await rotation;
   // The last events (the recording stopped, the quit) go now if they can, within 2 s; else at the next launch.
   await analytics.shutdown().catch(() => {});
-  await updateOnQuit(why, busyAtQuit);
+  await updateOnQuit(why, held);
   exitNow();
 }
 
@@ -6946,7 +6968,7 @@ function onSessionEnd(event, phase) {
  * The standalone app (the disk image's Call.md.app, Windows' installed Call.md, or Linux's /opt/Call.md) updates itself from Call.md's signed feed at
  * artifacts.videodb.io/call.md-v2 (lib/updates.js), as Call.md 1.1.0 does: it looks 3 min
  * after launch and every 4 hours, downloads and checks a newer version in the background, and puts
- * it in when Call.md quits, never over a recording or one still processing. A development run and a
+ * it in when Call.md quits, never over a recording or one still being saved. A development run and a
  * plugin's app (built on the person's Mac, updated with the plugin) have no updater.
  */
 let updater = null;
@@ -7001,6 +7023,48 @@ function startUpdates() {
   log('info', 'updates on', { app: appPath, first_check_s: Math.round(first / 1000) });
 }
 
+/**
+ * Whether an update has to wait. mode: 'quit' as Call.md quits, 'restart' for Restart when done (recorder.holdsUpdate).
+ * A restart also waits for a start the person asked for (Stop and record); Quit calls it off.
+ */
+function updateHeld(mode) {
+  return heldReasons(mode).length > 0;
+}
+
+let heldError = null; // logged once, not at every look
+/** What it waits for, in the recorder's words (saving, delivery…). An error counts: it may be a recording that can't be read. */
+function heldReasons(mode) {
+  try {
+    const by = recorder ? [...recorder.holdsUpdate(mode), ...(mode === 'restart' && startComing() ? ['starting'] : [])] : [];
+    heldError = null;
+    return by;
+  } catch (error) {
+    const code = String(error?.code || error?.name || 'Error');
+    if (code !== heldError) log('warn', 'updates: could not tell whether an update has to wait, so it waits', { error: code });
+    heldError = code;
+    return ['unknown'];
+  }
+}
+
+const CAPTURE_EXIT_MS = 5000; // the capture program ends within this once Call.md has stopped it, or the update waits
+
+/** Whether no capture program of this install runs any more: it is replaced with the app. Never ends one. */
+async function captureGone() {
+  if (!(await captureEnded(CAPTURE_EXIT_MS))) {
+    log('warn', 'updates: the capture program still runs');
+    return false;
+  }
+  if (!IS_WIN) return true; // elsewhere a program left running keeps the files it started from
+  try {
+    if (!(await captureLeft(path.join(path.dirname(process.execPath), 'resources', 'app', 'runtime', 'node_modules', 'videodb', 'bin', 'capture.exe')))) return true;
+    log('warn', 'updates: a capture program left from an earlier launch still runs');
+  } catch (error) {
+    log('warn', 'updates: could not tell whether a capture program still runs', { error: String(error?.code || error?.name || 'Error') });
+  }
+  return false;
+}
+
+/** Whether the recorder works on anything at all, for questions and tidying. */
 function updatesBusy() {
   try {
     return Boolean(recorder) && recorder.busyWith().length > 0;
@@ -7010,18 +7074,21 @@ function updatesBusy() {
 }
 
 /**
- * As Call.md quits from its menu (or to update): a checked update goes in once this process has
- * exited, and Call.md opens again when that was asked. Not at a system shutdown or sign-out, which
+ * As Call.md quits from its menu (or to update), a call still processing or not: a checked update goes in once this
+ * process has exited, and Call.md opens again when that was asked. Not at a system shutdown or sign-out, which
  * could stop the swap half way; then it goes in at the next quit.
  */
-async function updateOnQuit(why, busy) {
+async function updateOnQuit(why, held) {
   for (const timer of updateTimers) clearTimeout(timer);
   clearInterval(updateRestartTimer);
-  if (!updater || !updater.hasUpdate() || busy || !['quit', 'update'].includes(why)) return false;
+  if (why === 'installer') await captureEnded(CAPTURE_EXIT_MS); // setup replaces the app as soon as Call.md has gone
+  if (!updater || !updater.hasUpdate() || !['quit', 'quit-now', 'quit-timeout', 'update'].includes(why)) return false;
   if (!updateRestart && getSettings().update_on_quit === false) return false;
   let started = false;
   try {
-    started = await updater.applyOnQuit({ reopen: updateRestart });
+    // Asked again as it goes in, by Quit's rule: the capture program has ended, so there is no upload left to wait for.
+    if (held.length) log('info', 'updates: the update waits for the next quit', { why, held_by: held });
+    else started = await updater.applyOnQuit({ reopen: updateRestart, held: async () => ((await captureGone()) ? heldReasons('quit') : ['capture program']) });
   } catch (error) {
     track('callmd_update_failed', { stage: 'apply' });
     report(error);
@@ -7034,7 +7101,7 @@ async function updateOnQuit(why, busy) {
 function updateView() {
   if (!updater) return null;
   const shown = updater.shown();
-  return shown.state === 'ready' ? { ...shown, busy: updatesBusy(), queued: Boolean(updateRestartTimer) } : shown;
+  return shown.state === 'ready' ? { ...shown, busy: updateHeld('restart'), queued: Boolean(updateRestartTimer) } : shown;
 }
 
 // Progress goes straight to the two rows, without reloading calls or resetting a Settings edit.
@@ -7046,19 +7113,20 @@ function publishUpdate() {
   updateBusyShown = Boolean(updates.busy);
 }
 
-function syncUpdateBusy(busy) {
-  if (updater?.hasUpdate() && busy !== updateBusyShown) publishUpdate();
+function syncUpdateBusy() {
+  if (updater?.hasUpdate() && updateHeld('restart') !== updateBusyShown) publishUpdate();
 }
 
 function restartForUpdate() {
   if (quitting || !updater?.hasUpdate()) return { ok: false };
-  if (updatesBusy()) {
+  if (updateHeld('restart')) {
     if (updateRestartTimer) return { ok: true };
     // Keep waiting even when both windows close. A cancelled timer may already have a tick queued.
     const timer = setInterval(() => {
-      if (updateRestartTimer === timer && !quitting && !updatesBusy()) restartForUpdate();
+      if (updateRestartTimer === timer && !quitting && !updateHeld('restart')) restartForUpdate();
     }, 500);
     updateRestartTimer = timer;
+    log('info', 'updates: Restart when done is queued', { held_by: heldReasons('restart') });
     publishUpdate();
   } else {
     updateRestart = true;
@@ -7239,6 +7307,7 @@ async function boot() {
     callsChanged: () => appWindow?.refresh(),
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),
+    updateHoldChanged: syncUpdateBusy,
     recordingStarted: () => callOffQuit('a recording started'),
     saveInterrupted: () => cancelFailedQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
@@ -7273,7 +7342,7 @@ async function boot() {
     ui: {
       state: (snap) => {
         onRecorderState(snap);
-        syncUpdateBusy(snap.busy);
+        syncUpdateBusy();
         pushState();
         refreshTray();
       },

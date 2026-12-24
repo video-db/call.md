@@ -56,7 +56,7 @@ function pinWriting(rec, id, known) {
   // Only another call's record, or none, ends the work. A busy read proves
   // neither, and every write checks read() again before it saves anything.
   const current = () => read() !== null;
-  return { capture: () => capture, get key() { return dir + '\0' + capture; }, dir, file, read, current };
+  return { capture: () => capture, end, get key() { return dir + '\0' + capture; }, dir, file, read, current };
 }
 
 // Whether two pins are of the same call. One that is still waiting for its first read is told by its folder.
@@ -64,4 +64,4 @@ function sameWriting(a, b) {
   return a.dir === b.dir && (a.capture() === undefined || b.capture() === undefined || a.capture() === b.capture());
 }
 
-module.exports = { pinWriting, sameWriting };
+module.exports = { identity, pinWriting, sameWriting };

@@ -919,7 +919,7 @@ test('a temp whose name never identifies its open handle receives no private byt
     const result = stat(file, options);
     if (options?.bigint && path.basename(file).startsWith('.callmd-')) {
       checks++;
-      result.ino += 1n;
+      result.size += 1n;
     }
     return result;
   });
@@ -1284,6 +1284,35 @@ test('an event is appended to the file that has the name now, and lost only with
   assert.equal(store.readJsonLines(events).length, rows + 1);
 });
 
+test('an event is written once when a copy takes the name right before the write, or the file cannot be read back', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  const events = path.join(dir, 'events.jsonl');
+  const { read } = pinWriting(rec, id);
+  const count = type => store.readJsonLines(events).filter(row => row.t === type).length;
+  const append = fs.appendFileSync, open = fs.openSync;
+  let replace = true, refuse = false;
+  t.mock.method(fs, 'appendFileSync', (target, ...args) => {
+    if (typeof target === 'number' && replace) {
+      replace = false;
+      fs.renameSync(events, events + '.away');
+      fs.copyFileSync(events + '.away', events);
+    }
+    return append(target, ...args);
+  });
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (refuse && file === events && flags === 'r') throw Object.assign(new Error('refused'), { code: 'EACCES' });
+    return open(file, flags, ...args);
+  });
+  store.appendJsonLine(events, { t: 'one' }, read);
+  assert.equal(replace, false);
+  assert.equal(count('one'), 1);
+  refuse = true;
+  store.appendJsonLine(events, { t: 'two' }, read);
+  refuse = false;
+  assert.equal(count('two'), 1);
+});
+
 // ------------------------------------------- drives whose file numbers say nothing
 
 const coachReply = { headline: 'A useful discussion.', summary: 'You agreed on a release date.' };
@@ -1374,6 +1403,32 @@ test('work whose call is gone says so once, without a title or a path; a deleted
   assert.equal(ended.length, 2);
 });
 
+test('a running summary that a second call takes over from ends, and that is said once', async t => {
+  const answer = Promise.withResolvers(), asked = Promise.withResolvers();
+  let first = true;
+  const { rec, id, dir, state } = fixture(t, { meeting: { capture_session_id: 'first' }, generate: () => {
+    if (!first) return reply;
+    first = false;
+    asked.resolve();
+    return answer.promise;
+  } });
+  const ended = endings(rec);
+  const job = rec.summarizeMeeting(id);
+  await asked.promise;
+  const events = fs.readFileSync(path.join(dir, 'events.jsonl'));
+  replaceCall(dir);
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), events);
+  const second = rec.summarizeMeeting(id);
+  assert.deepEqual(ended, [{ reason: 'another call is in its folder' }]);
+  await second;
+  const saved = snapshot(dir);
+  answer.resolve(reply);
+  await job;
+  assert.equal(state().status, 'ready');
+  assert.deepEqual(snapshot(dir), saved);
+  assert.equal(ended.length, 1);
+});
+
 test('Try again on a held call that another one replaces asks for nothing the new call did not', async t => {
   const { rec, id, dir, calls } = fixture(t);
   store.writeJson(path.join(dir, 'summary.json'), { status: 'failed', reason: 'error' });
@@ -1409,7 +1464,7 @@ test('what Stop could not start, because the drive was away for a moment, is wri
   const info = store.readJson(path.join(dir, 'info.json'));
   fs.renameSync(dir, dir + '-away');
   assert.equal(rec.afterMeeting({ id, info, segments: [] }), null);
-  assert.equal(rec.owed(id)?.writing, true);
+  assert.equal(rec.owed(id, info)?.writing, true);
   assert.doesNotMatch(fs.readFileSync(path.join(rec.d.dataDir, 'owed.json'), 'utf8'), /release/i, 'no title');
   fs.renameSync(dir + '-away', dir);
   rec.writeRecovered(id, info, require('../lib/writing-origin').pinWriting(rec, id, info));

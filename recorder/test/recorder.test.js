@@ -3213,10 +3213,89 @@ test('a summary and page that Stop could not start are written at the next launc
   next.rec.resumeExportPolls();
   assert.ok(next.rec.summaryJobs.has(m.id));
   assert.ok(fs.existsSync(path.join(m.dir, 'coach-review.md')));
-  assert.equal(next.rec.owed(m.id), null);
   await next.rec.summaryJobs.get(m.id);
   assert.ok(store.readJson(path.join(m.dir, 'summary.json')));
+  await tick(5);
+  assert.equal(next.rec.owed(m.id, store.readJson(path.join(m.dir, 'info.json'))), null);
   await next.rec.shutdown();
+});
+
+/** A call whose summary, review and page are owed, because the drive was away just as it was saved. */
+async function owedCall() {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  say(m, 'me', 'Thanks for joining. Shall we start with the pricing for the team?', 1, 40);
+  say(m, 'them', 'Sure, what does it cost for ten people?', 42, 30);
+  await tick(30);
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    fs.renameSync(m.dir, m.dir + '-away');
+    try { return after.apply(this, args); } finally { fs.renameSync(m.dir + '-away', m.dir); }
+  };
+  await ctx.rec.stop('user');
+  await ctx.rec.shutdown();
+  const info = store.readJson(path.join(m.dir, 'info.json'));
+  assert.equal(ctx.rec.owed(m.id, info)?.writing, true);
+  return { ...ctx, m, info };
+}
+
+for (const [name, coach, asked] of [
+  ['a good review', { status: 'ready', at: 1, review: AI_REVIEW }, false],
+  ['a review that failed for its own reason', { status: 'failed', at: 1, reason: 'credits', message: 'Not enough VideoDB credits.' }, false],
+  ['a review that was cut short', { status: 'failed', at: 1, reason: 'interrupted' }, true],
+]) {
+  test(name + ' written after Stop missed it is ' + (asked ? 'asked for again' : 'kept') + ' at the next launch', async () => {
+    const { dataDir, m, info } = await owedCall();
+    store.writeJson(path.join(m.dir, 'summary.json'), { status: 'ready', at: 1 });
+    store.writeJson(path.join(m.dir, 'coach.json'), coach);
+    const before = fs.readFileSync(path.join(m.dir, 'coach.json'), 'utf8');
+    const next = setup({ dataDir });
+    let sent = 0;
+    next.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+    next.rec.resumeExportPolls();
+    await next.rec.reviewJobs.get(m.id);
+    await tick(30);
+    assert.equal(sent, asked ? 1 : 0);
+    if (asked) assert.equal(store.readJson(path.join(m.dir, 'coach.json')).status, 'ready');
+    else assert.equal(fs.readFileSync(path.join(m.dir, 'coach.json'), 'utf8'), before);
+    assert.equal(next.rec.owed(m.id, info), null);
+    await next.rec.shutdown();
+  });
+}
+
+test('another recording in the folder of a call that is owed its summary gets nothing at the next launch', async () => {
+  const { dataDir, m, info } = await owedCall();
+  fs.renameSync(m.dir, m.dir + '-original');
+  fs.cpSync(m.dir + '-original', m.dir, { recursive: true });
+  // Finished, so nothing of its own is left to do at launch: whatever is written comes from the note.
+  store.writeJson(path.join(m.dir, 'info.json'), {
+    ...info, started_at: new Date(Date.parse(info.started_at) - 30_000).toISOString(),
+    status: 'complete', page_removed: true, page_pending: undefined, export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' },
+  });
+  fs.rmSync(m.dir + '-original', { recursive: true });
+  const next = setup({ dataDir });
+  let sent = 0;
+  next.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  next.rec.resumeExportPolls();
+  await tick(50);
+  assert.equal(next.rec.summaryJobs.size, 0);
+  assert.equal(sent, 0);
+  for (const file of ['summary.json', 'coach.json', 'coach-review.md']) assert.equal(fs.existsSync(path.join(m.dir, file)), false, file);
+  await next.rec.shutdown();
+});
+
+test('nothing is noted as owed for a call that another one replaced', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    const file = path.join(m.dir, 'info.json'), info = store.readJson(file);
+    store.writeJson(file, { ...info, capture_session_id: 'another' });
+    return after.apply(this, args);
+  };
+  await ctx.rec.stop('user');
+  assert.equal(fs.existsSync(path.join(ctx.dataDir, 'owed.json')), false);
+  await ctx.rec.shutdown();
 });
 
 for (const how of DRIVES) {

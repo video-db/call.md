@@ -3552,12 +3552,68 @@ for (const outcome of ['exported', 'export_failed']) {
       await until(() => typesIn(dir).length, 2000, 'the event');
       await tick(30);
       assert.deepEqual(typesIn(dir), [outcome]);
-      assert.equal(next.owed(id), null);
+      assert.equal(next.owed(id, f.read()), null);
       if (outcome === 'exported') assert.ok(fs.readFileSync(summary, 'utf8').includes(f.read().export.player_url));
       await next.shutdown();
     }
   });
 }
+
+/** A recording that comes while events.jsonl is held. */
+function heldEvent(t) {
+  const f = fixture(t);
+  const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+  fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+  f.rec.sessions.set('session-a', id);
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
+  f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+  const relaunch = () => {
+    const next = f.make();
+    t.mock.method(next.pages, 'update', () => {});
+    t.mock.method(next, 'labelVideo', () => {});
+    next.resumeExportPolls();
+    return next;
+  };
+  return { f, dir, summary, free, relaunch };
+}
+
+for (const eventToo of [true, false]) {
+  test('a link that was written, and then removed by hand, stays removed at the next launch' + (eventToo ? '' : ', also when the event is still owed'), async t => {
+    const { f, dir, summary, free, relaunch } = heldEvent(t);
+    assert.ok(fs.readFileSync(summary, 'utf8').includes(f.read().export.player_url), 'the link does not wait for the event');
+    if (eventToo) {
+      free();
+      await until(() => typesIn(dir).length, 2000, 'the event');
+      await tick(5);
+      assert.equal(f.rec.owed(id, f.read()), null);
+    }
+    const edited = '# Mine\n**Duration:** 2 minutes\n';
+    fs.writeFileSync(summary, edited);
+    await f.rec.shutdown();
+    free();
+    const next = relaunch();
+    await until(() => typesIn(dir).length, 2000, 'the event');
+    await tick(30);
+    assert.deepEqual(typesIn(dir), ['exported']);
+    assert.equal(fs.readFileSync(summary, 'utf8'), edited);
+    await next.shutdown();
+  });
+}
+
+test('another recording in the folder of a call that is owed its event gets nothing at the next launch', async t => {
+  const { f, dir, free, relaunch } = heldEvent(t);
+  await f.rec.shutdown();
+  free();
+  assert.equal(f.rec.owed(id, f.read())?.event, true);
+  takeFolder(f, 'later');
+  const next = relaunch();
+  await tick(50);
+  assert.deepEqual(typesIn(dir), []);
+  await next.shutdown();
+});
 
 test('signing in again while an event waits does not write it twice', async t => {
   const f = fixture(t);

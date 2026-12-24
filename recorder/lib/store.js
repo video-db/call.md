@@ -249,6 +249,24 @@ function readText(file, fallback = '', { strict = false } = {}) {
 }
 
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
+// A copy can take the name while the file is open, and the line then went into the file that moved away.
+// Only a clear "not there" writes the line again: a file that can't be read now would get it twice.
+function holdsLine(file, line, from) {
+  try {
+    return retrying(() => {
+      const fd = fs.openSync(file, 'r');
+      try {
+        const tail = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - from));
+        return tail.subarray(0, fs.readSync(fd, tail, 0, tail.length, from)).includes(line);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+  } catch (error) {
+    return error.code !== 'ENOENT';
+  }
+}
+
 function appendJsonLine(file, value, capture) {
   userPath(file);
   if (capture) {
@@ -263,7 +281,9 @@ function appendJsonLine(file, value, capture) {
           return true;
         });
         if (!ours) return false;
-        fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
+        const line = Buffer.from(`${JSON.stringify(value)}\n`), { size } = fs.fstatSync(fd);
+        fs.appendFileSync(fd, line);
+        if (!holdsLine(file, line, size)) throw notOurs(file);
       } finally {
         fs.closeSync(fd);
       }

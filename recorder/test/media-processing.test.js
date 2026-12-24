@@ -3223,6 +3223,31 @@ test('Review of a call that stays held gives up with an answer, not as a missing
   assert.deepEqual(f.requests, []);
 });
 
+for (const [code, delivered] of [['EISDIR', false], ['UNKNOWN', false], ['EISDIR', true], ['EBUSY', true]]) {
+  test(`a summary.md read refused with ${code} costs only the summary's link${delivered ? ' (a recording sent from this computer)' : ''}`, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+    f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+    const page = t.mock.method(f.rec.pages, 'update', () => {});
+    const notify = t.mock.method(f.rec.d, 'notify', () => {});
+    const label = t.mock.method(f.rec, 'labelVideo', () => {});
+    const logged = t.mock.method(f.rec, 'log', () => {});
+    const read = fs.readFileSync;
+    const refused = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === summary) throw Object.assign(new Error('refused'), { code });
+      return read(file, ...args);
+    });
+    if (delivered) await f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    else assert.equal((await f.rec.review(id, { open: false, spend: false })).ok, true);
+    refused.mock.restore();
+    assert.equal(f.read().export.status, 'ready');
+    assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter(row => row.t === 'exported').length, 1);
+    for (const step of [page, notify, label]) assert.equal(step.mock.callCount(), 1);
+    assert.equal(logged.mock.calls.filter(call => call.arguments[1] === 'a file of the recording could not be written').length, 1);
+  });
+}
+
 for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'written'], ['summary.md', 'read']]) for (const limit of [60000, 100]) {
   test(limit === 100 ? `${name} that cannot be ${how} past the limit costs only that file` : `${name} that cannot be ${how} for half a second still gets the ready recording`, async t => {
     const f = fixture(t);

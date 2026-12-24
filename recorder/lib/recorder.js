@@ -5630,23 +5630,21 @@ class Recorder {
   }
 
   // Once info.json holds the outcome nothing asks for these files again, so each
-  // waits for its own file. One held past outcomeWaitMs costs only that file.
+  // waits for its own file. One held past outcomeWaitMs, or refused for another reason, costs only that file.
   // True unless the call was replaced or Call.md closed. Without an origin it runs at once.
   whenFree(meetingId, origin, write) {
-    if (!origin) return write() !== false;
     const until = performance.now() + (this.t?.outcomeWaitMs ?? OUTCOME_WAIT_MS);
-    return store.withInfo(origin.file, info => {
-      if (!info) return false;
+    const attempt = () => {
       try {
         return write() !== false;
       } catch (error) {
-        const busy = store.TRANSIENT_IO.has(error.code);
-        if (busy && performance.now() < until) return store.READ_BUSY;
-        if (!busy && error.code !== store.NOT_OURS) throw error;
+        if (origin && store.TRANSIENT_IO.has(error.code) && performance.now() < until) return store.READ_BUSY;
         this.log('warn', 'a file of the recording could not be written', { meetingId, error: String(error) });
         return true;
       }
-    }, { read: origin.read, cancelled: () => this.closed });
+    };
+    if (!origin) return attempt();
+    return store.withInfo(origin.file, info => info ? attempt() : false, { read: origin.read, cancelled: () => this.closed });
   }
 
   // Everything that follows from a recording link just saved in info.json.

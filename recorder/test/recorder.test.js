@@ -5170,25 +5170,35 @@ test('tries for a held file space out, to one a minute at most', async t => {
   assert.equal(ctx.sent.length, 0);
 });
 
-test('Rename with the same title sends a page that is wrong again, at the same link', async t => {
-  const ctx = heldPageCall(t);
-  const events = path.join(ctx.dir, 'events.jsonl');
-  // A wrong page as an earlier version left it: complete by its step, with none of the speech.
-  fs.unlinkSync(events);
-  await ctx.update();
-  assert.match(ctx.sent[0].html, /No speech was transcribed/);
-  fs.writeFileSync(events, ctx.files['events.jsonl']);
-  const { shared_page: page, title } = ctx.read();
-  await ctx.update();
-  assert.equal(ctx.sent.length, 1, 'an ordinary update leaves it');
-  ctx.rec.renameCall(ctx.id, title);
-  await until(() => ctx.sent.length === 2, 2000, 'the page again');
-  await ctx.settled();
-  assert.equal(ctx.sent[1].method, 'PATCH');
-  assert.ok(ctx.sent[1].url.endsWith('/artifact/' + page.id));
-  assertWholePage(ctx.sent[1].html);
-  assert.deepEqual([ctx.read().title, ctx.read().shared_page.url], [title, page.url]);
-});
+for (const coach of ['with a coach\'s take', 'without a coach\'s take']) {
+  test(`Rename with the same title sends a page that is wrong again, at the same link (${coach})`, async t => {
+    const ctx = heldPageCall(t);
+    const events = path.join(ctx.dir, 'events.jsonl');
+    const taken = coach.startsWith('with a ');
+    if (!taken) fs.unlinkSync(path.join(ctx.dir, 'coach.json'));
+    // A wrong page as an earlier version left it: complete by its step, with none of the speech.
+    fs.unlinkSync(events);
+    await ctx.update();
+    assert.doesNotMatch(ctx.sent[0].html, PAGE_PARTS['events.jsonl']);
+    // Only a page without the coach's take says so in words.
+    assert.equal(/No speech was transcribed in this call\./.test(ctx.sent[0].html), !taken);
+    fs.writeFileSync(events, ctx.files['events.jsonl']);
+    const { shared_page: page, title } = ctx.read();
+    await ctx.update();
+    assert.equal(ctx.sent.length, 1, 'an ordinary update leaves it');
+    assert.equal(ctx.rec.renameCall(ctx.id, title).ok, true);
+    await until(() => ctx.sent.length === 2, 2000, 'the page again');
+    await ctx.settled();
+    assert.equal(ctx.sent[1].method, 'PATCH');
+    assert.ok(ctx.sent[1].url.endsWith('/artifact/' + page.id));
+    if (taken) assertWholePage(ctx.sent[1].html);
+    else {
+      assert.match(ctx.sent[1].html, PAGE_PARTS['events.jsonl']);
+      assert.doesNotMatch(ctx.sent[1].html, /No speech was transcribed/);
+    }
+    assert.deepEqual([ctx.sent.length, ctx.read().title, ctx.read().shared_page.url], [2, title, page.url]);
+  });
+}
 
 test('uncertain POST holds timeouts, malformed success and unexplained 503', async t => {
   for (const reply of [

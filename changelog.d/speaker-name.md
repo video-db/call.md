@@ -1,1 +1,1 @@
-- Screen readers now describe how the speaker button restores computer audio.
+- The speaker button's tooltip is shorter: “Computer audio off. Click to turn it on.”

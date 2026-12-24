@@ -17,7 +17,7 @@ const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { parseIndex, updateIndex } = require('../lib/export-md');
-const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
+const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -3193,6 +3193,55 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   assert.deepEqual(ctx.rec.resumeExportPolls(), []);
   await ctx.rec.shutdown();
 });
+
+test('a summary and page that Stop could not start are written at the next launch, once', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  say(m, 'me', 'Thanks for joining. Shall we start?', 1, 4);
+  await tick(30);
+  // The drive is away just as the call was saved.
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    fs.renameSync(m.dir, m.dir + '-away');
+    try { return after.apply(this, args); } finally { fs.renameSync(m.dir + '-away', m.dir); }
+  };
+  await ctx.rec.stop('user');
+  assert.equal(store.readJson(path.join(m.dir, 'summary.json')), null);
+  assert.equal(ctx.logs.filter((l) => l.msg === 'work on a call ended early').length, 1);
+  await ctx.rec.shutdown();
+  const next = setup({ dataDir: ctx.dataDir });
+  next.rec.resumeExportPolls();
+  assert.ok(next.rec.summaryJobs.has(m.id));
+  assert.ok(fs.existsSync(path.join(m.dir, 'coach-review.md')));
+  assert.equal(next.rec.owed(m.id), null);
+  await next.rec.summaryJobs.get(m.id);
+  assert.ok(store.readJson(path.join(m.dir, 'summary.json')));
+  await next.rec.shutdown();
+});
+
+for (const how of DRIVES) {
+  test('a meeting cut short by a crash gets its summary, its coach review and its page on a drive that ' + how, async (t) => {
+    const ctx = setup();
+    const id = '2026-10-29-0900-old-call';
+    const dir = P.meetingDir(ctx.dataDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const t0 = Date.now() - 30 * 60 * 60 * 1000;
+    store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+    const drive = onDrive(t, how);
+    ctx.state.generateReply = () => { drive.change(); return JSON.stringify(AI_REVIEW); };
+    assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+    drive.change();
+    assert.ok(ctx.rec.summaryJobs.has(id), 'the summary is being written');
+    assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
+    await ctx.rec.reviewJobs.get(id);
+    assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
+    assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.t === 'ended').length, 1);
+    await ctx.rec.shutdown();
+  });
+}
 
 // -------------------------------------------------------------------- credits
 

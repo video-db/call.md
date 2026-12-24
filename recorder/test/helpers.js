@@ -879,23 +879,23 @@ FakeCaptureClient.reset = () => {
 };
 FakeCaptureClient.reset();
 
-const DRIVES = ['gives folders and files no number', 'gives a folder another number', 'is mounted again'];
+const DRIVES = ['gives no file numbers', 'gives another number at every look', 'gives other numbers during the work'];
 /** Makes the disk answer like such a drive. change() is the moment its numbers change. */
 function onDrive(t, how) {
-  const numbers = { changed: false, change() { this.changed = true; } };
-  for (const name of ['lstatSync', 'fstatSync']) {
+  let more = 0n;
+  for (const name of ['lstatSync', 'fstatSync', 'statSync']) {
     const real = fs[name];
-    t.mock.method(fs, name, (file, ...args) => {
-      const stat = real(file, ...args);
-      if (typeof stat?.ino !== 'bigint') return stat;
-      if (how === DRIVES[0]) stat.ino = 0n;
-      // As on FAT32, where a folder's number is its place in a list: another name gives another one.
-      if (how === DRIVES[1] && stat.isDirectory()) stat.ino += BigInt(path.basename(String(file)).length) * 1000n + (numbers.changed ? 7n : 0n);
-      if (how === DRIVES[2] && numbers.changed) stat.dev += 1n;
+    t.mock.method(fs, name, (...args) => {
+      const stat = real(...args);
+      if (!stat) return stat;
+      const as = typeof stat.ino === 'bigint' ? BigInt : Number;
+      if (how === DRIVES[1]) more++;
+      stat.ino = how === DRIVES[0] ? as(0) : stat.ino + as(more);
+      if (how === DRIVES[2]) stat.dev += as(more);
       return stat;
     });
   }
-  return numbers;
+  return { change() { if (how === DRIVES[2]) more += 1000n; } };
 }
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));

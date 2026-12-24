@@ -6,7 +6,6 @@ const fs = require('fs');
 const { randomUUID } = require('node:crypto');
 const path = require('path');
 const { userPath } = require('./paths');
-const drive = require('./drive');
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -48,12 +47,10 @@ function stillThere(capture) {
   return !!info;
 }
 
-// file lies in a call's folder. Where the drive isn't proved to keep numbers (drive.js) they say nothing about it.
-// The capture is checked beside this everywhere, and a temp's name is used once.
-function matchesFile(opened, stat, file) {
-  if (stat.isFile() && !drive.steady(path.dirname(path.dirname(file)))) return true;
-  return stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
-    stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs;
+// Whether this is still the temp that was written: a plain file of that size under a name used only once. Its file
+// number says nothing: some drives give none, or another one. The capture is checked beside this at every step.
+function isTemp(opened, stat) {
+  return stat.isFile() && stat.size === opened.size;
 }
 
 // The call is still there but the name no longer leads to the file opened for it.
@@ -83,7 +80,7 @@ function statOf(file) {
   }
 }
 
-// A temp another program still held when its save gave up: path -> the file's identity.
+// A temp another program still held when its save gave up: path -> what it was when it was written.
 // It has the call's words in it, so the next save in that folder removes it, or a later launch does.
 const leftTemps = new Map();
 function removeLeftTemps(dir) {
@@ -91,7 +88,7 @@ function removeLeftTemps(dir) {
     if (path.dirname(tmp) !== dir) continue;
     try {
       const stat = statOf(tmp);
-      if (stat && matchesFile(opened, stat, tmp)) fs.unlinkSync(tmp);
+      if (stat && isTemp(opened, stat)) fs.unlinkSync(tmp);
       leftTemps.delete(tmp);
     } catch {
       // still held: the save after this one tries again
@@ -124,7 +121,7 @@ function sweepTemps(dir, pin) {
 }
 
 // A pathname can point at another call between checking and opening it.
-// Open only an empty file, then verify both the capture and the handle before
+// Open only an empty file, then verify both the capture and the file before
 // giving it any private bytes. A false return means the call was replaced.
 // Every retry checks the capture and the temp again before it goes on.
 function writeForCapture(file, data, mode, check, { tries } = {}) {
@@ -134,7 +131,7 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
   const stillOurs = expected => {
     if (!stillThere(check)) return false;
     const stat = statOf(tmp);
-    if (!stat || !matchesFile(opened, stat, tmp) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
+    if (!stat || !isTemp(opened, stat) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
     return true;
   };
   let saved = false;
@@ -147,8 +144,7 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
       try {
         fs.writeFileSync(fd, data);
       } finally {
-        // exFAT and FAT32 number a file by its first block, so it changes with the
-        // first bytes. The handle is still this file: take its identity again.
+        // How much of it was written, also when that failed half way.
         opened = fs.fstatSync(fd, { bigint: true });
       }
     } finally {
@@ -260,11 +256,10 @@ function appendJsonLine(file, value, capture) {
       if (!retrying(() => stillThere(capture))) return false;
       const fd = fs.openSync(file, 'a', FILE_MODE);
       try {
-        const opened = fs.fstatSync(fd, { bigint: true });
         const ours = retrying(() => {
           const stat = statOf(file);
           if (!stillThere(capture)) return false;
-          if (!stat || !matchesFile(opened, stat, file)) throw notOurs(file);
+          if (!stat?.isFile()) throw notOurs(file);
           return true;
         });
         if (!ours) return false;

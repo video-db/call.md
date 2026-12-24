@@ -15,6 +15,7 @@ const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
+const { parseIndex, updateIndex } = require('../lib/export-md');
 const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
@@ -47,6 +48,7 @@ const FAST = {
   exportFastMs: 10,
   exportSlowMs: 20,
   exportGiveUpMs: 60 * 60 * 1000,
+  indexReadMs: [10, 20],
 };
 
 /** A recorder on a throwaway data folder; its meetings folder is <data>/Call.md (a second setup on the same data folder shares it). */
@@ -3186,6 +3188,120 @@ test('a broken index.md never keeps a meeting from being saved (REC-102)', async
   assert.ok(ctx.rec.exportPolls.has(m.id));
   await ctx.rec.shutdown();
 });
+
+/** Three meetings in index.md, and every read of it that `refuse(n)` names fails. */
+function heldIndex(t, ctx, refuse, code = 'EBUSY') {
+  const file = ctx.rec.paths.index;
+  const entry = (n) => ({ date: `2026-10-0${n}`, name: `Call ${n}`, path: `2026-10-0${n}-1030-call-${n}`, duration: '5m' });
+  const before = [1, 2, 3].reduce((text, n) => updateIndex(text, entry(n)), '');
+  store.writeFileAtomic(file, before);
+  const read = fs.readFileSync;
+  const held = { file, before, earlier: [3, 2, 1].map((n) => entry(n).path), reads: 0 };
+  held.mock = t.mock.method(fs, 'readFileSync', function (target, ...rest) {
+    if (target === file && refuse(++held.reads)) throw Object.assign(new Error(`${code}: ${file}`), { code });
+    return read.call(this, target, ...rest);
+  }).mock;
+  held.rows = () => parseIndex(read(file, 'utf8')).map((e) => e.path);
+  held.skipped = () => ctx.logs.filter((l) => l.msg.startsWith('index row skipped'));
+  return held;
+}
+
+for (const code of ['EBUSY', 'EACCES', 'EIO']) {
+  test(`an index.md that cannot be read three times (${code}) keeps every row, and the meeting is still saved`, async (t) => {
+    const ctx = setup();
+    const m = await talkedMeeting(ctx);
+    const index = heldIndex(t, ctx, () => true, code);
+    const stopped = await ctx.rec.stop();
+    assert.equal(stopped.saved, true);
+    assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+    await until(() => index.skipped().length);
+    await tick(60);
+    assert.equal(index.reads, 3);
+    index.mock.restore();
+    assert.equal(fs.readFileSync(index.file, 'utf8'), index.before, 'index.md is unchanged');
+    // One line, with no name and no path.
+    const lines = index.skipped();
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].msg, `index row skipped: read error ${code}`);
+    assert.deepEqual(Object.keys(lines[0]).filter((key) => !['level', 'msg'].includes(key) && lines[0][key] !== undefined), []);
+    // The next meeting is listed beside the earlier ones.
+    const next = await talkedMeeting(ctx);
+    await ctx.rec.stop();
+    assert.deepEqual(index.rows(), [next.id, ...index.earlier]);
+    await ctx.rec.shutdown();
+  });
+}
+
+for (const refused of [1, 2]) {
+  test(`an index.md that is busy for ${refused} read${refused > 1 ? 's' : ''} still gets the meeting's row`, async (t) => {
+    const ctx = setup();
+    const m = await talkedMeeting(ctx);
+    const index = heldIndex(t, ctx, (n) => n <= refused);
+    assert.equal((await ctx.rec.stop()).saved, true);
+    await until(() => index.rows().length === 4);
+    assert.deepEqual(index.rows(), [m.id, ...index.earlier]);
+    assert.equal(index.reads, refused + 1);
+    assert.deepEqual(index.skipped(), []);
+    await ctx.rec.shutdown();
+  });
+}
+
+test('an index.md that cannot be read for another reason is left alone at once', async (t) => {
+  const ctx = setup();
+  await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, () => true, 'EISDIR');
+  assert.equal((await ctx.rec.stop()).saved, true);
+  await tick(60);
+  assert.equal(index.reads, 1);
+  assert.deepEqual(index.rows(), index.earlier);
+  assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: read error EISDIR']);
+  await ctx.rec.shutdown();
+});
+
+test('an index.md that cannot be replaced is logged without a name or a path, and the meeting is saved', async (t) => {
+  const ctx = setup();
+  const m = await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, () => false);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === index.file) throw Object.assign(new Error(`EPERM: ${from} -> ${to}`), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  assert.equal((await ctx.rec.stop()).saved, true);
+  assert.equal(fs.readFileSync(index.file, 'utf8'), index.before);
+  const lines = ctx.logs.filter((l) => /index/.test(l.msg));
+  assert.deepEqual(lines.map((l) => l.msg), ['index row skipped: write error EPERM']);
+  assert.ok(![m.id, m.title, ctx.dataDir].some((text) => JSON.stringify(lines).includes(text)));
+  await ctx.rec.shutdown();
+});
+
+test('Stop does not wait for a busy index.md, and Quit does', async (t) => {
+  const ctx = setup({ timing: { indexReadMs: [1500] } });
+  const m = await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, (n) => n === 1);
+  assert.equal((await ctx.rec.stop()).saved, true);
+  assert.equal(index.reads, 1);
+  assert.deepEqual(index.rows(), index.earlier);
+  await ctx.rec.shutdown();
+  assert.deepEqual(index.rows(), [m.id, ...index.earlier]);
+});
+
+for (const change of ['gone', 'replaced']) {
+  test(`a meeting that is ${change} while index.md is busy gets no row`, async (t) => {
+    const ctx = setup({ timing: { indexReadMs: [1500] } });
+    const m = await talkedMeeting(ctx);
+    const index = heldIndex(t, ctx, (n) => n === 1);
+    await ctx.rec.stop();
+    const infoFile = path.join(m.dir, 'info.json');
+    const info = store.readJson(infoFile);
+    if (change === 'gone') fs.rmSync(m.dir, { recursive: true });
+    else store.writeJson(infoFile, { ...info, started_at: '2026-10-09T10:30:00.000Z' });
+    await Promise.all(ctx.rec.indexWrites);
+    assert.deepEqual(index.rows(), index.earlier);
+    assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: the meeting changed']);
+    await ctx.rec.shutdown();
+  });
+}
 
 test('a sleep during a recording is written down, and clip times leave it out (REC-71, REC-155)', async () => {
   const ctx = setup();

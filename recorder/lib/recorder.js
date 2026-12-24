@@ -171,6 +171,7 @@ const TIMING = Object.freeze({
   windowAnswerMs: 30_000, // "The window closed" unanswered this long: it goes, as Keep audio only (the slashed screen button says so)
   windowPickMs: 2 * 60_000, // the window picker unanswered this long: a start goes ahead with audio only, any other pick is left as it was
   labelRetryMs: [5000, 15000, 45000],
+  indexReadMs: [100, 200], // index.md held by another program (an antivirus scan, the Windows indexer): read again after these
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -522,6 +523,7 @@ class Recorder {
     this.saveChecks = new Map();
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
     this.labelRetries = new Map();
+    this.indexWrites = new Set(); // index.md rows still to be written
     this.pendingRenames = new Map();
     this.openWhenReady = new Set();
     this.deletes = new CallDeletes(this);
@@ -3224,17 +3226,43 @@ class Recorder {
     store.writeFileAtomic(path.join(m.dir, 'metrics.md'), md.renderMetricsMarkdown(meta, metrics));
     const summaryFile = path.join(m.dir, 'summary.md');
     if (!fs.existsSync(P.userPath(summaryFile))) store.writeFileAtomic(summaryFile, md.renderSummaryMarkdown(meta));
-    // index.md only lists the meetings: a broken one never keeps a meeting from being saved.
+    const row = this.indexMeeting(m, durationSec).finally(() => this.indexWrites.delete(row));
+    this.indexWrites.add(row);
+  }
+
+  /**
+   * The meeting's row in index.md, which only lists the meetings: a broken one never keeps a meeting from being
+   * saved. The first try is made at once. Stop does not wait for the others.
+   */
+  async indexMeeting(m, durationSec) {
+    // No name and no path in the log: only what went wrong.
+    const skipped = (why) => this.log('warn', `index row skipped: ${why}`);
+    const waits = this.t.indexReadMs;
+    let text;
+    for (let tries = 0; text === undefined; tries++) {
+      try {
+        if (tries) {
+          // The meeting can be gone by now, and another can have its folder name.
+          const info = store.readInfo(path.join(m.dir, 'info.json'));
+          if (info === store.READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+          if (Date.parse(info?.started_at) !== m.startedAt) return skipped('the meeting changed');
+        }
+        // Strict: an index that cannot be read is left alone, never rewritten as if it were empty.
+        text = store.readText(this.paths.index, '', { strict: true });
+      } catch (error) {
+        if (tries >= waits.length || !store.TRANSIENT_IO.has(error.code)) return skipped(`read error ${error.code || error.name}`);
+        await sleep(waits[tries]);
+      }
+    }
     try {
-      const index = md.updateIndex(store.readText(this.paths.index), {
+      store.writeFileAtomic(this.paths.index, md.updateIndex(text, {
         date: T.isoDate(new Date(m.startedAt)),
         name: m.title,
         path: P.meetingRelPath(m.id),
         duration: T.formatDuration(durationSec),
-      });
-      store.writeFileAtomic(this.paths.index, index);
+      }));
     } catch (error) {
-      this.log('warn', 'index.md could not be updated', { meeting: m.id, error: String(error) });
+      skipped(`write error ${error.code || error.name}`);
     }
   }
 
@@ -7322,6 +7350,7 @@ class Recorder {
     else if (this.stopPromise) await this.stopPromise.catch(() => {});
     // A recording file that is being closed gets a moment; what is not sent yet goes out at the next launch.
     await this.delivery.shutdown({ waitMs: QUIT_FILE_WAIT_MS }).catch((e) => this.log('warn', 'ending the capture kept for a recording file failed', { error: String(e) }));
+    await Promise.all(this.indexWrites); // at most a few short reads
     this.closed = true;
     for (const poll of this.exportPolls.values()) clearTimeout(poll.timer);
     this.exportPolls.clear();

@@ -480,6 +480,7 @@
     .engine-note .install strong, .sheet-email { font-weight: 570; }
   }
   #update-check { position: relative; overflow: hidden; isolation: isolate; min-width: 150px; height: 30px; padding: 0 13px; border-radius: 8px; background: var(--win-fill-2); color: var(--text); font: 600 13px var(--font); display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; transition: background-color .2s, color .2s; }
+  #update-check[hidden] { display: none; }
   #update-check[aria-disabled=true] { cursor: default; }
   #update-check[data-state=checking]::before { content: ''; width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: check-spin .9s linear infinite; }
   #update-check:is([data-state=downloading], [data-state=preparing])::before { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--progress); background: color-mix(in srgb, var(--accent) 22%, transparent); z-index: -1; transition: width .3s linear; }

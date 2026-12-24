@@ -1211,7 +1211,15 @@ class PageQueue {
   // A POST enters here under the creation guards, before the first await.
   async publishSnapshot(id, info, { client, job, creation, current, url, version }) {
     if (!publishable(info) || (this.deleting(id) && !(job.generation.recovery && job.generation.offer))) return pending();
-    const model = R.buildReview(R.loadMeeting(this.dir(id), info));
+    let call;
+    try {
+      call = R.loadMeeting(this.dir(id), info, { whole: true });
+    } catch {
+      // Another program holds one of the call's files. A page built without it would be wrong, and its step
+      // would keep it wrong: send nothing and try again later. A click on Copy link is never replayed.
+      return job.generation.restore || job.generation.recovery ? { superseded: copyFailure() } : pending('busy');
+    }
+    const model = R.buildReview(call);
     // Regeneration can also come from progress, title changes or notes arriving
     // before the player. Send only visible steps, folding those changes into the next one.
     const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;

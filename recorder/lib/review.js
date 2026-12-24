@@ -58,15 +58,27 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 
 // ----------------------------------------------------------------- data
 
-/** strict: a transcript that cannot be read throws, so it is never taken for a call without speech. */
-function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false } = {}) {
+/**
+ * strict: a transcript that cannot be read throws, so it is never taken for a call without speech.
+ * whole: so do the summary and the coach's take, for a page other people see. A file that is not there reads as none.
+ */
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false, whole = false } = {}) {
+  const text = (name) => store.readText(path.join(dir, name), '', { strict: whole });
+  const json = (name) => {
+    const saved = text(name);
+    try {
+      return JSON.parse(saved);
+    } catch {
+      return null;
+    }
+  };
   return {
     dir,
     info: info || {},
-    events: store.readJsonLines(path.join(dir, 'events.jsonl'), { strict }),
-    summary: store.readText(path.join(dir, 'summary.md')) || '',
-    summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
-    coach: store.readJson(path.join(dir, COACH_JSON), null),
+    events: store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: strict || whole }),
+    summary: text('summary.md'),
+    summaryData: json(SUMMARY.SUMMARY_JSON),
+    coach: json(COACH_JSON),
   };
 }
 

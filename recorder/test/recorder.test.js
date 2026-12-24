@@ -4987,6 +4987,209 @@ test('PATCH 404 retains the original ID and cannot create a replacement on the n
   assert.ok(store.readJson(ctx.file).page_pending);
 });
 
+/** A finished call with speech, a pause, a summary and a coach's take. hold: file names another program has open. */
+function heldPageCall(t, { hold = [], timing, ...options } = {}) {
+  const sent = [];
+  const settings = {
+    timing: { pageRetryMs: 40, pageResumeGapMs: 0, ...timing },
+    fetchImpl: async (url, init) => {
+      if (url.includes('/artifact')) sent.push({ method: init.method, url, html: JSON.parse(init.body || '{}').content || '' });
+      return Response.json({ id: 'one' });
+    },
+  };
+  const ctx = consoleCall(t, { ...settings, ...options });
+  const t0 = Date.parse('2026-10-30T10:30:00Z');
+  const line = (src, text, from, to) => ({ t: 'transcript', ts: t0 + to * 1000, src, text, start: t0 + from * 1000, end: t0 + to * 1000 });
+  const files = {
+    'events.jsonl': [
+      { t: 'started', ts: t0, started_at: '2026-10-30T10:30:00Z' },
+      line('me', 'We agreed to ship on Friday.', 1, 8),
+      { t: 'paused', ts: t0 + 20_000 },
+      { t: 'resumed', ts: t0 + 40_000 },
+      line('them', 'Friday works for everyone here.', 45, 55),
+    ].map((e) => `${JSON.stringify(e)}\n`).join(''),
+    'summary.md': '## Overview\nThe release plan is set.\n',
+    'coach.json': JSON.stringify({ status: 'ready', review: { headline: 'A clear conversation.' } }),
+  };
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(ctx.dir, name), text);
+  const read = () => store.readJson(ctx.file);
+  store.writeJson(ctx.file, { ...read(), status: 'complete', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } });
+  const held = new Set(hold);
+  const realRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'string' && path.dirname(file) === ctx.dir && held.has(path.basename(file))) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return realRead(file, ...args);
+  });
+  const update = (rec = ctx.rec) => rec.pages.update(ctx.id, { immediate: true });
+  const settled = () => until(() => !read().page_pending && !ctx.rec.pages.hasWork(ctx.id), 2000, 'the page');
+  return { ...ctx, settings, files, held, sent, read, update, settled };
+}
+
+const PAGE_PARTS = { 'events.jsonl': /We agreed to ship on Friday[^]*Paused once, for 20s|Paused once, for 20s[^]*We agreed to ship on Friday/, 'summary.md': /The release plan is set\./, 'coach.json': /A clear conversation\./ };
+function assertWholePage(html) {
+  for (const [name, part] of Object.entries(PAGE_PARTS)) assert.match(html, part, `the page has what ${name} says`);
+  assert.doesNotMatch(html, /No speech was transcribed/);
+}
+
+test('a page updated while the transcript is held never says nobody spoke, and does not stay that way', async t => {
+  const ctx = heldPageCall(t);
+  const coach = path.join(ctx.dir, 'coach.json');
+  fs.unlinkSync(coach);
+  await ctx.update();
+  assert.equal(ctx.sent.length, 1);
+  // The coach's take is the last step this page goes through.
+  fs.writeFileSync(coach, ctx.files['coach.json']);
+  ctx.held.add('events.jsonl');
+  await ctx.update();
+  ctx.held.clear();
+  await ctx.settled();
+  await ctx.update();
+  assertWholePage(ctx.sent.at(-1).html);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'PATCH']);
+  assert.equal(ctx.read().page_step, 'ready:ready:ready');
+});
+
+for (const name of ['events.jsonl', 'summary.md', 'summary.json', 'coach.json']) {
+  test(`a first page waits for ${name} while another program holds it, and is created once`, async t => {
+    const ctx = heldPageCall(t, { hold: [name] });
+    const failed = name === 'summary.json';
+    if (failed) {
+      // Only a summary that is not in summary.md yet takes its state from this file.
+      fs.unlinkSync(path.join(ctx.dir, 'summary.md'));
+      store.writeJson(path.join(ctx.dir, name), { status: 'failed', reason: 'error' });
+    }
+    const reply = await ctx.update();
+    assert.deepEqual([reply.ok, reply.status, reply.message], [false, 'busy', 'Processing…']);
+    assert.equal(ctx.sent.length, 0);
+    const { page_pending: pending } = ctx.read();
+    assert.equal(pending.status, 'busy');
+    assert.ok(!pending.post_in_flight);
+    assert.equal(ctx.read().page_step, undefined);
+    await tick(100);
+    assert.equal(ctx.sent.length, 0, 'still held');
+    ctx.held.clear();
+    await ctx.settled();
+    await tick(60);
+    assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+    assert.equal(ctx.read().page_step, failed ? 'ready:failed:ready' : 'ready:ready:ready');
+    if (!failed) assertWholePage(ctx.sent[0].html);
+  });
+
+  test(`a page without ${name} is published as before`, async t => {
+    const ctx = heldPageCall(t);
+    fs.rmSync(path.join(ctx.dir, name), { force: true });
+    assert.ok((await ctx.update()).ok);
+    assert.equal(ctx.sent.length, 1);
+    if (PAGE_PARTS[name]) assert.doesNotMatch(ctx.sent[0].html, PAGE_PARTS[name]);
+    assert.ok(!ctx.read().page_pending);
+  });
+}
+
+test('a page that waits for a held file is sent at the next launch', async t => {
+  const ctx = heldPageCall(t, { hold: ['events.jsonl'] });
+  await ctx.update();
+  await ctx.rec.shutdown();
+  assert.equal(ctx.sent.length, 0);
+  assert.equal(ctx.read().page_pending.status, 'busy');
+  const next = setup({ dataDir: ctx.dataDir, ...ctx.settings });
+  t.after(() => next.rec.shutdown());
+  next.rec.resumeExportPolls();
+  await tick(80);
+  assert.equal(ctx.sent.length, 0, 'still held');
+  ctx.held.clear();
+  await until(() => !ctx.read().page_pending, 2000, 'the page');
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+  assertWholePage(ctx.sent[0].html);
+});
+
+test('a page taken down while its update waits for a held file stays down, and a refused Copy link is not replayed', async t => {
+  const ctx = heldPageCall(t);
+  await ctx.update();
+  const coach = path.join(ctx.dir, 'coach.json');
+  store.writeJson(coach, { status: 'failed', reason: 'error' });
+  ctx.held.add('events.jsonl');
+  assert.equal((await ctx.update()).status, 'busy');
+  assert.equal(ctx.read().shared_page.id, 'one', 'the page online stays');
+  assert.ok((await ctx.rec.unsharePage({ meeting: ctx.id })).ok);
+  const share = () => ctx.rec.share({ meeting: ctx.id, what: 'page' });
+  const refused = await share();
+  assert.deepEqual([refused.ok, refused.message], [false, 'Could not copy the link. Try again later.']);
+  ctx.held.clear();
+  await tick(150);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'DELETE']);
+  assert.ok(ctx.read().page_removed);
+  assert.ok(!ctx.read().page_pending && !ctx.rec.pages.hasWork(ctx.id));
+  assert.equal((await share()).page.restored, true);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'DELETE', 'POST']);
+});
+
+test('Copy link after a lost reply sends nothing while a file is held, and one page once it is free', async t => {
+  const ctx = heldPageCall(t, { hold: ['summary.md'] });
+  const pending = { status: 'uncertain', post_id: 'lost' };
+  store.writeJson(ctx.file, { ...ctx.read(), page_pending: pending });
+  const copy = () => ctx.rec.copyCallPage(ctx.id, ctx.rec.pages.copyOffer(ctx.id));
+  const refused = await copy();
+  assert.deepEqual([refused.ok, refused.message], [false, 'Could not copy the link. Try again later.']);
+  assert.deepEqual(ctx.read().page_pending, pending);
+  ctx.held.clear();
+  await tick(100);
+  assert.equal(ctx.sent.length, 0);
+  assert.ok((await copy()).ok);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+});
+
+test('a page that waits for a held file is never sent from another account', async t => {
+  const ctx = heldPageCall(t, { hold: ['events.jsonl'] });
+  await ctx.update();
+  const mine = ctx.auth.pageOwner;
+  ctx.auth.pageOwner = () => 'owner-b';
+  ctx.held.clear();
+  await until(() => ctx.rec.pages.jobs.get(ctx.id)?.waitingForOwner, 2000, 'the other account');
+  await tick(60);
+  assert.equal(ctx.sent.length, 0);
+  ctx.auth.pageOwner = mine;
+  ctx.rec.pages.signedIn();
+  await ctx.settled();
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+  assertWholePage(ctx.sent[0].html);
+});
+
+test('tries for a held file space out, to one a minute at most', async t => {
+  const ctx = heldPageCall(t, { hold: ['events.jsonl'], timing: { pageRetryMs: 15_000 } });
+  const waits = [];
+  for (let i = 0; i < 4; i++) {
+    const asked = Date.now();
+    await ctx.update();
+    waits.push(Math.round((ctx.read().page_pending.retryAt - asked) / 1000));
+    const job = ctx.rec.pages.jobs.get(ctx.id);
+    clearTimeout(job.timer);
+    job.retryAt = 0;
+    store.writeJson(ctx.file, { ...ctx.read(), page_pending: { status: 'busy' } });
+  }
+  assert.deepEqual(waits, [15, 30, 60, 60]);
+  assert.equal(ctx.sent.length, 0);
+});
+
+test('Rename with the same title sends a page that is wrong again, at the same link', async t => {
+  const ctx = heldPageCall(t);
+  const events = path.join(ctx.dir, 'events.jsonl');
+  // A wrong page as an earlier version left it: complete by its step, with none of the speech.
+  fs.unlinkSync(events);
+  await ctx.update();
+  assert.match(ctx.sent[0].html, /No speech was transcribed/);
+  fs.writeFileSync(events, ctx.files['events.jsonl']);
+  const { shared_page: page, title } = ctx.read();
+  await ctx.update();
+  assert.equal(ctx.sent.length, 1, 'an ordinary update leaves it');
+  ctx.rec.renameCall(ctx.id, title);
+  await until(() => ctx.sent.length === 2, 2000, 'the page again');
+  await ctx.settled();
+  assert.equal(ctx.sent[1].method, 'PATCH');
+  assert.ok(ctx.sent[1].url.endsWith('/artifact/' + page.id));
+  assertWholePage(ctx.sent[1].html);
+  assert.deepEqual([ctx.read().title, ctx.read().shared_page.url], [title, page.url]);
+});
+
 test('uncertain POST holds timeouts, malformed success and unexplained 503', async t => {
   for (const reply of [
     async () => { throw new Error('timeout'); },

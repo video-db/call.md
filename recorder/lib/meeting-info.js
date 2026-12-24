@@ -1,0 +1,99 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { isDeepStrictEqual: equal } = require('node:util');
+const gate = require('./meeting-guard');
+const { fail, stat } = require('./meeting-lock');
+
+// Keep the read witness outside the serialized object, including for callers
+// that mutate their copy in place. Never infer a base from proposed bytes.
+const reads = new WeakMap();
+function remember(file, value, raw) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    reads.set(value, { source: gate.fingerprint(path.dirname(file)), raw });
+  }
+  return value;
+}
+function witness(value) { return reads.get(value)?.source; }
+function read(file) {
+  const s = stat(file);
+  if (!s) fail('ENOENT');
+  if (!s.isFile() || s.nlink !== 1n) fail('ESTALE');
+  const source = gate.fingerprint(path.dirname(file));
+  const raw = fs.readFileSync(file, 'utf8');
+  if (source !== gate.fingerprint(path.dirname(file))) fail('ESTALE');
+  return remember(file, JSON.parse(raw), raw);
+}
+
+const captureKeys = ['meeting_id', 'started_at', 'capture_session_id', 'collection_id'];
+const maps = new Set(['clip_attempts','clip_receipts','clip_retired','direct_clip_attempts','label_attempts']);
+function patch(current, before, after, top = true) {
+  const out = { ...current };
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const old = before[key], next = after[key], disk = current[key];
+    if (equal(old, next)) continue;
+    if (top && maps.has(key)) {
+      const merged = patch(disk || {}, old || {}, next || {}, false);
+      if (Object.keys(merged).length) out[key] = merged;
+      else delete out[key];
+      continue;
+    }
+    if (top && key === 'clips' && Array.isArray(disk) && Array.isArray(next) &&
+        equal(next.slice(0, old?.length || 0), old || []) && equal(disk.slice(0, old?.length || 0), old || [])) {
+      out[key] = disk.concat(next.slice(old?.length || 0).filter(row => !disk.some(item => equal(item, row))));
+      continue;
+    }
+    if (!equal(old, disk)) fail();
+    if (Object.hasOwn(after, key)) Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
+    else delete out[key];
+  }
+  return out;
+}
+
+function verify(c, file, raw) {
+  gate.check(c);
+  if (raw === null ? stat(file) : fs.readFileSync(file, 'utf8') !== raw) fail();
+}
+
+function publish(c, file, raw, next, validate, intent) {
+  const data = JSON.stringify(next, null, 2) + '\n';
+  const check = () => { verify(c, file, raw); validate?.(c); };
+  check();
+  if (data !== raw) gate.replace(c, file, data, check, c.source, intent);
+  return remember(file, next, data);
+}
+
+// Decision fields are checked even when the writer doesn't change them.
+// A conflict returns to the caller's local retry, never to remote dispatch.
+function commit(file, value, { base = value, requires = [], strict = false, validate, context, intent } = {}) {
+  const saved = reads.get(base);
+  if (!saved) fail('ESTALE');
+  const before = JSON.parse(saved.raw);
+  const after = JSON.parse(JSON.stringify(value));
+  const id = path.basename(path.dirname(file));
+  const run = c => {
+    if (c.source !== saved.source || (before.meeting_id && before.meeting_id !== id)) fail('ESTALE');
+    const current = read(file);
+    const raw = reads.get(current)?.raw;
+    if (!raw || (strict && raw !== saved.raw)) fail();
+    for (const key of [...captureKeys, ...requires]) if (!equal(before[key], current[key])) fail();
+    const merged = patch(current, before, after);
+    publish(c, file, raw, merged, validate, intent);
+    for (const key of Object.keys(value)) if (!Object.hasOwn(merged, key)) delete value[key];
+    Object.assign(value, merged);
+    reads.set(value, reads.get(merged));
+    return value;
+  };
+  return context ? run(context) : gate.withMutation(id, run, saved.source);
+}
+
+/** What a value was read from, to send with a change made elsewhere; restore() makes a base of it again. */
+function base(value) { return reads.get(value)?.raw; }
+function restore(raw, source) {
+  const value = JSON.parse(raw);
+  reads.set(value, { source, raw });
+  return value;
+}
+
+module.exports = { read, witness, commit, publish, base, restore };

@@ -772,15 +772,22 @@ function momentsFor(model) {
 // either module can be required first.
 const page = () => require('./review-page');
 
-/** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp, info, capture } = {}) {
+/** coach-review.md for one meeting folder, as it should be now: { name, text, model }. */
+function reviewFile(dir, { now = Date.now(), claudeApp, info } = {}) {
   const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
-  const md = path.join(dir, COACH_MD);
-  if (store.writeFileAtomic(md, renderCoachMarkdown(model), undefined, { capture }) === false) return false;
+  return { name: COACH_MD, text: renderCoachMarkdown(model), model };
+}
+
+/** Writes coach-review.md for one meeting folder. */
+function writeReview(dir, { capture, ...options } = {}) {
+  const { name, text, model } = reviewFile(dir, options);
+  const md = path.join(dir, name);
+  if (store.writeFileAtomic(md, text, undefined, { capture }) === false) return false;
   return { md, model };
 }
 
 module.exports = {
+  reviewFile,
   coachable,
   COACH_MD,
   COACH_JSON,

@@ -1,0 +1,367 @@
+'use strict';
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const F = require('../lib/call-files');
+const Gate = require('../lib/meeting-guard');
+const Info = require('../lib/meeting-info');
+const L = require('../lib/meeting-lock');
+const Claim = require('../lib/recording-owner');
+const { T0, line, ending, folders, record, finishing, other } = require('./call-fixture.cjs');
+
+const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta', C = '2026-01-01-1014-gamma';
+const jsonl = text => text.split('\n').filter(Boolean).map(x => JSON.parse(x));
+function setup() {
+  const at = folders();
+  F.useData(at.data);
+  return { ...at, index: () => fs.readFileSync(path.join(at.root, 'index.md'), 'utf8'), hints: () => F.waiting() };
+}
+/** Start in a process that then dies, as a crash does. */
+function crashed(id, more = '') {
+  const run = other(`const { record, finishing, line } = require(${JSON.stringify(path.join(__dirname, 'call-fixture.cjs'))});
+    const call = record(${JSON.stringify(id)}); ${more}; process.exit(42);`);
+  assert.equal(run.status, 42, run.stderr);
+  const dir = path.join(process.env.CALL_MD_MEETINGS_DIR, id);
+  return { id, dir, job: { id, source: Gate.fingerprint(dir) }, read: () => Info.read(path.join(dir, 'info.json')),
+    text: name => fs.readFileSync(path.join(dir, name), 'utf8') };
+}
+/** fs answers with an error for one file, until released. */
+function held(t, method, match, code = 'EBUSY') {
+  const real = fs[method];
+  let on = true;
+  t.mock.method(fs, method, (file, ...args) => {
+    if (on && typeof file === 'string' && match(file, ...args)) throw Object.assign(new Error('held'), { code });
+    return real.call(fs, file, ...args);
+  });
+  return () => { on = false; };
+}
+
+test('Stop finishes the call from its log in one step, and lists it', () => {
+  const at = setup();
+  const call = record(A);
+  const done = F.step('finish', finishing(call));
+  assert.equal(done.info.status, 'processing');
+  assert.equal(done.info.index_pending, true);
+  assert.ok(done.speech.me > 0 && done.speech.them > 0);
+  assert.match(call.text('transcript.md'), /What does it cost/);
+  assert.match(call.text('metrics.md'), /Talk|talk/);
+  assert.ok(fs.existsSync(call.file('summary.md')));
+  assert.equal(fs.existsSync(call.file(Gate.RECORDING)), false);
+  assert.deepEqual(at.hints(), [A]);
+  assert.equal(F.step('row', call.job), true);
+  assert.equal(at.index().split('](' + A + ')').length, 2);
+  assert.equal(call.read().index_pending, undefined);
+  assert.deepEqual(at.hints(), []);
+  // Asked twice, it changes nothing.
+  assert.equal(F.step('finish', { ...finishing(call) }).already, true);
+});
+
+test('An interrupted call whose log is held at launch stays unfinished and is finished later', t => {
+  setup();
+  const call = crashed(A);
+  const release = held(t, 'readFileSync', file => path.basename(file) === 'events.jsonl');
+  assert.throws(() => F.step('recover', { ...call.job, exported: { status: 'pending' }, page: true }), { code: 'EBUSY' });
+  assert.equal(call.read().status, 'recording');
+  assert.deepEqual(fs.readdirSync(call.dir).sort(), [Gate.RECORDING, 'events.jsonl', 'info.json']);
+  release();
+  const done = F.step('recover', { ...call.job, exported: { status: 'pending' }, page: true });
+  assert.equal(done.info.status, 'processing');
+  assert.equal(done.info.duration_sec, 21);
+  assert.match(call.text('transcript.md'), /What does it cost/);
+  const events = jsonl(call.text('events.jsonl'));
+  assert.deepEqual(events.filter(e => e.t === 'ended').map(e => [e.reason, e.duration_sec]), [['interrupted', 21]]);
+});
+
+test('A crash at any point of finishing leaves the call to be finished once', () => {
+  for (const at of ['transcript.md', 'metrics.md', 'summary.md', 'info.json']) {
+    setup();
+    const call = crashed(A, `const job = finishing(call), rename = fs.renameSync;
+      fs.renameSync = (from, to) => { rename(from, to); if (path.basename(to) === ${JSON.stringify(at)}) process.exit(42); }; F.step('finish', job)`);
+    const done = F.step('recover', { ...call.job, exported: { status: 'pending' }, page: true });
+    assert.equal(done.info.status, 'processing', at);
+    assert.equal(done.info.duration_sec, 60, at);
+    assert.equal(jsonl(call.text('events.jsonl')).filter(e => e.t === 'ended').length, 1);
+    assert.equal(fs.existsSync(path.join(call.dir, Gate.RECORDING)), false);
+    assert.deepEqual(fs.readdirSync(path.dirname(call.dir)).filter(n => n.startsWith('.callmd-stage')), []);
+  }
+});
+
+test('A last line cut short by a crash keeps its own line', () => {
+  setup();
+  const call = crashed(A, "fs.appendFileSync(call.file('events.jsonl'), '{\"t\":\"transc')");
+  assert.equal(F.step('recover', { ...call.job, exported: {}, page: true }).info.status, 'processing');
+  const lines = call.text('events.jsonl').trimEnd().split('\n');
+  assert.equal(lines.at(-2), '{"t":"transc');
+  assert.equal(JSON.parse(lines.at(-1)).t, 'ended');
+});
+
+test('A live call is never recovered, by this launch or another', () => {
+  setup();
+  const call = record(A);
+  assert.deepEqual(F.step('recover', call.job), { held: true });
+  const run = other(`const job = ${JSON.stringify({ ...call.job })};
+    F.prepare(job).then(() => { console.log(JSON.stringify(F.step('recover', job))); });`);
+  assert.deepEqual(JSON.parse(run.stdout), { held: true }, run.stderr);
+  assert.equal(call.read().status, 'recording');
+  assert.equal(jsonl(call.text('events.jsonl')).some(e => e.t === 'ended'), false);
+});
+
+/** A call as 2.2.0 leaves it in a crash: no claim, and its own current.json when it was this profile's. */
+function crashedIn220(at, id, { current = {}, more = '' } = {}) {
+  const call = crashed(id, "fs.unlinkSync(call.file('.callmd-recording'));" + more);
+  const info = call.read();
+  if (current) fs.writeFileSync(path.join(at.data, 'current.json'), JSON.stringify({ meeting_id: id, dir: call.dir, title: info.title, started_at: info.started_at, source: 'user', ...current }));
+  return { ...call, job: { ...call.job, exported: { status: 'pending' }, page: true } };
+}
+/** What the app does with current.json when it starts. */
+function starts(at) {
+  Claim.keepProof(path.join(at.data, 'current.json'));
+  fs.writeFileSync(path.join(at.data, 'current.json'), '{}');
+}
+const rested = (call, hours) => {
+  const then = new Date(Date.now() - hours * 60 * 60 * 1000);
+  for (const name of ['info.json', 'events.jsonl']) fs.utimesSync(path.join(call.dir, name), then, then);
+};
+const proofs = at => JSON.parse(fs.readFileSync(path.join(at.data, 'left-recording.json'), 'utf8')).calls.length;
+
+test('A recording of this profile that 2.2.0 left in a crash is finished at the first start', () => {
+  const at = setup();
+  const call = crashedIn220(at, A);
+  assert.equal(F.step('recover', call.job).held, true, 'nothing known yet');
+  starts(at);
+  const done = F.step('recover', call.job);
+  assert.equal(done.info.status, 'processing');
+  assert.deepEqual(done.info.export, { status: 'pending' }, 'its recording is fetched');
+  assert.equal(proofs(at), 0);
+  assert.equal(F.step('recover', call.job).already, true);
+  assert.equal(jsonl(call.text('events.jsonl')).filter(e => e.t === 'ended').length, 1);
+});
+
+test('What current.json said is kept through a held file, a crash while finishing and more starts', t => {
+  const at = setup();
+  const call = crashedIn220(at, A);
+  starts(at);
+  const release = held(t, 'readFileSync', file => path.basename(file) === 'events.jsonl');
+  assert.throws(() => F.step('recover', call.job), { code: 'EBUSY' });
+  release();
+  starts(at);
+  const died = other(`const rename = fs.renameSync;
+    fs.renameSync = (from, to) => { if (path.basename(to) === 'info.json') process.exit(42); rename(from, to); };
+    F.step('recover', ${JSON.stringify(call.job)});`, { data: at.data });
+  assert.equal(died.status, 42, died.stderr);
+  assert.equal(call.read().status, 'recording');
+  starts(at);
+  assert.equal(proofs(at), 1);
+  assert.equal(F.step('recover', call.job).info.status, 'processing');
+  assert.equal(jsonl(call.text('events.jsonl')).filter(e => e.t === 'ended').length, 1);
+  assert.equal(proofs(at), 0);
+});
+
+test('current.json proves nothing about another recording, another folder or another profile', () => {
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'elsewhere-'));
+  for (const current of [{ started_at: '2026-01-01T09:00:00.000Z' }, { meeting_id: B }, { dir: elsewhere }, { dir: undefined }, null]) {
+    const at = setup();
+    const call = crashedIn220(at, A, { current });
+    starts(at);
+    assert.equal(F.step('recover', call.job).held, true, JSON.stringify(current));
+    assert.equal(call.read().status, 'recording');
+  }
+  const at = setup();
+  const call = crashedIn220(at, A);
+  fs.writeFileSync(path.join(at.data, 'current.json'), '{"meeting_id": "2026');
+  starts(at);
+  assert.equal(F.step('recover', call.job).held, true, 'unreadable');
+});
+
+test('Without that proof a call of an earlier version is left alone while it changes, and finished once after four hours', () => {
+  const at = setup();
+  const call = crashedIn220(at, A, { current: null });
+  rested(call, 3.9);
+  const { held, again } = F.step('recover', call.job);
+  assert.equal(held, true);
+  assert.ok(again > 0 && again < 0.11 * 60 * 60 * 1000, String(again));
+  rested(call, 5);
+  fs.appendFileSync(path.join(call.dir, 'events.jsonl'), JSON.stringify(line(30, 'me', 'Still talking.')) + '\n');
+  assert.equal(F.step('recover', call.job).held, true, 'the log grew');
+  rested(call, 5);
+  fs.utimesSync(path.join(call.dir, 'info.json'), new Date(), new Date());
+  assert.equal(F.step('recover', call.job).held, true, 'the record changed');
+  rested(call, 4.1);
+  assert.equal(F.step('recover', call.job).info.status, 'processing');
+  assert.equal(F.step('recover', call.job).already, true);
+  assert.equal(jsonl(call.text('events.jsonl')).filter(e => e.t === 'ended').length, 1);
+});
+
+test('A finished call whose claim could not be removed loses it at the next launch', () => {
+  setup();
+  const call = crashed(A, `const unlink = fs.unlinkSync, job = finishing(call);
+    fs.unlinkSync = file => { if (path.basename(file) === '.callmd-recording') throw Object.assign(new Error(), { code: 'EPERM' }); unlink(file); };
+    F.step('finish', job)`);
+  assert.equal(call.read().status, 'processing');
+  assert.ok(fs.existsSync(path.join(call.dir, Gate.RECORDING)));
+  assert.equal(F.step('recover', call.job).already, true);
+  assert.equal(fs.existsSync(path.join(call.dir, Gate.RECORDING)), false);
+});
+
+test('index_pending: killed between save and row, and between row and clearing, the row is there once at the next launch', () => {
+  for (const [where, stop] of [
+    ['between save and row', 'process.exit(42)'],
+    ['between row and clearing', `const rename = fs.renameSync; let row = false;
+      fs.renameSync = (from, to) => { if (row && path.basename(to) === 'info.json') process.exit(42); rename(from, to); if (path.basename(to) === 'index.md') row = true; }; F.step('row', call.job)`],
+  ]) {
+    const at = setup();
+    fs.writeFileSync(path.join(at.root, 'index.md'), '\ufeffmy notes\r\n');
+    const run = other(`const { record, finishing } = require(${JSON.stringify(path.join(__dirname, 'call-fixture.cjs'))});
+      const call = record('${A}'); F.step('finish', finishing(call)); ${stop};`, { data: at.data });
+    assert.equal(run.status, 42, run.stderr);
+    assert.deepEqual(F.waiting(), [A], where);
+    assert.equal(F.step('waitingRow', { id: A }), true);
+    assert.equal(at.index().split('](' + A + ')').length, 2, where);
+    assert.ok(at.index().startsWith('\ufeffmy notes\r\n'));
+    assert.equal(Info.read(path.join(at.root, A, 'info.json')).index_pending, undefined);
+    assert.deepEqual(F.waiting(), []);
+  }
+});
+
+test('index_pending: a call another profile deletes meanwhile never gets a row', () => {
+  const at = setup();
+  const call = record(A);
+  F.step('finish', finishing(call));
+  const run = other(`Gate.withDelete('${A}', c => { fs.writeFileSync(c.marker, ''); fs.renameSync(c.dir, c.tombstone); });`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(F.step('row', call.job), false);
+  assert.equal(F.step('waitingRow', { id: A }), false);
+  assert.equal(fs.existsSync(path.join(at.root, 'index.md')), false);
+  assert.equal(fs.existsSync(call.dir), false);
+  assert.deepEqual(F.waiting(), []);
+});
+
+test('A list that cannot be read keeps the row waiting and is never written again as if it were empty', t => {
+  const at = setup();
+  const file = path.join(at.root, 'index.md');
+  fs.writeFileSync(file, 'keep me\n');
+  const call = record(A);
+  F.step('finish', finishing(call));
+  const release = held(t, 'readFileSync', name => name === file);
+  assert.throws(() => F.step('row', call.job), { code: 'EBUSY' });
+  assert.equal(call.read().index_pending, true);
+  assert.deepEqual(F.waiting(), [A]);
+  release();
+  assert.equal(F.step('row', call.job), true);
+  assert.match(at.index(), /^keep me\n/);
+});
+
+test('Two calls stopped together, and a recovery beside a new call, each keep their row in the list', async () => {
+  const at = setup();
+  const script = id => `const { record, finishing } = require(${JSON.stringify(path.join(__dirname, 'call-fixture.cjs'))});
+    const call = record('${id}'); F.step('finish', finishing(call));
+    const again = (n = 0) => { try { F.step('row', call.job); } catch (e) { if (e.code !== 'EBUSY' || n > 500) throw e; setTimeout(again, 5, n + 1); } };
+    again();`;
+  const { spawn } = require('node:child_process');
+  const run = id => new Promise((resolve, reject) => {
+    const code = `const fs = require('node:fs'), F = require('./call-files'); F.useData(${JSON.stringify(fs.mkdtempSync(path.join(os.tmpdir(), 'p-')))}); ${script(id)}`;
+    const child = spawn(process.execPath, ['-e', code], { cwd: path.join(__dirname, '../lib'), env: { ...process.env, CALL_MD_DEV: '1' }, stdio: ['ignore', 'ignore', 'inherit'] });
+    child.once('exit', status => status === 0 ? resolve() : reject(new Error('exit ' + status)));
+  });
+  await Promise.all([run(A), run(B), run('2026-01-01-1013-delta')]);
+  const old = crashed(C);
+  await Promise.all([run('2026-01-01-1016-epsilon'), (async () => {
+    F.step('recover', { ...old.job, exported: {}, page: true });
+    for (;;) {
+      try { F.step('row', old.job); break; }
+      catch (error) { if (error.code !== 'EBUSY') throw error; await new Promise(r => setTimeout(r, 5)); }
+    }
+  })()]);
+  for (const id of [A, B, C, '2026-01-01-1013-delta', '2026-01-01-1016-epsilon']) assert.equal(at.index().split('](' + id + ')').length, 2, id);
+});
+
+const steps = call => ({
+  finish: [{ claim: call.claim, ended: { ended_at: new Date(T0).toISOString(), duration_sec: 1 }, exported: {} }],
+  recover: [{ exported: {} }],
+  event: [{ event: { t: 'exported' } }, { event: line(30, 'me', 'late') }],
+  fill: [{ words: [] }],
+  change: [{ base: Info.base(call.read()), next: { ...call.read(), x: 1 } }],
+  rename: [{ title: 'Other', titleRevision: 'r' }],
+  autoTitle: [{ title: 'Other', was: 'alpha', wasSource: 'time' }],
+  state: ['summary.json', 'coach.json', 'actions.json', 'delivery-tokens.json'].map(name => ({ name, value: {} })),
+  link: [{ url: 'https://example.com/v' }],
+  summary: [{ summary: { overview: 'x', topics: [], decisions: [], actionItems: [], questions: [] } }],
+  review: [{ options: {} }],
+  row: [{}],
+  sweep: [{}],
+});
+test('No step brings back a deleted call or writes into the one that took its place', () => {
+  assert.deepEqual([...Object.keys(steps(record((setup(), A)))), 'waitingRow'].sort(), F.STEPS.toSorted(), 'every step has a case');
+  for (const what of ['marked', 'moved away', 'deleted', 'replaced']) {
+    const at = setup();
+    const call = record(A);
+    const cases = steps(call);
+    call.log.append(JSON.stringify(ending));
+    if (what === 'marked') fs.writeFileSync(call.file(Gate.MARKER), '');
+    if (what === 'moved away') fs.renameSync(call.dir, Gate.tombstonePath(A));
+    if (what === 'deleted') fs.rmSync(call.dir, { recursive: true });
+    if (what === 'replaced') {
+      fs.renameSync(call.dir, path.join(at.root, 'aside'));
+      fs.cpSync(path.join(at.root, 'aside'), call.dir, { recursive: true });
+    }
+    const list = dir => fs.existsSync(dir) && fs.readdirSync(dir).sort().map(n => [n, fs.readFileSync(path.join(dir, n), 'utf8')]);
+    const before = list(call.dir);
+    for (const [name, jobs] of Object.entries(cases)) for (const args of jobs) {
+      let answer;
+      try { answer = F.step(name, { ...call.job, ...args }); } catch (error) { answer = error.code; }
+      assert.ok([false, 'EBUSY', 'ENOENT'].includes(answer), `${name}, ${what}: ${JSON.stringify(answer)}`);
+    }
+    assert.deepEqual(list(call.dir), before, what);
+    assert.equal(fs.existsSync(path.join(at.root, 'index.md')), false);
+  }
+});
+
+test('A step for another recording in the same folder writes nothing', () => {
+  setup();
+  const call = record(A);
+  assert.equal(F.step('rename', { ...call.job, session: 'another', title: 'x' }), false);
+  assert.equal(F.step('rename', { ...call.job, started: 'another', title: 'x' }), false);
+  assert.throws(() => F.step('rename', { id: A, title: 'x' }), { code: 'EINVAL' });
+  assert.throws(() => F.step('erase', call.job), { code: 'EINVAL' });
+  assert.equal(call.read().title, 'alpha');
+});
+
+test('Late changes keep each other: a rename, a new title, a late line, an outcome and a change worked out earlier', () => {
+  setup();
+  const call = record(A);
+  F.step('finish', finishing(call));
+  const seen = call.read();
+  const base = Info.base(seen);
+  assert.ok(F.step('autoTitle', { ...call.job, title: 'Price talk', was: 'alpha', wasSource: 'time', titleRevision: 'a' }));
+  assert.match(call.text('transcript.md'), /Price talk/);
+  const renamed = F.step('rename', { ...call.job, title: 'Mine', titleRevision: 'b', pageEdit: 'p' });
+  assert.equal(renamed.info.title_source, 'given');
+  assert.equal(renamed.info.page_title_edit, 'p');
+  assert.equal(F.step('autoTitle', { ...call.job, title: 'Too late', was: 'alpha', wasSource: 'time' }), false);
+  assert.ok(F.step('event', { ...call.job, event: line(50, 'them', 'One more thing.') }));
+  assert.match(call.text('transcript.md'), /One more thing/);
+  assert.equal(F.step('event', { ...call.job, event: { t: 'export_failed' }, onlyIf: 'failed' }), true);
+  assert.equal(jsonl(call.text('events.jsonl')).some(e => e.t === 'export_failed'), false);
+  const next = { ...seen, label: { video_id: 'v' } };
+  assert.equal(F.step('change', { ...call.job, base, next }).info.title, 'Mine');
+  assert.throws(() => F.step('change', { ...call.job, base, next: { ...seen, title: 'Old writer' } }), { code: 'EBUSY' });
+  assert.throws(() => F.step('change', { ...call.job, base, next, strict: true }), { code: 'EBUSY' });
+  assert.deepEqual([call.read().title, call.read().label], ['Mine', { video_id: 'v' }]);
+});
+
+test('A lock from another run of our own pid is cleared; nobody waits for the system on the main thread', async t => {
+  setup();
+  const call = record(A);
+  const cp = require('node:child_process');
+  for (const name of ['execFileSync', 'spawnSync', 'execSync']) t.mock.method(cp, name, assert.fail);
+  await F.prepare(call.job);
+  const parts = L.token().split('.');
+  parts[4] = 'e'.repeat(12);
+  const gate = path.join(path.dirname(call.dir), '.callmd-lock-' + require('../lib/paths').profileId(A));
+  fs.mkdirSync(gate);
+  fs.writeFileSync(path.join(gate, parts.join('.')), '');
+  assert.ok(F.step('rename', { ...call.job, title: 'Other' }));
+});

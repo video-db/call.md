@@ -84,7 +84,7 @@ svg.icon { width: 15px; height: 15px; }
 .tip-close { position: absolute; right: 5px; top: 5px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--faint); }
 .tip-close:hover { background: var(--hover); color: var(--text); }
 .tip-close svg.icon { width: 12px; height: 12px; }
-.account { display: flex; align-items: center; gap: 9px; padding: 10px 6px 0 10px; border-top: 1px solid var(--edge); font-size: 12.5px; font-weight: 450; color: var(--muted); }
+.account { contain: inline-size; display: flex; align-items: center; gap: 9px; padding: 10px 6px 0 10px; border-top: 1px solid var(--edge); font-size: 12.5px; font-weight: 450; color: var(--muted); }
 #account-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { width: 24px; height: 24px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 730; }
 .avatar.none { background: var(--selected); }
@@ -374,7 +374,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 /* A call's page: what was said on the left (Summary, Transcript, Coach); the call itself on the right. */
 .call-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 0; padding: 0; }
 .call-body, .rail { min-height: 0; overflow-y: auto; }
-.call-body { margin: 0; padding: 14px 32px 20px 28px; }
+.call-body { container: callbody / inline-size; margin: 0; padding: 14px 32px 20px 28px; }
 /* Single inline status strip for summary and coach progress; media progress and failure stay in the player slot. */
 /* The strip belongs to the left canvas: same edges as the tabs, directly above them, never across the rail. */
 .status-strip { margin: 0 0 12px; padding: 7px 12px; border-radius: 8px; background: var(--fill); display: flex; align-items: center; gap: 10px; flex: none; font-size: 12.5px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -395,6 +395,11 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .tabs svg.icon { width: 14px; height: 14px; color: var(--faint); transition: color var(--t-comp) var(--ease-out); }
 .tabs button[aria-selected=true] svg.icon { color: var(--tonal-fg); }
 .tab-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--fill); color: var(--muted); font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+@container callbody (max-width: 300px) {
+  .tabs { gap: 14px; }
+  .tabs svg.icon { display: none; }
+  .tabs button { gap: 5px; }
+}
 /* The line (.tab-thumb) slides to the picked tab; the tab's content cross-fades and shifts 8px its way (app.js changeTab). */
 .tab-thumb { position: absolute; left: 0; bottom: -1px; width: 0; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; transition: transform var(--t-comp) var(--ease-out), width var(--t-comp) var(--ease-out); }
 .tabs.sliding button[aria-selected=true] { box-shadow: none; }
@@ -439,7 +444,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 @keyframes rewrite-from-right { from { opacity: 0; transform: translateX(16px); } }
 @keyframes rewrite-from-left { from { opacity: 0; transform: translateX(-16px); } }
 @keyframes rewrite-pop { from { opacity: 0; transform: scale(.92); } }
-.composer { position: absolute; top: 36px; right: 0; width: min(440px, 100%); z-index: 25; padding: 12px; border-radius: 12px; background: var(--win-raised); box-shadow: var(--win-pop); transform-origin: top right; opacity: 0; visibility: hidden; transform: translateY(-6px) scale(.94); pointer-events: none; transition: opacity 200ms cubic-bezier(.2, .8, .2, 1), transform 320ms cubic-bezier(.2, .8, .2, 1), visibility 0s linear 320ms; }
+.composer { container: composer / inline-size; position: absolute; top: 36px; right: 0; width: min(440px, 100%); z-index: 25; padding: 12px; border-radius: 12px; background: var(--win-raised); box-shadow: var(--win-pop); transform-origin: top right; opacity: 0; visibility: hidden; transform: translateY(-6px) scale(.94); pointer-events: none; transition: opacity 200ms cubic-bezier(.2, .8, .2, 1), transform 320ms cubic-bezier(.2, .8, .2, 1), visibility 0s linear 320ms; }
 .composer.open { opacity: 1; visibility: visible; transform: none; pointer-events: auto; transition: opacity 200ms cubic-bezier(.2, .8, .2, 1), transform 320ms cubic-bezier(.2, .8, .2, 1), visibility 0s; }
 .composer.open.settled { transition: none; }
 .composer textarea { display: block; width: 100%; height: 66px; resize: none; border: 0; border-radius: 8px; background: var(--fill); color: var(--text); font: 490 13.5px/19px var(--font); padding: 9px 10px; outline: none; -webkit-app-region: no-drag; }
@@ -450,19 +455,27 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .chip:hover { background: var(--win-fill-2); color: var(--text); }
 .chip:active { transform: scale(.96); }
 .chip.recent::before { content: '↺ '; color: var(--faint); }
-.crow { display: flex; align-items: center; gap: 6px; }
-.rewrite-lang-slot { position: relative; display: inline-flex; align-items: center; }
+.crow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; }
+.crow-lang { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; }
+.crow-acts { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.rewrite-lang-slot { min-width: 0; position: relative; display: inline-flex; align-items: center; }
 .rewrite-lang-slot:empty { display: none; }
-.rewrite-language { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--muted); font: 580 12.5px/1 var(--font); }
-.rewrite-language svg { width: 16px; height: 16px; }
+.rewrite-language { min-width: 0; max-width: 100%; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--muted); font: 580 12.5px/1 var(--font); }
+.rewrite-language-label { overflow: hidden; text-overflow: ellipsis; }
+.rewrite-language svg { flex: none; width: 16px; height: 16px; }
 .rewrite-language:hover, .rewrite-language[aria-expanded=true], .rewrite-languages button:hover { background: var(--fill); color: var(--text); }
-.rewrite-languages { position: absolute; bottom: 32px; left: 0; width: 190px; max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 4px; background: var(--win-raised); border-radius: 10px; box-shadow: var(--win-pop); z-index: 6; animation: rewrite-pop 200ms var(--ease-out) both; transform-origin: bottom left; }
+.rewrite-languages { position: absolute; bottom: 32px; left: 0; width: 190px; max-width: calc(100cqi + 12px); max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 4px; background: var(--win-raised); border-radius: 10px; box-shadow: var(--win-pop); z-index: 6; animation: rewrite-pop 200ms var(--ease-out) both; transform-origin: bottom left; }
 .rewrite-languages button { display: block; width: 100%; text-align: left; padding: 6px 9px; border-radius: 6px; font-size: 13px; }
 .rewrite-languages button[aria-selected=true] { color: var(--accent); font-weight: 640; }
 .crow .button.primary { height: 30px; min-height: 30px; padding: 0 12px; font-size: 13px; }
-.crow .info { vertical-align: 0; }
-.crow .info:hover::after, .crow .info:focus-visible::after { top: auto; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: 220px; max-width: 240px; }
+.crow .info { position: static; flex: none; }
+.crow .info:hover::after, .crow .info:focus-visible::after { top: auto; bottom: calc(100% + 4px); left: 0; transform: none; box-sizing: border-box; width: min(240px, 100cqi); }
 .rewrite-kbd { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+@container composer (max-width: 215px) {
+  .rewrite-kbd { display: none; }
+  /* Open above the picker within the space occupied by the input and the three rows of quick chips. */
+  .rewrite-languages { left: clamp(-12px, 100cqi - 190px, 0px); max-height: 170px; }
+}
 .lowrow { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 12.5px; color: var(--muted); }
 .lowrow .button.tonal { height: 28px; min-height: 28px; padding: 0 11px; font-size: 12.5px; font-weight: 680; }
 .tab-content p.outcome { margin: 0 0 14px; font-size: 16px; line-height: 26px; font-weight: 560; }

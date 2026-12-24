@@ -808,6 +808,55 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     await p.waitForFunction(() => !document.getElementById('rewrite-low-credit').hidden);
     await setState({ platform: 'win32', credit: { amount: '$0.40', low: true } });
     assert.equal(await p.locator('#rewrite-kbd').textContent(), 'Ctrl+Enter');
+    // The composer wraps by available space. Exercise both sides of the call grid's width change.
+    const viewport = await p.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    const email = 'product.research.and.development@example.com';
+    await setState({ platform: 'win32', account: { signedIn: true, email }, credit: { amount: '$12.40', low: false } });
+    await language.press('Enter');
+    await p.keyboard.press('Home');
+    await p.keyboard.press('Enter');
+    assert.equal(await language.getAttribute('aria-label'), 'Summary language: Automatic');
+    for (const width of [721, 881, 1180]) {
+      await p.setViewportSize({ width, height: 760 });
+      const layout = await p.locator('#rewrite-composer').evaluate(async card => {
+        await document.fonts.ready;
+        const pane = card.closest('.call-body'), box = card.getBoundingClientRect();
+        const lang = card.querySelector('.rewrite-language-label'), acts = card.querySelector('.crow-acts');
+        const controls = card.querySelectorAll('#rewrite-language, #rewrite-cost-info, #rewrite-kbd, .rewrite-cancel, #rewrite-submit');
+        return {
+          paneFits: pane.scrollWidth === pane.clientWidth,
+          tabsFit: [...pane.querySelectorAll('[role=tab]')].every(tab => {
+            const r = tab.getBoundingClientRect(), left = pane.getBoundingClientRect().left;
+            return r.left >= left && r.right <= left + pane.clientWidth;
+          }),
+          controlsFit: controls.length === 5 && [...controls].every(el => {
+            if (el.id === 'rewrite-kbd' && !el.offsetWidth) return true;
+            const r = el.getBoundingClientRect();
+            return r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom;
+          }),
+          fullLabel: lang.scrollWidth === lang.clientWidth && getComputedStyle(lang).whiteSpace === 'nowrap',
+          hint: Boolean(card.querySelector('#rewrite-kbd').offsetWidth),
+          wrapped: acts.getBoundingClientRect().top >= lang.getBoundingClientRect().bottom,
+        };
+      });
+      assert.deepEqual(layout, { paneFits: true, tabsFit: true, controlsFit: true, fullLabel: true, hint: width !== 721, wrapped: width !== 1180 }, 'Rewrite at ' + width);
+      if (width === 721) {
+        assert.ok(await p.locator('#account-label').evaluate(label =>
+          label.closest('.sidebar').getBoundingClientRect().width <= 181 &&
+          label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'
+        ), 'a long address truncates inside the sidebar');
+        assert.equal(await p.locator('#account-label').getAttribute('title'), email);
+        await language.press('Enter');
+        assert.ok(await menu.evaluate(el => {
+          const r = el.getBoundingClientRect(), box = el.closest('.composer').getBoundingClientRect();
+          return r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom;
+        }), 'the language list fits inside the composer');
+        await p.keyboard.press('Escape');
+      }
+    }
+    await p.setViewportSize(viewport);
+    await language.press('Enter');
+    await menu.getByRole('option', { name: 'French' }).click();
     await setState({ platform: 'darwin', credit: { amount: '$0.40', low: true } });
     await p.locator('#rewrite-add-credit').click();
     assert.equal(await p.evaluate(() => window.qa.asked.some((m) => m.type === 'credits')), true, 'Add credit uses sidebar credits action');

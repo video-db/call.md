@@ -1,0 +1,1 @@
+- Call tabs and Rewrite controls fit in narrow windows without scrolling sideways.

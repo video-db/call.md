@@ -1811,7 +1811,7 @@ test('The live transcript stays as it is while the log is held or gone, and catc
   const text = () => fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8');
   say(m, 'me', 'The first line.', 1, 2);
   await tick(20);
-  ctx.rec.tick(Date.now());
+  await ctx.rec.tick(Date.now());
   const before = text();
   assert.match(before, /The first line/);
   say(m, 'them', 'The second line.', 4, 2);
@@ -1821,14 +1821,14 @@ test('The live transcript stays as it is while the log is held or gone, and catc
     if (file === log) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
     return read(file, ...args);
   });
-  ctx.rec.tick(Date.now());
+  await ctx.rec.tick(Date.now());
   assert.equal(text(), before, 'held');
   held.mock.restore();
   fs.renameSync(log, `${log}.away`);
-  ctx.rec.tick(Date.now());
+  await ctx.rec.tick(Date.now());
   assert.equal(text(), before, 'gone');
   fs.renameSync(`${log}.away`, log);
-  ctx.rec.tick(Date.now());
+  await ctx.rec.tick(Date.now());
   assert.match(text(), /The first line[^]*The second line/);
   await ctx.rec.shutdown();
 });

@@ -26,16 +26,16 @@ function pinWriting(rec, id, known) {
   const file = path.join(dir, 'info.json');
   let folder, capture;
   try {
-    // A call held for a moment by another program is still there.
-    const info = store.retrying(() => {
-      folder = directory(dir);
-      const now = store.readInfo(file);
-      if (now === store.READ_BUSY && !known) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
-      return now;
-    });
+    folder = store.retrying(() => directory(dir));
     if (!folder) return null;
-    capture = identity(id, info === store.READ_BUSY ? known : info);
-    if (!capture || (known && capture !== identity(id, known)) || directory(dir) !== folder) return null;
+    const info = store.readInfo(file);
+    // A call held by another program is still there. Its folder is pinned now,
+    // and the first read that gets through (see read) fixes the capture.
+    if (info !== store.READ_BUSY || known) {
+      capture = identity(id, info === store.READ_BUSY ? known : info);
+      if (!capture || (known && capture !== identity(id, known))) return null;
+    }
+    if (store.retrying(() => directory(dir)) !== folder) return null;
   } catch {
     return null;
   }
@@ -47,7 +47,9 @@ function pinWriting(rec, id, known) {
       const info = store.readInfo(file);
       if (directory(dir) !== folder) return null;
       if (info === store.READ_BUSY) return info;
-      return capture === identity(id, info) ? info : null;
+      const now = identity(id, info);
+      if (capture === undefined) capture = now;
+      return now && capture === now ? info : null;
     } catch (error) {
       return store.TRANSIENT_IO.has(error.code) ? store.READ_BUSY : null;
     }
@@ -56,7 +58,12 @@ function pinWriting(rec, id, known) {
   // Only a proven replacement or removal ends the work. A busy read proves
   // neither, and every write checks read() again before it saves anything.
   const current = () => read() !== null;
-  return { key: folder + '\0' + capture, dir, file, read, current };
+  return { folder, capture: () => capture, get key() { return folder + '\0' + capture; }, dir, file, read, current };
 }
 
-module.exports = { pinWriting };
+// Whether two pins are of the same call. One that is still waiting for its first read is told by its folder.
+function sameWriting(a, b) {
+  return a.folder === b.folder && (a.capture() === undefined || b.capture() === undefined || a.capture() === b.capture());
+}
+
+module.exports = { pinWriting, sameWriting };

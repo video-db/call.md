@@ -756,7 +756,7 @@ for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.
   });
 }
 
-test('a substituted temp is never published or removed after the descriptor closes', async t => {
+test('a substituted temp is never published or removed, and a fresh one is written instead', async t => {
   const { rec, id, dir } = fixture(t);
   const open = fs.openSync, close = fs.closeSync;
   let fd, temp, swapped = false;
@@ -772,10 +772,10 @@ test('a substituted temp is never published or removed after the descriptor clos
     fs.renameSync(temp, temp + '-first');
     fs.writeFileSync(temp, 'other');
   });
-  assert.equal(await rec.summarizeMeeting(id), null);
+  assert.equal((await rec.summarizeMeeting(id)).status, 'ready');
   assert.ok(swapped);
   assert.equal(fs.readFileSync(temp, 'utf8'), 'other');
-  assert.equal(fs.existsSync(path.join(dir, 'summary.json')), false);
+  assert.equal(store.readJson(path.join(dir, 'summary.json')).status, 'ready');
 });
 
 test('a replacement can start its own summary while the old summary and waiting coach settle', async t => {
@@ -897,7 +897,7 @@ test('a copied session cannot adopt a job before its first microtask or from a l
   }
 });
 
-test('a temp whose name no longer identifies its open handle receives no private bytes', async t => {
+test('a temp whose name never identifies its open handle receives no private bytes and fails', async t => {
   const { rec, id, calls } = fixture(t);
   const stat = fs.lstatSync, write = fs.writeFileSync;
   let checks = 0, writes = 0;
@@ -913,7 +913,7 @@ test('a temp whose name no longer identifies its open handle receives no private
     if (typeof file === 'number') writes++;
     return write(file, ...args);
   });
-  assert.equal(await rec.summarizeMeeting(id), null);
+  await assert.rejects(rec.summarizeMeeting(id), { code: store.NOT_OURS });
   assert.ok(checks > 0);
   assert.equal(writes, 0);
   assert.equal(calls(), 0);
@@ -1023,4 +1023,125 @@ test('a rename refused for a moment does not lose the coach pending mark or leav
   assert.equal(refused, 2);
   assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'pending');
   assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+});
+
+// Another program keeps info.json open for a while, as antivirus or a backup does.
+function holdFor(t, file, ms) {
+  const read = fs.readFileSync, until = performance.now() + ms;
+  t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (target === file && performance.now() < until) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return read(target, ...args);
+  });
+}
+
+test('Try again on a summary waits for a held call, without blocking or writing it twice', async t => {
+  const { rec, id, dir, calls } = fixture(t);
+  store.writeJson(path.join(dir, 'summary.json'), { status: 'failed', reason: 'error' });
+  holdFor(t, path.join(dir, 'info.json'), 500);
+  const began = performance.now();
+  rec.startSummary(id, { retryOnly: true });
+  assert.ok(performance.now() - began < 100, 'the click is not held up');
+  const job = rec.summaryJobs.get(id);
+  rec.startSummary(id, { retryOnly: true });
+  assert.equal(rec.summaryJobs.get(id), job, 'a second click joins the first');
+  assert.equal((await job).status, 'ready');
+  assert.equal(calls(), 1);
+});
+
+test('a folder replaced before a held call is first read gets nothing from it', async t => {
+  const { rec, id, dir, calls } = fixture(t);
+  holdFor(t, path.join(dir, 'info.json'), 150);
+  const job = rec.summarizeMeeting(id);
+  const info = JSON.parse(JSON.stringify({ meeting_id: id, title: 'Replacement', started_at: '2026-12-10T09:00:00.000Z', status: 'complete' }));
+  fs.renameSync(dir, dir + '-original');
+  fs.mkdirSync(dir);
+  store.writeJson(path.join(dir, 'info.json'), info);
+  const before = fs.readdirSync(dir);
+  assert.equal(await job, null);
+  assert.deepEqual(fs.readdirSync(dir), before);
+  assert.equal(calls(), 0);
+});
+
+// exFAT and FAT32 number a file by its first block: an empty file gets another number with its first bytes.
+function numberByFirstBlock(t) {
+  const lstat = fs.lstatSync, fstat = fs.fstatSync;
+  const numbered = stat => {
+    if (stat?.isFile() && typeof stat.ino === 'bigint' && stat.size > 0n) stat.ino += 1_000_000_000n;
+    return stat;
+  };
+  t.mock.method(fs, 'lstatSync', (...args) => numbered(lstat(...args)));
+  t.mock.method(fs, 'fstatSync', (...args) => numbered(fstat(...args)));
+}
+
+for (const kind of ['summary', 'coach']) {
+  test('a ' + kind + ' is saved on a disk that renumbers a file with its first bytes', async t => {
+    const { rec, id, dir } = fixture(t, { generate: async () => kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' } });
+    rec.renderReview = () => {};
+    numberByFirstBlock(t);
+    await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
+    assert.equal(store.readJson(path.join(dir, kind + '.json'))?.status, 'ready');
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+  });
+}
+
+test('a write that fails half way leaves no private temp on such a disk', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  numberByFirstBlock(t);
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, data, ...args) => {
+    if (typeof file !== 'number') return write(file, data, ...args);
+    write(file, String(data).slice(0, 4));
+    throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+  });
+  const before = fs.readdirSync(dir);
+  assert.throws(() => store.writeJson(path.join(dir, 'coach.json'), { status: 'ready' }, undefined, { capture: pinWriting(rec, id).read }), { code: 'ENOSPC' });
+  assert.deepEqual(fs.readdirSync(dir), before);
+});
+
+test('a summary that can never be saved stays failed and says so in the log', async t => {
+  const { rec, id, dir, calls } = fixture(t);
+  store.writeJson(path.join(dir, 'summary.json'), { status: 'failed', reason: 'error' });
+  const logged = [];
+  rec.log = (level, message) => logged.push(message);
+  const close = fs.closeSync, open = fs.openSync, temps = new Map();
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    const fd = open(file, flags, ...args);
+    if (flags === 'wx') temps.set(fd, file);
+    return fd;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    close(fd);
+    if (temps.has(fd)) fs.unlinkSync(temps.get(fd));
+    temps.delete(fd);
+  });
+  rec.startSummary(id, { retryOnly: true });
+  await rec.summaryJobs.get(id).catch(() => {});
+  await new Promise(setImmediate);
+  assert.equal(store.readJson(path.join(dir, 'summary.json')).status, 'failed');
+  assert.ok(logged.includes('summary failed'));
+  assert.equal(calls(), 0);
+});
+
+test('an event is appended to the file that has the name now, and lost only with an error', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  const events = path.join(dir, 'events.jsonl');
+  const { read } = pinWriting(rec, id);
+  const rows = store.readJsonLines(events).length;
+  const open = fs.openSync;
+  let replace = 1;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    const fd = open(file, flags, ...args);
+    if (file === events && flags === 'a' && replace-- > 0) {
+      fs.copyFileSync(events, events + '.copy');
+      fs.renameSync(events + '.copy', events);
+    }
+    return fd;
+  });
+  store.appendJsonLine(events, { t: 'one' }, read);
+  assert.equal(store.readJsonLines(events).length, rows + 1);
+  replace = 100;
+  assert.throws(() => store.appendJsonLine(events, { t: 'two' }, read), { code: store.NOT_OURS });
+  assert.equal(store.readJsonLines(events).length, rows + 1);
 });

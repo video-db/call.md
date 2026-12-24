@@ -52,33 +52,61 @@ function matchesFile(opened, stat) {
     stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs;
 }
 
+// The call is still there but the name no longer leads to the file opened for it.
+// Unlike a replaced call this is a failure: it is retried on a fresh file, then thrown.
+const NOT_OURS = 'ECALLFILE';
+const FRESH_FILES = 3;
+function notOurs(file) {
+  return Object.assign(new Error('Another file took the place of ' + path.basename(file)), { code: NOT_OURS });
+}
+
+function freshFiles(run) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return run();
+    } catch (error) {
+      if (attempt >= FRESH_FILES || error.code !== NOT_OURS) throw error;
+    }
+  }
+}
+
+function statOf(file) {
+  try {
+    return fs.lstatSync(file, { bigint: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 // A pathname can point at another call between checking and opening it.
 // Open only an empty file, then verify both the capture and the handle before
-// giving it any private bytes. A false return means the write was superseded.
+// giving it any private bytes. A false return means the call was replaced.
 // Every retry checks the capture and the temp again before it goes on.
 function writeForCapture(file, data, mode, check, { tries } = {}) {
   const tmp = path.join(path.dirname(file), `.callmd-${randomUUID()}.tmp`);
-  let opened;
-  const matches = (stat, size) => matchesFile(opened, stat) && (size === undefined || stat.size === size);
-  const stillOurs = size => {
-    if (!stillThere(check)) return false;
-    try {
-      return matches(fs.lstatSync(tmp, { bigint: true }), size);
-    } catch (error) {
-      if (error.code === 'ENOENT') return false;
-      throw error;
-    }
-  };
   const size = BigInt(Buffer.byteLength(data));
+  let opened;
+  const stillOurs = expected => {
+    if (!stillThere(check)) return false;
+    const stat = statOf(tmp);
+    if (!stat || !matchesFile(opened, stat) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
+    return true;
+  };
   let saved = false;
   try {
     if (!retrying(() => stillThere(check), { tries })) return false;
     const fd = fs.openSync(tmp, 'wx', mode);
     try {
       opened = fs.fstatSync(fd, { bigint: true });
-      if (!matches(opened, 0n) || !retrying(() => stillOurs(0n), { tries })) return false;
-      fs.writeFileSync(fd, data);
-      if (!matches(fs.fstatSync(fd, { bigint: true }), size)) return false;
+      if (!retrying(() => stillOurs(0n), { tries })) return false;
+      try {
+        fs.writeFileSync(fd, data);
+      } finally {
+        // exFAT and FAT32 number a file by its first block, so it changes with the
+        // first bytes. The handle is still this file: take its identity again.
+        opened = fs.fstatSync(fd, { bigint: true });
+      }
     } finally {
       fs.closeSync(fd);
     }
@@ -101,7 +129,7 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
-  if (renameOptions?.capture) return writeForCapture(file, data, mode, renameOptions.capture, renameOptions);
+  if (renameOptions?.capture) return freshFiles(() => writeForCapture(file, data, mode, renameOptions.capture, renameOptions));
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -181,16 +209,23 @@ function readText(file, fallback = '', { strict = false } = {}) {
 function appendJsonLine(file, value, capture) {
   userPath(file);
   if (capture) {
-    if (!retrying(() => stillThere(capture))) return false;
-    const fd = fs.openSync(file, 'a', FILE_MODE);
-    try {
-      const opened = fs.fstatSync(fd, { bigint: true });
-      if (!retrying(() => matchesFile(opened, fs.lstatSync(file, { bigint: true })) && stillThere(capture))) return false;
-      fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
-    } finally {
-      fs.closeSync(fd);
-    }
-    return;
+    return freshFiles(() => {
+      if (!retrying(() => stillThere(capture))) return false;
+      const fd = fs.openSync(file, 'a', FILE_MODE);
+      try {
+        const opened = fs.fstatSync(fd, { bigint: true });
+        const ours = retrying(() => {
+          const stat = statOf(file);
+          if (!stillThere(capture)) return false;
+          if (!stat || !matchesFile(opened, stat)) throw notOurs(file);
+          return true;
+        });
+        if (!ours) return false;
+        fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
   }
   ensureDir(path.dirname(file));
   fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
@@ -229,6 +264,7 @@ module.exports = {
   DIR_MODE,
   TRANSIENT,
   TRANSIENT_IO,
+  NOT_OURS,
   ensureDir,
   retrying,
   renameRetrying,

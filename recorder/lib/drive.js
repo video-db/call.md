@@ -13,8 +13,8 @@ const { workerData } = require('node:worker_threads');
 const { stat, numberless } = require('./file-id');
 
 // folder -> { dev, steady }. A thread starts with the main thread's answers: both must take the same identities.
-const asked = new Map(workerData?.callmdDrives);
-for (const { dev, steady } of asked.values()) if (!steady) numberless.add(dev);
+const asked = new Map();
+if (workerData?.callmdDrives) adopt(workerData.callmdDrives);
 
 // Another program, such as a virus scanner, can hold a new file for a moment.
 const WAITS_MS = [20, 60, 200, 500, 1000];
@@ -106,4 +106,13 @@ function keepsModes(dir) {
   return kept;
 }
 
-module.exports = { steady, find, answers: () => [...asked] };
+/** Answers another thread of this launch already has. */
+function adopt(answers) {
+  for (const [root, answer] of answers) {
+    asked.set(root, answer);
+    if (answer.steady) numberless.delete(answer.dev);
+    else numberless.add(answer.dev);
+  }
+}
+
+module.exports = { steady, find, adopt, answers: () => [...asked] };

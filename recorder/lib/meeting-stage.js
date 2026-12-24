@@ -29,6 +29,7 @@ if (!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.Security
 
 // Private folders this launch has checked: path -> identity.
 const verified = new Map(workerData?.callmdStages);
+const unchecked = new Set(); // asked once and not answered: not asked again in this launch
 
 /**
  * Checks (and first makes) the private staging folder on Windows. Runs before a command, outside
@@ -39,12 +40,16 @@ async function prepareStages(root) {
   if (!await drive.find(root)) return false; // no stages there
   if (process.platform !== 'win32') return true;
   const dir = path.join(root, '.callmd-writes');
-  await lookup.once('stage ' + dir, async () => {
+  if (!unchecked.has(dir)) await lookup.once('stage ' + dir, async () => {
     const old = stat(dir) && fingerprint(dir);
     if (old && verified.get(dir) === old) return;
+    unchecked.add(dir);
     await lookup.powershell(ACL, { timeout: lookup.FOLDER_MS, env: { SystemRoot: process.env.SystemRoot, CALL_MD_STAGE: dir } });
     const current = fingerprint(dir);
-    if (!old || current === old) verified.set(dir, current);
+    if (!old || current === old) {
+      verified.set(dir, current);
+      unchecked.delete(dir);
+    }
   });
   return stagesPrivately(root);
 }
@@ -66,4 +71,5 @@ function stageRoots(root) {
   return process.platform === 'win32' && stat(dir)?.isDirectory() ? [root, dir] : [root];
 }
 
-module.exports = { prepareStages, stagesPrivately, stageRoot, stageRoots, checked: () => [...verified] };
+module.exports = { prepareStages, stagesPrivately, stageRoot, stageRoots, checked: () => [...verified],
+  adopt: list => { for (const [dir, id] of list) verified.set(dir, id); } };

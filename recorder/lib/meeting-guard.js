@@ -13,6 +13,7 @@ const MARKER = '.callmd-deleting';
 const RECORDING = '.callmd-recording';
 const digest = id => P.profileId(id.normalize('NFC').toLowerCase());
 const active = new Map();
+const refused = new Set(); // calls a stuck thread may still be writing: nobody in this launch may
 
 function paths(id) {
   if (!P.isMeetingId(id)) fail('EINVAL');
@@ -56,7 +57,7 @@ function sync(action, c) {
 }
 
 function enter(id, action, index, create) {
-  if (active.size) fail();
+  if (active.size || refused.has(digest(id))) fail();
   if (create) fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true, mode: 0o700 });
   const c = paths(id);
   c.steady = drive.steady(c.root); // before any identity is taken
@@ -110,7 +111,14 @@ function claimNew(id, action, reserved) {
 /** A thread that was stopped has exited: clears the gate, list lock and stages it left for this call. */
 function clearThread(id, thread) {
   lock.threadEnded(thread);
+  refuse(id, false);
   enter(id, c => { if (c.source || c.target) sweepStages(id, c.source || c.target); }, true, false);
+}
+
+/** While a stuck thread may still hold a call, this launch writes nothing into it. */
+function refuse(id, on = true) {
+  if (on) refused.add(digest(id));
+  else refused.delete(digest(id));
 }
 
 function hasReservations(dir, info) {
@@ -295,5 +303,5 @@ function updateIndexLocked(c, transform) {
   return next;
 }
 
-module.exports = { investigate, MARKER, RECORDING, withDelete, withMutation, claimNew, withIndex, clearThread, sweepStages, updateIndexLocked,
+module.exports = { investigate, MARKER, RECORDING, withDelete, withMutation, claimNew, withIndex, clearThread, refuse, sweepStages, updateIndexLocked,
   hasReservations, fingerprint, tombstonePath, check, replace };

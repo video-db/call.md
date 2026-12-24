@@ -10,7 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { IN_APP, checkArchiveNames, checkProduct, checkSourceTree, machineOf, openInstaller, probeAddon, probeSteps, stageAddon } from '../scripts/lib/disk-package.mjs';
-import { buildTwice, checkSources, checkToolchain, newestGlibc, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
+import { macBuild } from '../scripts/lib/disk-runtime.mjs';
+import { buildTwice, checkSources, checkToolchain, filesRead, newestGlibc, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
 import { PLUGIN_PARTS, RELEASE_ONLY, codeToSign } from '../scripts/build-standalone.mjs';
 import { KEYS, program, putAddons, sha256 } from './sim/disk-addons.mjs';
 
@@ -105,7 +106,41 @@ test('a product with a missing, changed, linked or second addon is refused', () 
   reject((p) => fs.writeFileSync(plugin(p, 'app.asar'), Buffer.concat([Buffer.alloc(300), program('darwin-arm64')])), second);
   reject((p) => fs.writeFileSync(plugin(p, 'Callmd_Disk.node.bak'), ''), second);
   reject((p) => fs.symlinkSync(p.addon, plugin(p, 'link')), second);
+  // A link to a folder it is in is a second way to it.
+  for (const up of ['.', '..', '../..', '../../../..']) reject((p) => fs.symlinkSync(path.resolve(path.dirname(p.addon), up), plugin(p, 'folder'), 'junction'), second);
+  reject((p) => {
+    const first = plugin(p, 'first');
+    fs.symlinkSync(path.dirname(p.addon), first, 'junction');
+    fs.renameSync(first, path.join(p.dir, 'first'));
+    fs.symlinkSync(path.join(p.dir, 'first'), plugin(p, 'then'), 'junction');
+  }, second);
   reject((p) => fs.writeFileSync(path.join(path.dirname(p.addon), 'more'), ''), /holds more than/);
+});
+
+test('links that do not lead to the addon stay, as Mac frameworks have them', () => {
+  const p = product();
+  fs.mkdirSync(path.join(p.dir, 'Versions', 'A'), { recursive: true });
+  fs.symlinkSync(path.join(p.dir, 'Versions', 'A'), path.join(p.dir, 'Versions', 'Current'), 'junction');
+  fs.mkdirSync(path.join(p.appDir, 'runtime', 'nat'));
+  fs.symlinkSync(path.join(p.appDir, 'runtime', 'nat'), path.join(p.dir, 'near'), 'junction'); // the start of the same path
+  checkProduct(p);
+});
+
+test('a Mac addon for another macOS, or without a UUID, is neither staged nor accepted, whatever its pin says', () => {
+  for (const [options, message] of [[{ minos: 0x000f0000 }, /built for macOS 15\.0, not 13\.0/], [{ minos: 0x000d0100 }, /macOS 13\.1, not/], [{ uuid: false }, /has no UUID/]]) {
+    for (const key of ['darwin-arm64', 'darwin-x64']) {
+      const { root, release } = source();
+      const bytes = (k) => program(k, undefined, k === key ? options : undefined);
+      const appDir = tmp();
+      fs.mkdirSync(path.join(appDir, 'runtime'));
+      assert.throws(() => stageAddon({ root, release: putAddons(root, release, bytes), key, appDir }), message);
+      const p = product(key);
+      fs.writeFileSync(p.addon, bytes(key));
+      const targets = { ...p.release.disk.targets, [key]: { path: TARGETS[key], sha256: sha256(bytes(key)) } };
+      assert.throws(() => checkProduct({ ...p, release: { disk: { ...p.release.disk, targets } } }), message);
+    }
+  }
+  assert.deepEqual(macBuild(program('darwin-x64')), { minos: '13.0', uuid: true });
 });
 
 test('an archive is refused before it is unpacked when a name is in it twice or leads out of it', () => {
@@ -263,6 +298,8 @@ test('a release build does not start with an open, wrong or drifted tool', () =>
   const open = { ...target, tools: { cc: { ...target.tools.cc, sha256: null } } };
   assert.throws(() => checkToolchain(open, ok), /no verified value for tools\.cc\.sha256/);
   assert.deepEqual(checkToolchain(open, { ...ok, candidate: true }), { cc: 'aa', lib: 'aa' });
+  assert.deepEqual(checkToolchain({ ...target, reads: { sha256: null } }, { ...ok, candidate: true }), { cc: 'aa', lib: 'aa' });
+  assert.throws(() => checkToolchain({ ...target, reads: { sha256: null } }, ok), /no verified value for reads\.sha256/);
   assert.throws(() => checkToolchain({ ...open, sdk: null }, { ...ok, candidate: true }), /no verified value for sdk$/);
   assert.throws(() => checkToolchain(open, { ...ok, candidate: true, digest: () => 'bb' }), /lib at \/lib is not the pinned one/);
   assert.throws(() => checkToolchain(open, { ...ok, candidate: true, exec: () => 'cc 1.3' }), /not version 1\.2/);
@@ -276,6 +313,39 @@ test('a release build does not start with an open, wrong or drifted tool', () =>
   assert.match(run('--target', 'linux-arm64', '--out', out).stderr, /--target/);
   assert.match(run('--target', 'darwin-arm64', '--out', path.join(ROOT, 'native/disk/release')).stderr, /outside native/);
   assert.equal(fs.existsSync(out), false);
+});
+
+test('the files the compiler and linker read are listed once each, without the build\'s own, and pinned as one list', () => {
+  const work = tmp();
+  const sys = tmp();
+  for (const f of ['a.h', 'b c.lib', 'crt.o', 'libc.a']) fs.writeFileSync(path.join(sys, f), f);
+  fs.writeFileSync(path.join(work, 'own.h'), '');
+  fs.writeFileSync(path.join(work, 'own.o'), '');
+  const say = {
+    make: `addon.o: own.h ${sys}/a.h \\\n  ${sys}/../${path.basename(sys)}/a.h\n`,
+    cl: `addon.c\r\nNote: including file:  ${path.join(sys, 'a.h')}\r\nNote: including file:   own.h\r\n`,
+    link: `\n    Searching ${path.join(sys, 'b c.lib')}:\n    Searching ${path.join(sys, 'b c.lib')}:\nFinished\n`,
+    ld: `${work}/own.o\n${sys}/crt.o\n${sys}/libc.a(x.o)\n(${sys}/libc.a)y.o\n`,
+  };
+  const read = (listings, said = say) => filesRead({ target: { env: {}, inputs: {}, tools: { cc: { path: 'cc' } }, reads: { steps: listings.map((listing) => ({ tool: 'cc', listing, args: [listing] })) } }, work, exec: (cc, [listing]) => said[listing] });
+  const names = (r) => r.files.map((l) => path.basename(l.slice(66)));
+  assert.deepEqual(names(read(['cl', 'link'])), ['a.h', 'b c.lib']);
+  assert.equal(read(['cl']).files[0], `${sha256('a.h')}  ${path.join(sys, 'a.h')}`);
+  if (process.platform !== 'win32') assert.deepEqual(names(read(['make', 'ld'])), ['a.h', 'crt.o', 'libc.a']);
+  const before = read(['cl', 'link']);
+  assert.equal(before.sha256, sha256(`${before.files.join('\n')}\n`));
+  fs.writeFileSync(path.join(sys, 'a.h'), 'changed');
+  assert.notEqual(read(['cl', 'link']).sha256, before.sha256);
+  assert.throws(() => read(['link'], { link: 'nothing' }), /listed no files/);
+  for (const t of Object.values(readRecipe(ROOT).recipe.targets)) assert.equal(t.reads.steps.length >= 2, true);
+});
+
+test('an import from any other DLL stops the Windows build, whatever its case', () => {
+  const step = readRecipe(ROOT).recipe.targets['win32-x64'].inspect.find((s) => s.args.includes('/dependents'));
+  assert.equal(step.ignore_case, true);
+  const refuse = new RegExp(step.refuse, 'im');
+  for (const dll of ['KERNEL32.dll', 'kernel32.DLL', 'ADVAPI32.dll', 'advapi32.dll']) assert.doesNotMatch(`    ${dll}\r\n`, refuse);
+  for (const dll of ['VCRUNTIME140.dll', 'vcruntime140.DLL', 'MSVCP140.DLL', 'kernel32.dll.other.dll', 'api-ms-win-crt-runtime-l1-1-0.dll']) assert.match(`    KERNEL32.dll\r\n    ${dll}\r\n`, refuse);
 });
 
 test('two builds that differ, or a result for another computer, give nothing', () => {

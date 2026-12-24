@@ -28,6 +28,27 @@ export function machineOf(bytes) {
   return null;
 }
 
+/** The oldest macOS the app runs on: the addon must say the same, also after signing. */
+const MAC_FLOOR = '13.0';
+
+/** What a Mac program file says about itself: { minos, uuid }. macOS 26 loads nothing without a UUID. */
+export function macBuild(bytes) {
+  const said = { minos: null, uuid: false };
+  let at = 32;
+  for (let left = bytes.readUInt32LE(16); left > 0 && at + 8 <= bytes.length; left -= 1) {
+    const size = bytes.readUInt32LE(at + 4);
+    if (size < 8 || at + size > bytes.length) break;
+    const command = bytes.readUInt32LE(at);
+    if (command === 0x1b) said.uuid = true; // LC_UUID
+    if (command === 0x32 && size >= 24 && bytes.readUInt32LE(at + 8) === 1) { // LC_BUILD_VERSION, for macOS
+      const v = bytes.readUInt32LE(at + 12);
+      said.minos = `${v >>> 16}.${(v >>> 8) & 255}${v & 255 ? `.${v & 255}` : ''}`;
+    }
+    at += size;
+  }
+  return said;
+}
+
 /** One regular file with one name, by its exact spelling, with no link on the way down from root. Its bytes. */
 export function plainFile(root, rel) {
   let dir = fs.realpathSync.native(root);
@@ -53,6 +74,11 @@ export function checkBytes(bytes, key, pin, where) {
   if (!want) throw new Error(`release.json pins no disk addon for ${key}`);
   if (sha256(bytes) !== want) throw new Error(`${where} is not the disk addon release.json pins for ${key}`);
   if (machineOf(bytes) !== key) throw new Error(`${where} is not built for ${key}`);
+  if (key.startsWith('darwin')) {
+    const { minos, uuid } = macBuild(bytes);
+    if (minos !== MAC_FLOOR) throw new Error(`${where} is built for macOS ${minos || '(not said)'}, not ${MAC_FLOOR}`);
+    if (!uuid) throw new Error(`${where} has no UUID, so macOS would not load it`);
+  }
 }
 
 /** Put this computer's addon into a plugin runtime that is still being installed. Only its own build is looked at. */
@@ -68,8 +94,8 @@ export function installAddon({ root, release, key, runtimeDir }) {
 
 /** What disk-probe.cjs must have done, in order. */
 export function probeSteps(platform) {
-  const common = ['move-file', 'move-folder', 'keep-file', 'keep-folder', 'keep-empty-folder', 'refuse-changed', 'refuse-link'];
-  return platform === 'win32' ? [...common, 'private-folder', 'private-stage', 'private-write', 'refuse-open'] : common;
+  const common = ['volume', 'move-file', 'move-folder', 'keep-file', 'keep-folder', 'keep-empty-folder', 'refuse-changed', 'refuse-link'];
+  return platform === 'win32' ? [...common, 'private-folder', 'private-stage', 'private-write', 'refuse-open', 'long-paths'] : common;
 }
 
 /**

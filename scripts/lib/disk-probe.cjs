@@ -33,6 +33,7 @@ const step = (name, call) => {
 };
 
 function moves() {
+  step('volume', () => disk.verifyVolume(work) === undefined);
   const file = (name, text) => {
     fs.writeFileSync(at(name), text, { flag: 'wx' });
     return id(at(name));
@@ -72,10 +73,32 @@ function privacy() {
   step('refuse-open', () => refused('ENOTPRIVATE', () => disk.verifyPrivate(at('b ü'))));
 }
 
+/** Every operation above Windows' old limit of 260 characters. */
+function longPaths() {
+  const folders = [work];
+  while (folders.at(-1).length < 300) folders.push(path.join(folders.at(-1), 'l'.repeat(60)));
+  const deep = folders.at(-1);
+  fs.mkdirSync(deep, { recursive: true });
+  const [from, to] = ['from', 'to'].map((name) => path.join(deep, name, 'item'));
+  step('long-paths', () => {
+    const made = ['from', 'to'].map((name) => disk.createPrivateDir(path.join(deep, name)));
+    const stage = disk.writePrivateStage(from);
+    const full = disk.writePrivateStage(from, stage, Buffer.from('deep'));
+    disk.moveExclusive(from, to, full);
+    return made.every((m) => m.directory) && disk.verifyVolume(to) === undefined && same(disk.verifyPrivate(to, full), id(to)) && !fs.existsSync(from) && fs.readFileSync(to, 'utf8') === 'deep';
+  });
+  // One by one: a recursive removal may stop at the old limit.
+  fs.unlinkSync(to);
+  for (const dir of [path.dirname(from), path.dirname(to), ...folders.slice(1).reverse()]) fs.rmdirSync(dir);
+}
+
 try {
   if (disk) {
     moves();
-    if (process.platform === 'win32') privacy();
+    if (process.platform === 'win32') {
+      privacy();
+      longPaths();
+    }
   }
 } catch (e) {
   answer.failed = String(e.code || e.message);

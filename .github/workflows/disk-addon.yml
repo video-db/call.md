@@ -14,8 +14,6 @@ jobs:
         include:
           - { target: win32-x64, os: windows-2022 }
           - { target: linux-x64, os: ubuntu-24.04 }
-          # The newest image, only to compare: its build is a development one and never ships.
-          - { target: linux-x64, os: ubuntu-26.04, dev: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -36,13 +34,31 @@ jobs:
           mkdir -p "$RUNNER_TEMP/inputs"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/node.lib" https://artifacts.electronjs.org/headers/dist/v42.11.18/win-x64/node.lib
       - name: Build twice and compare
-        run: node scripts/build-disk-native.mjs ${{ matrix.dev && '--dev' || '--candidate' }} --target "$TARGET" --inputs "$RUNNER_TEMP/inputs" --out "$RUNNER_TEMP/addon"
+        run: node scripts/build-disk-native.mjs --candidate --target "$TARGET" --inputs "$RUNNER_TEMP/inputs" --out "$RUNNER_TEMP/addon"
       - name: Compiler, SDK, image, imports and digests
         run: cat "$RUNNER_TEMP/addon/provenance.json"
+      # The addon has to refuse a drive that does not keep file ids.
+      - name: A FAT32 drive (Linux)
+        if: matrix.target == 'linux-x64'
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/fat.img"
+          mkfs.vfat -F 32 "$RUNNER_TEMP/fat.img"
+          mkdir "$RUNNER_TEMP/fat"
+          sudo mount -o "loop,uid=$(id -u),gid=$(id -g)" "$RUNNER_TEMP/fat.img" "$RUNNER_TEMP/fat"
+          echo "CALL_MD_DISK_FAT=$RUNNER_TEMP/fat" >> "$GITHUB_ENV"
+      - name: A FAT32 drive (Windows)
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'fat.vhd'
+          @("create vdisk file=`"$image`" maximum=256 type=expandable", "select vdisk file=`"$image`"", 'attach vdisk', 'create partition primary', 'format fs=fat32 quick', 'assign letter=T') | Set-Content -Encoding ascii "$env:RUNNER_TEMP\fat.txt"
+          diskpart /s "$env:RUNNER_TEMP\fat.txt"
+          if ((Get-Volume -DriveLetter T).FileSystem -ne 'FAT32') { throw 'there is no FAT32 drive' }
+          'CALL_MD_DISK_FAT=T:\' >> $env:GITHUB_ENV
       - name: Use it on this system
         run: CALL_MD_DISK_ADDON="$RUNNER_TEMP/addon/callmd_disk.node" node --test --test-timeout=120000 test/disk-addon.test.mjs test/disk-package.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: callmd_disk-${{ matrix.target }}${{ matrix.dev && '-comparison' || '' }}
+          name: callmd_disk-${{ matrix.target }}
           path: ${{ runner.temp }}/addon
           if-no-files-found: error

@@ -30,7 +30,7 @@ typedef enum {
   DISK_CHANGED,     /* a link, or not the file the caller verified */
   DISK_NOT_PRIVATE, /* not owned by, or open to more than, the current user */
   DISK_DEVICE,      /* the two paths are on different volumes */
-  DISK_UNSUPPORTED, /* this volume or system has no exclusive move */
+  DISK_UNSUPPORTED, /* this volume or system has no exclusive move, or does not keep file ids */
   DISK_FAILED
 } disk_code;
 
@@ -39,12 +39,15 @@ typedef struct {
   uint32_t system; /* errno or GetLastError, 0 when the refusal is ours */
 } disk_result;
 
-/* The same numbers as Node's fs.stat with { bigint: true }. */
+/* The same bits as Node's fs.stat with { bigint: true }, which shows them as signed: an id of 2^63 or more is negative there. */
 typedef struct {
   uint64_t dev;
   uint64_t ino;
 } disk_identity;
 
+/* DISK_UNSUPPORTED for a volume that cannot do what follows: a move that never replaces, ids that stay with their file and,
+   on Windows, owners. The move asks it too. Where the system cannot say, the move itself refuses and changes nothing. */
+disk_result disk_verify_volume(const disk_char* path);
 disk_result disk_move_exclusive(const disk_char* source, const disk_char* target, disk_identity expected);
 
 #ifdef _WIN32

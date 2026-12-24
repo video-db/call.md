@@ -3,10 +3,10 @@
   "napi": 8,
   "about": "A null is a value nobody has verified yet. scripts/build-disk-native.mjs refuses to build a release with one. Any change is a new reviewed revision.",
   "sources": [
-    "12b3c3da301134a21a330f4f3fb4a883bbd49b1257c1517cb39cc89d9152d1f3  native/disk/src/addon.c",
-    "272e4bc9d56aa4214f5a3f7ad2809b3cd68f25ea827e013983bbdc1cbaf7883e  native/disk/src/disk.h",
-    "ccf081ee1a414fe34730324dd090e89c18bf0ff7ce0b7eb74129f4155ec28995  native/disk/src/move_posix.c",
-    "5d95b2d69ff9856d8c05850e5dae9faadec6146e61a04982fbcbae39ada2bb91  native/disk/src/windows.c",
+    "27d8df2fdc146021141c0f5e6e1ca3c98164ff7a544ba50015a1f29748cee59d  native/disk/src/addon.c",
+    "e70b13afc48a048cb3dc5e20ab9dbc2ac881f55f25ba0ab12de8564a7f919878  native/disk/src/disk.h",
+    "c196db05a12caa809665bfd538314001ed77077f1706d2c5fdef3431d2c52fc2  native/disk/src/move_posix.c",
+    "a2e4d40c4f4bbef357b179f92091ab5c6d5beb61237066fa833678f6fadd634d  native/disk/src/windows.c",
     "662a1b0115251cfb29c6aed0f221f8847bc49c6365d1c53a62c9f4bccc2489c3  native/disk/vendor/node-gyp/LICENSE",
     "ec2357ffdf512151c21a52326ad3396aaa650b83e5c4a31153d216a155f68ecc  native/disk/vendor/node-gyp/win_delay_load_hook.cc",
     "33b734d60042d0fe0c92dd1fc1e874193a1c899ec3e276a2eb935d2d0bf5b710  native/disk/vendor/node/LICENSE",
@@ -14,7 +14,7 @@
     "05e3d86e24c814f94a8b52b6a70cec11d7e91c810008253553528637e3a15b2f  native/disk/vendor/node/js_native_api_types.h",
     "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a  native/disk/vendor/node/node_api.h",
     "088766b3cf1f0cd9b292c361ad30f7a04e7cc6db35a20ca52c572c1adf9635e7  native/disk/vendor/node/node_api_types.h",
-    "257c2ad8b7300d0770592d40bdff06f11bcd4e68f9d90462d8e5b9d475e0291e  scripts/build-disk-native.mjs"
+    "49b7228bb0e7650377524c2d9b9d6f5bb5a013343efd13d9dd3e89dc6134ce2c  scripts/build-disk-native.mjs"
   ],
   "targets": {
     "darwin-arm64": {
@@ -83,6 +83,53 @@
           ]
         }
       ],
+      "reads": {
+        "about": "Lists every system header, library and object the compiler and linker read. sha256 is that of the sorted list, one \"<sha256>  <file>\" per line.",
+        "steps": [
+          {
+            "tool": "clang",
+            "listing": "make",
+            "args": [
+              "-arch",
+              "arm64",
+              "-isysroot",
+              "{sdk}",
+              "-mmacosx-version-min=13.0",
+              "-std=c11",
+              "-M",
+              "-I",
+              "disk/vendor/node",
+              "disk/src/addon.c",
+              "disk/src/move_posix.c"
+            ]
+          },
+          {
+            "tool": "clang",
+            "listing": "ld",
+            "args": [
+              "-arch",
+              "arm64",
+              "-isysroot",
+              "{sdk}",
+              "-mmacosx-version-min=13.0",
+              "-std=c11",
+              "-O2",
+              "-bundle",
+              "-undefined",
+              "dynamic_lookup",
+              "-Wl,-no_adhoc_codesign",
+              "-Wl,-t",
+              "-I",
+              "disk/vendor/node",
+              "disk/src/addon.c",
+              "disk/src/move_posix.c",
+              "-o",
+              "listing.node"
+            ]
+          }
+        ],
+        "sha256": "2c0e8c4723e6cc99302ef18739458d5103821a500fd2235db290f11699bb5034"
+      },
       "inspect": [
         {
           "path": "/usr/bin/lipo",
@@ -193,6 +240,53 @@
           ]
         }
       ],
+      "reads": {
+        "about": "Lists every system header, library and object the compiler and linker read. sha256 is that of the sorted list, one \"<sha256>  <file>\" per line.",
+        "steps": [
+          {
+            "tool": "clang",
+            "listing": "make",
+            "args": [
+              "-arch",
+              "x86_64",
+              "-isysroot",
+              "{sdk}",
+              "-mmacosx-version-min=13.0",
+              "-std=c11",
+              "-M",
+              "-I",
+              "disk/vendor/node",
+              "disk/src/addon.c",
+              "disk/src/move_posix.c"
+            ]
+          },
+          {
+            "tool": "clang",
+            "listing": "ld",
+            "args": [
+              "-arch",
+              "x86_64",
+              "-isysroot",
+              "{sdk}",
+              "-mmacosx-version-min=13.0",
+              "-std=c11",
+              "-O2",
+              "-bundle",
+              "-undefined",
+              "dynamic_lookup",
+              "-Wl,-no_adhoc_codesign",
+              "-Wl,-t",
+              "-I",
+              "disk/vendor/node",
+              "disk/src/addon.c",
+              "disk/src/move_posix.c",
+              "-o",
+              "listing.node"
+            ]
+          }
+        ],
+        "sha256": "ef943b47cd56308d7b3974a2be279737bb97294708ea1081c907c1b3e8395389"
+      },
       "inspect": [
         {
           "path": "/usr/bin/lipo",
@@ -272,6 +366,10 @@
           "path": "{inputs}/node.lib",
           "sha256": "5220d62e8e3b8c45eca1a0086fc6365bdb031058c595607dfc914592f4aab107",
           "from": "https://artifacts.electronjs.org/headers/dist/v42.11.18/win-x64/node.lib"
+        },
+        "oldnames.lib": {
+          "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\oldnames.lib",
+          "sha256": null
         },
         "delayimp.lib": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\delayimp.lib",
@@ -353,6 +451,60 @@
           ]
         }
       ],
+      "reads": {
+        "about": "Lists every system header, library and object the compiler and linker read. sha256 is that of the sorted list, one \"<sha256>  <file>\" per line.",
+        "steps": [
+          {
+            "tool": "cl",
+            "listing": "cl",
+            "args": [
+              "/nologo",
+              "/Zs",
+              "/showIncludes",
+              "/std:c11",
+              "/O2",
+              "/MT",
+              "/Idisk\\vendor\\node",
+              "disk\\src\\addon.c",
+              "disk\\src\\windows.c"
+            ]
+          },
+          {
+            "tool": "cl",
+            "listing": "cl",
+            "args": [
+              "/nologo",
+              "/Zs",
+              "/showIncludes",
+              "/O2",
+              "/MT",
+              "/DHOST_BINARY=\"node.exe\"",
+              "disk\\vendor\\node-gyp\\win_delay_load_hook.cc"
+            ]
+          },
+          {
+            "tool": "link",
+            "listing": "link",
+            "args": [
+              "/nologo",
+              "/DLL",
+              "/MACHINE:X64",
+              "/INCREMENTAL:NO",
+              "/Brepro",
+              "/VERBOSE:LIB",
+              "/DELAYLOAD:node.exe",
+              "/OUT:listing.node",
+              "addon.obj",
+              "windows.obj",
+              "win_delay_load_hook.obj",
+              "{input:node.lib}",
+              "{input:delayimp.lib}",
+              "{input:Advapi32.lib}"
+            ]
+          }
+        ],
+        "sha256": null
+      },
       "inspect": [
         {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\dumpbin.exe",
@@ -371,7 +523,8 @@
             "{file}"
           ],
           "expect": "delay load dependencies:\\s+node\\.exe",
-          "refuse": "^\\s+(?!KERNEL32\\.dll|ADVAPI32\\.dll)\\S+\\.dll\\s*$"
+          "refuse": "^\\s+(?!(?:KERNEL32|ADVAPI32)\\.dll\\s*$)\\S+\\.dll\\s*$",
+          "ignore_case": true
         },
         {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\dumpbin.exe",
@@ -403,6 +556,14 @@
           "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/cc1",
           "sha256": null
         },
+        "collect2": {
+          "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/collect2",
+          "sha256": null
+        },
+        "liblto_plugin.so": {
+          "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/liblto_plugin.so",
+          "sha256": null
+        },
         "as": {
           "path": "/usr/bin/x86_64-linux-gnu-as",
           "version_args": [
@@ -421,6 +582,10 @@
         }
       },
       "inputs": {
+        "libc.so": {
+          "path": "/usr/lib/x86_64-linux-gnu/libc.so",
+          "sha256": null
+        },
         "libc.so.6": {
           "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
           "sha256": null
@@ -447,6 +612,10 @@
         },
         "libgcc.a": {
           "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a",
+          "sha256": null
+        },
+        "libgcc_s.so": {
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc_s.so",
           "sha256": null
         }
       },
@@ -475,6 +644,44 @@
           ]
         }
       ],
+      "reads": {
+        "about": "Lists every system header, library and object the compiler and linker read. sha256 is that of the sorted list, one \"<sha256>  <file>\" per line.",
+        "steps": [
+          {
+            "tool": "gcc",
+            "listing": "make",
+            "args": [
+              "-std=c11",
+              "-O2",
+              "-fPIC",
+              "-M",
+              "-I",
+              "disk/vendor/node",
+              "disk/src/addon.c",
+              "disk/src/move_posix.c"
+            ]
+          },
+          {
+            "tool": "gcc",
+            "listing": "ld",
+            "args": [
+              "-std=c11",
+              "-O2",
+              "-fPIC",
+              "-shared",
+              "-Wl,--build-id=none",
+              "-Wl,--trace",
+              "-I",
+              "disk/vendor/node",
+              "disk/src/addon.c",
+              "disk/src/move_posix.c",
+              "-o",
+              "listing.node"
+            ]
+          }
+        ],
+        "sha256": null
+      },
       "inspect": [
         {
           "path": "/usr/bin/readelf",

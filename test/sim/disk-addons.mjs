@@ -8,11 +8,13 @@ const { TARGETS } = createRequire(import.meta.url)('../../recorder/lib/disk-nati
 export const KEYS = Object.keys(TARGETS);
 export const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-export function program(key, text = 'callmd-disk-addon') {
+export function program(key, text = 'callmd-disk-addon', { minos = 0x000d0000, uuid = true } = {}) {
   const b = Buffer.alloc(256);
   if (key.startsWith('darwin')) {
     b.writeUInt32LE(0xfeedfacf, 0);
     b.writeUInt32LE(key === 'darwin-arm64' ? 0x0100000c : 0x01000007, 4);
+    b.writeUInt32LE(2, 16);
+    [0x32, 24, 1, minos, 0x000f0400, 0, uuid ? 0x1b : 0x1d, 24].forEach((n, i) => b.writeUInt32LE(n, 32 + 4 * i));
   } else if (key === 'linux-x64') {
     b.writeUInt32BE(0x7f454c46, 0);
     b[4] = 2;

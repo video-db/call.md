@@ -46,5 +46,9 @@ if (env.SIM_ADDON) {
       if (fs.lstatSync(to, { throwIfNoEntry: false })) throw refuse('EEXIST');
       fs.renameSync(from, to);
     };
+    mod.exports.verifyVolume = (dir) => {
+      if (typeof dir !== 'string') throw refuse('EINVAL');
+      fs.lstatSync(dir);
+    };
   };
 }

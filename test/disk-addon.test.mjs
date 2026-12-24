@@ -69,11 +69,93 @@ test('arguments it cannot use are refused before the disk is touched', options, 
     bad(p, to, me);
     bad(from, p, me);
   }
-  for (const who of [null, {}, { dev: me.dev }, { dev: Number(me.dev), ino: Number(me.ino) }, { dev: me.dev, ino: -1n }, { dev: me.dev, ino: 2n ** 64n }, Object.create(me), 'x', [me.dev, me.ino]]) bad(from, to, who);
+  for (const who of [null, {}, { dev: me.dev }, { dev: Number(me.dev), ino: Number(me.ino) }, { dev: me.dev, ino: 2n ** 63n }, { dev: me.dev, ino: -(2n ** 63n) - 1n }, Object.create(me), 'x', [me.dev, me.ino]]) bad(from, to, who);
   assert.deepEqual(fs.readdirSync(dir), ['from']);
   // A throwing getter keeps its own error and moves nothing.
   assert.throws(() => disk.moveExclusive(from, to, { ino: me.ino, get dev() { throw new RangeError('mine'); } }), RangeError);
   assert.deepEqual(fs.readdirSync(dir), ['from']);
+});
+
+test('ids are signed, as Node gives them, so one of 2^63 or more is compared and not refused', options, () => {
+  const dir = tmp();
+  const from = path.join(dir, 'from');
+  fs.writeFileSync(from, '');
+  const { dev } = id(from);
+  // 18446744073709551599, as an empty file on a FAT32 drive has it, is -17 in Node.
+  for (const ino of [BigInt.asIntN(64, 18446744073709551599n), -(2n ** 63n), 2n ** 63n - 1n]) code('ECHANGED', () => disk.moveExclusive(from, path.join(dir, 'to'), { dev, ino }));
+  assert.deepEqual(fs.readdirSync(dir), ['from']);
+});
+
+// CALL_MD_DISK_FAT names folders on FAT32 or exFAT drives, as PATH is written. The workflow makes one.
+const fat = (process.env.CALL_MD_DISK_FAT || '').split(path.delimiter).filter(Boolean);
+test('a drive that does not keep file ids is refused up front, and nothing on it moves', { skip: options.skip || (fat.length ? false : 'no FAT drive') }, () => {
+  for (const drive of fat) {
+    const dir = fs.mkdtempSync(path.join(drive, 'callmd-'));
+    try {
+      // macOS keeps a file's attributes beside it here, as ._<name>.
+      const names = () => fs.readdirSync(dir).filter((n) => !n.startsWith('._'));
+      const file = path.join(dir, 'empty');
+      fs.writeFileSync(file, '');
+      const me = id(file);
+      for (const p of [dir, file]) code('ENOTSUP', () => disk.verifyVolume(p));
+      for (const p of [file, dir]) code('ENOTSUP', () => disk.moveExclusive(p, `${p}-2`, id(p)));
+      assert.deepEqual(id(file), me);
+      assert.deepEqual(names(), ['empty']);
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
+  }
+});
+
+test('the volume check passes here, and refuses links, missing items and unusable paths', options, () => {
+  const dir = tmp();
+  const at = (n) => path.join(dir, n);
+  fs.writeFileSync(at('a'), 'a');
+  fs.mkdirSync(at('folder'));
+  fs.symlinkSync(at('folder'), at('link'), 'junction');
+  for (const p of [dir, at('a')]) assert.equal(disk.verifyVolume(p), undefined);
+  code('ECHANGED', () => disk.verifyVolume(at('link')));
+  code('ENOENT', () => disk.verifyVolume(at('gone')));
+  for (const args of [[], ['a'], [null], [dir, dir]]) code('EINVAL', () => disk.verifyVolume(...args));
+});
+
+test('a folder does not move into itself, and on Unix that is a bad argument', options, () => {
+  const dir = tmp();
+  const at = (...n) => path.join(dir, ...n);
+  fs.mkdirSync(at('folder', 'deeper'), { recursive: true });
+  fs.symlinkSync(at('folder', 'deeper'), at('link'), 'junction');
+  for (const to of [at('folder', 'new'), at('folder', 'deeper', 'new'), at('link', 'new')]) {
+    if (process.platform === 'win32') assert.throws(() => disk.moveExclusive(at('folder'), to, id(at('folder'))));
+    else code('EINVAL', () => disk.moveExclusive(at('folder'), to, id(at('folder'))));
+  }
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['folder', 'link']);
+  fs.mkdirSync(at('folder2'));
+  disk.moveExclusive(at('folder'), at('folder2', 'folder'), id(at('folder'))); // beside it, with the same beginning
+  assert.deepEqual(fs.readdirSync(at('folder2')), ['folder']);
+});
+
+test('every operation works above 260 characters', options, () => {
+  let deep = tmp();
+  while (deep.length < 300) deep = path.join(deep, 'l'.repeat(60));
+  fs.mkdirSync(deep, { recursive: true });
+  const at = (n) => path.join(deep, n);
+  fs.writeFileSync(at('a'), 'a');
+  fs.writeFileSync(at('b'), 'b');
+  const me = id(at('a'));
+  assert.equal(disk.verifyVolume(deep), undefined);
+  code('EEXIST', () => disk.moveExclusive(at('a'), at('b'), me));
+  disk.moveExclusive(at('a'), at('c'), me);
+  assert.deepEqual(fs.readdirSync(deep).sort(), ['b', 'c']);
+  if (process.platform !== 'win32') return;
+  const made = disk.createPrivateDir(at('private'));
+  assert.deepEqual({ dev: made.dev, ino: made.ino }, id(at('private')));
+  const stage = path.join(at('private'), 'stage');
+  const empty = disk.writePrivateStage(stage);
+  const full = disk.writePrivateStage(stage, empty, Buffer.from('deep'));
+  assert.deepEqual(disk.verifyPrivate(stage, empty), full);
+  assert.deepEqual({ dev: full.dev, ino: full.ino, size: full.size }, { ...id(stage), size: 4n });
+  // The prefixed spelling of the same path is the same file.
+  assert.deepEqual(disk.verifyPrivate(path.toNamespacedPath(stage)), full);
 });
 
 test('links, missing items and other people\'s identities are refused, and an occupied name of any kind stays', options, () => {

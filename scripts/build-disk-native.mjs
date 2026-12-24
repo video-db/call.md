@@ -9,7 +9,8 @@
 // Windows and Linux are built by .github/workflows/disk-addon.yml, the Mac's two on the release Mac.
 // It refuses to start when a source file, the compiler, the linker, the SDK or a library differs
 // from the recipe, or when the recipe has no value for one of them yet. It compiles twice in
-// separate folders and stops unless both results are the same, byte for byte. The output folder
+// separate folders and stops unless both results are the same, byte for byte. Then the compiler and linker
+// list every system header and library they read, and the SHA-256 of that list has to be the recipe's too. The output folder
 // gets callmd_disk.node, unsigned, and provenance.json. Signing, the final SHA-256 in release.json and
 // the copy in native/disk/release/ come after, on the release computers.
 //
@@ -94,7 +95,7 @@ function run(command, args, { env, cwd } = {}) {
 
 /** The pinned tools, SDK files and libraries, checked on this computer. Throws on the first difference. */
 export function checkToolchain(target, { exec = run, digest = sha256, candidate = false, env = process.env } = {}) {
-  const open = openPins(target).filter((pin) => !(candidate && /^(tools|inputs)\..+\.sha256$/.test(pin)));
+  const open = openPins(target).filter((pin) => !(candidate && /^((tools|inputs)\..+|reads)\.sha256$/.test(pin)));
   if (open.length) throw new Error(`the recipe has no verified value for ${open.join(', ')}`);
   if (target.image.runner && env.ImageOS !== target.image.runner) throw new Error(`this is not ${target.image.name}`);
   const found = {};
@@ -129,13 +130,47 @@ function devTools(key) {
   throw new Error(`there is no development build for ${key}: use the pinned tools`);
 }
 
+/** The files outside the build folder that one listing names. */
+const LISTINGS = {
+  // cc -M: "x.o: a.c b.h \\"
+  make: (text) => text.replaceAll('\\\n', ' ').split(/\s+/).filter((f) => f && !f.endsWith(':')),
+  // cl /showIncludes
+  cl: (text) => [...text.matchAll(/^Note: including file:\s+(.+?)\s*$/gm)].map((m) => m[1]),
+  // link /VERBOSE:LIB
+  link: (text) => [...text.matchAll(/^\s*Searching (.+):\s*$/gm)].map((m) => m[1]),
+  // ld -t: a path, also as "archive(member)" or "(archive)member"
+  ld: (text) => [...text.matchAll(/^\(?(\/[^()\n]+)/gm)].map((m) => m[1].trim()),
+};
+
+/**
+ * Every system header, library and object the compiler and linker say they read for this addon, sorted, as
+ * shasum writes them, and the SHA-256 of that list. Run in a build folder, after the build.
+ */
+export function filesRead({ target, work, sdk, exec, digest = sha256 }) {
+  const { fill, env } = settings({ target, work, sdk });
+  const inside = fs.realpathSync.native(work) + path.sep;
+  const found = new Set();
+  for (const step of target.reads.steps) {
+    const files = LISTINGS[step.listing](exec(target.tools[step.tool].path, step.args.map(fill), { env, cwd: work }))
+      .map((f) => path.resolve(work, f)).filter((f) => !f.startsWith(work + path.sep) && !f.startsWith(inside)).map((f) => fs.realpathSync.native(f));
+    if (!files.length) throw new Error(`${step.tool} listed no files`);
+    for (const f of files) found.add(f);
+  }
+  const files = [...found].sort().map((f) => `${digest(f)}  ${f}`);
+  return { sha256: crypto.createHash('sha256').update(`${files.join('\n')}\n`).digest('hex'), files };
+}
+
+const settings = ({ target, work, sdk }) => {
+  const fill = (text) => text.replaceAll('{work}', work).replaceAll('{sdk}', sdk || '').replaceAll(/\{input:([^}]+)\}/g, (_, name) => target.inputs[name].path);
+  return { fill, env: Object.fromEntries(Object.entries(target.env).map(([k, v]) => [k, fill(v)])) };
+};
+
 /** One build in its own folder: the recipe's steps, in order, with only the recipe's environment. */
 function compile({ target, root, work, sdk, exec }) {
   fs.mkdirSync(work);
   // Every path in the recipe is relative to this folder, so where it is cannot reach the result.
   fs.cpSync(path.join(root, 'native', 'disk'), path.join(work, 'disk'), { recursive: true, filter: (f) => !/[\\/](release|recipes)$/.test(f) });
-  const fill = (text) => text.replaceAll('{work}', work).replaceAll('{sdk}', sdk || '').replaceAll(/\{input:([^}]+)\}/g, (_, name) => target.inputs[name].path);
-  const env = Object.fromEntries(Object.entries(target.env).map(([k, v]) => [k, fill(v)]));
+  const { fill, env } = settings({ target, work, sdk });
   for (const step of target.steps) exec(target.tools[step.tool].path, step.args.map(fill), { env, cwd: work });
   return path.join(work, NAME);
 }
@@ -173,10 +208,13 @@ function main(args) {
   const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'callmd-disk-'));
   try {
     const built = buildTwice({ key, target, scratch });
+    const reads = dev ? null : filesRead({ target, work: path.dirname(built.file), sdk: target.sdk, exec: run });
+    if (reads && target.reads.sha256 !== null && reads.sha256 !== target.reads.sha256) throw new Error(`the system headers and libraries are not the pinned ones (${reads.sha256}):\n${reads.files.join('\n')}`);
     const inspection = (target.inspect || []).filter((step) => !dev || fs.existsSync(step.path)).map((step) => {
       const text = run(step.path, step.args.map((a) => a.replaceAll('{file}', built.file)));
-      if (!new RegExp(step.expect, 'm').test(text)) throw new Error(`${path.basename(step.path)} does not show ${step.expect}:\n${text}`);
-      if (step.refuse && new RegExp(step.refuse, 'm').test(text)) throw new Error(`${path.basename(step.path)} shows ${step.refuse}:\n${text}`);
+      const flags = step.ignore_case ? 'im' : 'm';
+      if (!new RegExp(step.expect, flags).test(text)) throw new Error(`${path.basename(step.path)} does not show ${step.expect}:\n${text}`);
+      if (step.refuse && new RegExp(step.refuse, flags).test(text)) throw new Error(`${path.basename(step.path)} shows ${step.refuse}:\n${text}`);
       const limit = step.max_glibc ? { newest_glibc: newestGlibc(text, step.max_glibc) } : {};
       return { tool: path.basename(step.path), ...limit, text: text.replaceAll(built.file, NAME) };
     });
@@ -190,7 +228,7 @@ function main(args) {
       recipe: pin.recipe, recipe_sha256: pin.recipe_sha256, sources: recipe.sources, image: { ...target.image, os: `${os.version()} ${os.release()}`, version: process.env.ImageVersion || null },
       tools: Object.fromEntries(Object.entries(target.tools).map(([name, t]) => [name, dev ? { version: run(t.path, ['--version']).split('\n')[0] } : { path: t.path, version: t.version || null, sha256: found[name] }])),
       inputs: Object.fromEntries(Object.entries(target.inputs).map(([name, i]) => [name, { path: path.basename(i.path), sha256: found[name] }])),
-      raw_builds: built.digests, inspection,
+      reads, raw_builds: built.digests, inspection,
     };
     fs.writeFileSync(path.join(out, 'provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`);
     process.stdout.write(`${dev ? 'Development build, never for a release: ' : provenance.open_pins.length ? 'Candidate for a review of its tools, never for a release: ' : 'Built, unsigned: '}${file}\n  raw sha256 ${built.digests[0]} (twice)\n`);

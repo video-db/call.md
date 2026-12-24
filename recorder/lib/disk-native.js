@@ -7,6 +7,7 @@
  * load() never throws and never writes. Whatever is wrong with the addon, the answer is
  * { native: 'unavailable', reason, disk: null }, and the caller goes on without it: recording and
  * saving never depend on it. Only the disk process and the offline command line may call load().
+ * verifyVolume is for Delete, before it starts: recording never calls it, and what it says never affects saving.
  */
 
 const crypto = require('crypto');
@@ -20,8 +21,8 @@ const MAX_BYTES = 8 * 1024 * 1024; // the real one is tens of kilobytes
 const SHA256 = /^[0-9a-f]{64}$/;
 const REASONS = Object.freeze(['ok', 'missing', 'digest', 'load', 'unsupported']);
 
-const COMMON = ['moveExclusive'];
-const WINDOWS = ['createPrivateDir', 'moveExclusive', 'verifyPrivate', 'writePrivateStage'];
+const COMMON = ['moveExclusive', 'verifyVolume'];
+const WINDOWS = ['createPrivateDir', 'moveExclusive', 'verifyPrivate', 'verifyVolume', 'writePrivateStage'];
 
 /** What the addon exports on a platform, exactly. */
 function operations(platform = process.platform) {
@@ -128,7 +129,8 @@ function dlopen(file) {
  *   runtimeDir  the absolute folder this copy runs from (<data>/runtimes/<key>, or the app's runtime/).
  *               No other place is ever searched.
  *   release     the trusted release.json.
- *   skip        SHA-256s that crashed or hung a process before: they are not loaded again.
+ *   skip        SHA-256s that crashed or hung a process before: they are not loaded again. Nothing is
+ *               remembered here, so the caller keeps the digest entering() gave and passes it back.
  *   entering    called with the digest right before the file is loaded, so a crash there can be told
  *               apart. If it throws, nothing is loaded.
  */

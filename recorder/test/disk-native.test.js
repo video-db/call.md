@@ -44,11 +44,11 @@ test('the pinned addon loads and offers exactly the platform\'s operations', () 
   assert.equal(r.native, 'available');
   assert.equal(r.reason, 'ok');
   assert.equal(r.digest, sha('addon bytes'));
-  assert.deepEqual(Object.keys(r.disk), ['moveExclusive']);
+  assert.deepEqual(Object.keys(r.disk), ['moveExclusive', 'verifyVolume']);
   assert.ok(Object.isFrozen(r) && Object.isFrozen(r.disk));
   assert.deepEqual(entered, [r.digest], 'said once, before the load');
   const win = load({ platform: 'win32', arch: 'x64', runtimeDir: runtime(), release: good, open: () => working('win32') });
-  assert.deepEqual(Object.keys(win.disk), ['createPrivateDir', 'moveExclusive', 'verifyPrivate', 'writePrivateStage']);
+  assert.deepEqual(Object.keys(win.disk), ['createPrivateDir', 'moveExclusive', 'verifyPrivate', 'verifyVolume', 'writePrivateStage']);
 });
 
 test('a missing addon, folder or runtime is "missing"', () => {
@@ -104,9 +104,8 @@ test('anything but the exact operations is "unsupported"', () => {
   with_({});
   with_(null);
   with_({ ...working(), run: refuse });
-  with_({ moveExclusive: 'text' });
-  with_({ moveExclusive: () => undefined });
-  with_({ moveExclusive: () => { throw new Error('other'); } });
+  with_({ moveExclusive: refuse });
+  for (const other of ['text', () => undefined, () => { throw new Error('other'); }]) with_({ ...working(), moveExclusive: other });
   with_(working('darwin'), { platform: 'win32', arch: 'x64' });
   assert.equal(expectOff({ runtimeDir: dir, platform: 'linux', arch: 'arm64' }, 'unsupported'), 0, 'a computer with no build');
 });

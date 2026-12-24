@@ -49,25 +49,45 @@ static disk_result inspect(HANDLE handle, const disk_identity* expected, disk_in
   return disk_result_of(DISK_OK, 0);
 }
 
-static disk_result inspect_path(const wchar_t* path, disk_identity expected) {
+/* FAT and exFAT make up a file's id from where it is, so a move changes it, and they keep no owners. */
+static disk_result check_volume(HANDLE handle) {
+  const DWORD need = FILE_SUPPORTS_OPEN_BY_FILE_ID | FILE_PERSISTENT_ACLS;
+  DWORD flags = 0;
+  if (!GetVolumeInformationByHandleW(handle, NULL, 0, NULL, NULL, &flags, NULL, 0)) return from_error(GetLastError());
+  return (flags & need) == need ? disk_result_of(DISK_OK, 0) : disk_result_of(DISK_UNSUPPORTED, 0);
+}
+
+disk_result disk_verify_volume(const wchar_t* path) {
+  disk_info info;
+  disk_result r;
+  HANDLE handle = CreateFileW(path, FILE_READ_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING, OPEN_ITEM, NULL);
+  if (handle == INVALID_HANDLE_VALUE) return from_error(GetLastError());
+  r = inspect(handle, NULL, &info);
+  if (r.code == DISK_OK) r = check_volume(handle);
+  if (!CloseHandle(handle) && r.code == DISK_OK) r = from_error(GetLastError());
+  return r;
+}
+
+static disk_result inspect_path(const wchar_t* path, disk_identity expected, bool volume) {
   disk_info info;
   disk_result r;
   HANDLE handle = CreateFileW(path, FILE_READ_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING, OPEN_ITEM, NULL);
   if (handle == INVALID_HANDLE_VALUE) return from_error(GetLastError());
   r = inspect(handle, &expected, &info);
+  if (r.code == DISK_OK && volume) r = check_volume(handle);
   if (!CloseHandle(handle) && r.code == DISK_OK) r = from_error(GetLastError());
   return r;
 }
 
 disk_result disk_move_exclusive(const wchar_t* source, const wchar_t* target, disk_identity expected) {
-  disk_result r = inspect_path(source, expected);
+  disk_result r = inspect_path(source, expected, true);
   if (r.code != DISK_OK) return r;
   /* The system calls a move onto the item's own name, or that name in another case, a success. */
-  if (inspect_path(target, expected).code == DISK_OK) return disk_result_of(DISK_EXISTS, 0);
+  if (inspect_path(target, expected, false).code == DISK_OK) return disk_result_of(DISK_EXISTS, 0);
   /* No flags: no replacement, and no copy to another volume. */
   if (!MoveFileExW(source, target, 0)) return from_error(GetLastError());
   /* The source could have been swapped between the check and the move. The caller reinspects both ends. */
-  r = inspect_path(target, expected);
+  r = inspect_path(target, expected, false);
   return r.code == DISK_MISSING ? disk_result_of(DISK_CHANGED, r.system) : r;
 }
 

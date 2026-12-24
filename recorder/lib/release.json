@@ -2,7 +2,7 @@
   "window_recording": true,
   "capture": { "version": "0.3.10", "checksums": { "darwin-arm64": "2c388a0c86c1e6f39e4395b3a63c800167051d035ecdf230830eca1c4c46105f", "darwin-x64": "2c388a0c86c1e6f39e4395b3a63c800167051d035ecdf230830eca1c4c46105f", "win32-x64": "340a439de35f85534435a35023f1e3391a7ea9da8f65fdb1abde9cba8e1f817d", "linux-x64": "957f5989a2054ba3906f1cceeda74a655d27020724dcf3e1ea622baf99969ad0" } },
   "disk": {
-    "version": "1.0.0", "napi": 8, "recipe": "native/disk/recipes/v1.json", "recipe_sha256": "90155b2e9caab4c6784d1180af4509f338395c54b89b6a3b64e220fa2b6ab915",
+    "version": "1.0.0", "napi": 8, "recipe": "native/disk/recipes/v1.json", "recipe_sha256": "6239d063dd63172d197dab2c845f0b67499dc3cda98f190aaa959ab6f8f9385f",
     "targets": {
       "darwin-arm64": { "path": "native/disk/release/darwin-arm64/callmd_disk.node", "sha256": null },
       "darwin-x64": { "path": "native/disk/release/darwin-x64/callmd_disk.node", "sha256": null },

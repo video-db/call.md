@@ -70,20 +70,26 @@ static bool usable(const char16_t* s, size_t length) {
   return true;
 }
 
-/* A path the caller frees, or NULL. */
+/* A path the caller frees, or NULL. On Windows it gets the \\?\ prefix, which lifts the 260-character limit. The system
+   then takes the path as it is, which is right only because usable() has refused everything it would have tidied up. */
 static disk_char* path_from(napi_env env, napi_value value) {
   napi_valuetype type;
   size_t length = 0;
   char16_t* wide;
   if (napi_typeof(env, value, &type) != napi_ok || type != napi_string) return NULL;
   if (napi_get_value_string_utf16(env, value, NULL, 0, &length) != napi_ok || length == 0 || length > MAX_PATH_UNITS) return NULL;
-  wide = (char16_t*)calloc(length + 1, sizeof(char16_t));
+  wide = (char16_t*)calloc(length + 5, sizeof(char16_t));
   if (!wide) return NULL;
   if (napi_get_value_string_utf16(env, value, wide, length + 1, &length) != napi_ok || !usable(wide, length)) {
     free(wide);
     return NULL;
   }
 #ifdef _WIN32
+  if (wide[0] != '\\') {
+    static const wchar_t prefix[4] = {'\\', '\\', '?', '\\'};
+    memmove(wide + 4, wide, (length + 1) * sizeof(char16_t));
+    memcpy(wide, prefix, sizeof(prefix));
+  }
   return (disk_char*)wide;
 #else
   {
@@ -105,11 +111,15 @@ static bool number_from(napi_env env, napi_value object, const char* name, uint6
   napi_value value;
   napi_valuetype type;
   bool own = false, lossless = false;
+  int64_t number = 0;
   napi_value key;
   if (napi_create_string_utf8(env, name, NAPI_AUTO_LENGTH, &key) != napi_ok) return false;
   if (napi_has_own_property(env, object, key, &own) != napi_ok || !own) return false;
   if (napi_get_property(env, object, key, &value) != napi_ok || napi_typeof(env, value, &type) != napi_ok || type != napi_bigint) return false;
-  return napi_get_value_bigint_uint64(env, value, out, &lossless) == napi_ok && lossless;
+  /* Signed, as Node gives them: an id of 2^63 or more arrives negative. */
+  if (napi_get_value_bigint_int64(env, value, &number, &lossless) != napi_ok || !lossless) return false;
+  *out = (uint64_t)number;
+  return true;
 }
 
 /* { dev, ino } as fs.stat gives them with { bigint: true }. */
@@ -125,6 +135,18 @@ static bool arguments(napi_env env, napi_callback_info info, size_t least, size_
   if (napi_get_cb_info(env, info, &given, argv, NULL, NULL) != napi_ok) return false;
   *count = given;
   return given >= least && given <= most;
+}
+
+static napi_value VerifyVolume(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t count;
+  disk_char* path;
+  disk_result r = disk_result_of(DISK_INVALID, 0);
+  if (!arguments(env, info, 1, 1, argv, &count)) return invalid(env);
+  path = path_from(env, argv[0]);
+  if (path) r = disk_verify_volume(path);
+  free(path);
+  return r.code == DISK_OK ? NULL : refuse(env, r);
 }
 
 static napi_value MoveExclusive(napi_env env, napi_callback_info info) {
@@ -143,12 +165,13 @@ static napi_value MoveExclusive(napi_env env, napi_callback_info info) {
 }
 
 #ifdef _WIN32
+/* Numbers as Node would give them for the same item. */
 static napi_value describe(napi_env env, const disk_info* about) {
   napi_value out, value;
   if (napi_create_object(env, &out) != napi_ok ||
-      napi_create_bigint_uint64(env, about->identity.dev, &value) != napi_ok || napi_set_named_property(env, out, "dev", value) != napi_ok ||
-      napi_create_bigint_uint64(env, about->identity.ino, &value) != napi_ok || napi_set_named_property(env, out, "ino", value) != napi_ok ||
-      napi_create_bigint_uint64(env, about->size, &value) != napi_ok || napi_set_named_property(env, out, "size", value) != napi_ok ||
+      napi_create_bigint_int64(env, (int64_t)about->identity.dev, &value) != napi_ok || napi_set_named_property(env, out, "dev", value) != napi_ok ||
+      napi_create_bigint_int64(env, (int64_t)about->identity.ino, &value) != napi_ok || napi_set_named_property(env, out, "ino", value) != napi_ok ||
+      napi_create_bigint_int64(env, (int64_t)about->size, &value) != napi_ok || napi_set_named_property(env, out, "size", value) != napi_ok ||
       napi_get_boolean(env, about->directory, &value) != napi_ok || napi_set_named_property(env, out, "directory", value) != napi_ok) {
     return refuse(env, disk_result_of(DISK_FAILED, 0));
   }
@@ -214,6 +237,7 @@ NAPI_MODULE_INIT() {
     napi_callback call;
   } operations[] = {
       {"moveExclusive", MoveExclusive},
+      {"verifyVolume", VerifyVolume},
 #ifdef _WIN32
       {"createPrivateDir", CreatePrivateDir},
       {"writePrivateStage", WritePrivateStage},

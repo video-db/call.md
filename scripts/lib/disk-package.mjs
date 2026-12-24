@@ -102,7 +102,8 @@ export function checkProduct({ dir, appDir, key, release }) {
         } catch {
           // leads nowhere
         }
-        if (to === at) throw extra();
+        // Also a link to a folder the addon is in.
+        if (to === at || (to && at.startsWith(to.endsWith(path.sep) ? to : to + path.sep))) throw extra();
       } else if (e.isDirectory()) walk(file);
       else if (e.isFile() && mayHoldCode(file)) {
         if (marked(file)) throw extra();

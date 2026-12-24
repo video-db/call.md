@@ -26,7 +26,7 @@ import { assemble, sha256Of } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
 import { checkArchiveNames, checkProduct, probeAddon, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, copyFolder, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
@@ -58,7 +58,7 @@ async function linuxRuntime(work, run, log) {
   const runtime = path.join(work, 'runtime');
   fs.mkdirSync(paths.userPath(runtime), { recursive: true });
   for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), paths.userPath(path.join(runtime, file)));
-  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), paths.userPath(path.join(runtime, 'vendor')), { recursive: true });
+  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) copyFolder(path.join(RECORDER_DIR, 'vendor'), path.join(runtime, 'vendor'));
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: runtime, timeoutMs: 30 * 60_000 });
   const sdkDir = path.join(runtime, 'node_modules', 'videodb');
   const release = require(path.join(RECORDER_DIR, 'lib', 'release.js'));

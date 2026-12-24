@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { PLUGIN_VERSION, SCREEN_CAPTURE_USAGE, bootTime } from '../scripts/lib/common.mjs';
+import { PLUGIN_VERSION, SCREEN_CAPTURE_USAGE, bootTime, copyFolder } from '../scripts/lib/common.mjs';
 import {
   tmpDir,
   wait,
@@ -187,6 +187,55 @@ test('Windows: Node in C:\\Program Files and a user folder with a space install 
   assert.equal(s[0].runtime, done.runtime);
   assert.deepEqual(s[0].env, {}, 'none of the variables that redirect the recorder or run code in it');
   await cleanUp(data);
+});
+
+test('Windows: plugin and data folders with letters outside English get every file the packages need, and a copy that went elsewhere is a failed install', async () => {
+  const vendor = path.join(ROOT, 'recorder', 'vendor');
+  const list = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath, e.name))).sort();
+  const preload = (text) => {
+    const at = path.join(tmpDir(), 'preload.cjs');
+    fs.writeFileSync(at, `const fs = require('fs'); const path = require('path'); ${text}`);
+    return at;
+  };
+  // What Node 22 does on Windows: such a name is read in another code page. Copied to, the files land beside the folder
+  // with no error. Copied from, the process dies.
+  const garbled = preload("const cp = fs.cpSync; fs.cpSync = (from, to, o) => { if (/[^\\x00-\\x7f]/.test(from)) process.kill(process.pid, 'SIGKILL'); cp(from, Buffer.from(to, 'utf8').toString('latin1'), o); };");
+  for (const name of ['José', 'Мария', '会议 数据']) {
+    const log = path.join(tmpDir(), 'sim.log');
+    const env = simEnv('win32', { SIM_LOG: log });
+    const home = path.join(tmpDir(), name);
+    const data = path.join(home, 'data');
+    const plugin = path.join(home, 'plugin');
+    for (const d of ['.claude-plugin', 'scripts', ...['boot', 'lib', 'ui', 'vendor'].map((x) => path.join('recorder', x))]) copyFolder(path.join(ROOT, d), path.join(plugin, d));
+    for (const f of fs.readdirSync(path.join(ROOT, 'recorder')).filter((x) => /\.js(on)?$/.test(x))) fs.copyFileSync(path.join(ROOT, 'recorder', f), path.join(plugin, 'recorder', f));
+    const r = runInstaller(data, { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --require ${garbled}` }, [], { installer: path.join(plugin, 'scripts', 'install-runtime.mjs') });
+    assert.equal(r.code, 0, name);
+    const { status, runtime } = install(data);
+    assert.equal(status, 'ready', name);
+    assert.ok(runtime.startsWith(data));
+    assert.deepEqual(list(path.join(runtime, 'vendor')), list(vendor), name);
+    for (const f of list(vendor)) assert.deepEqual(fs.readFileSync(path.join(runtime, 'vendor', f)), fs.readFileSync(path.join(vendor, f)), f);
+    assert.ok(await waitFor(() => recorder(data)), 'the recorder started');
+    await cleanUp(data);
+  }
+
+  const inVendor = "String(to).includes(`${path.sep}vendor${path.sep}`)";
+  const lost = {
+    'nothing arrived': `const c = fs.copyFileSync; fs.copyFileSync = (from, to, m) => { if (!${inVendor}) c(from, to, m); };`,
+    'half arrived': `const c = fs.copyFileSync; fs.copyFileSync = (from, to, m) => { c(from, to, m); if (${inVendor}) fs.truncateSync(to, 1); };`,
+  };
+  for (const [name, text] of Object.entries(lost)) {
+    const log = path.join(tmpDir(), 'sim.log');
+    const env = simEnv('win32', { SIM_LOG: log });
+    const data = path.join(tmpDir(), 'José');
+    const broken = { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --require ${preload(text)}` };
+    assert.equal(runInstaller(data, broken, ['--no-launch']).code, 1, name);
+    const { status, step, error, hint, detail } = install(data);
+    assert.deepEqual([status, step, error, hint], ['failed', 'dependencies', "the recorder's files could not be copied", 'Check the free disk space and your virus scanner'], name);
+    assert.match(detail, /was copied, but it is missing or incomplete in .*José/, name);
+    assert.equal(count(simLog(log), /^npm ci --/gm), 0, `${name}: npm is not started without its files`);
+    assert.equal(runInstaller(data, env, ['--no-launch', '--force']).code, 0, `${name}: the next try finishes it`);
+  }
 });
 
 test('Windows: electron.exe blocked or removed is told plainly, never a crash, and a removed one is put back (INST-37, INST-83, INST-84, INST-115)', async () => {

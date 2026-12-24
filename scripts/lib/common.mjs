@@ -1422,6 +1422,25 @@ export async function launchRecorder(dataDir, { log = () => {} } = {}) {
   return { ok: false, error: `recording is not available on ${process.platform}-${process.arch}` };
 }
 
+/**
+ * Copy a folder of plain files, one by one, and look for them at the target afterwards. Not fs.cpSync: on Windows
+ * with Node 22, letters outside English in the target's path send the files to another folder with no error, and
+ * in the source's path they end the process.
+ */
+export function copyFolder(from, to) {
+  fs.mkdirSync(paths.userPath(to), { recursive: true });
+  const entries = fs.readdirSync(from, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.isDirectory()) copyFolder(path.join(from, e.name), path.join(to, e.name));
+    else fs.copyFileSync(path.join(from, e.name), paths.userPath(path.join(to, e.name)));
+  }
+  const there = new Set(fs.readdirSync(paths.userPath(to)));
+  for (const e of entries) {
+    const whole = there.has(e.name) && (e.isDirectory() || fs.statSync(paths.userPath(path.join(to, e.name))).size === fs.statSync(path.join(from, e.name)).size);
+    if (!whole) throw new Error(`${e.name} was copied, but it is missing or incomplete in ${to}`);
+  }
+}
+
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

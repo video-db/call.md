@@ -4,10 +4,10 @@
   "disk": {
     "version": "1.0.0", "napi": 8, "recipe": "native/disk/recipes/v1.json", "recipe_sha256": "0e1826f7b36f9e4f76c871defa17657fc864e0e2b5d208a6df11915880fbe2e6",
     "targets": {
-      "darwin-arm64": { "path": "native/disk/release/darwin-arm64/callmd_disk.node", "sha256": null },
-      "darwin-x64": { "path": "native/disk/release/darwin-x64/callmd_disk.node", "sha256": null },
-      "win32-x64": { "path": "native/disk/release/win32-x64/callmd_disk.node", "sha256": null },
-      "linux-x64": { "path": "native/disk/release/linux-x64/callmd_disk.node", "sha256": null }
+      "darwin-arm64": { "path": "native/disk/release/darwin-arm64/callmd_disk.node", "sha256": "945e3d0e83f26bd9386c4708e2625876a80b7900e3a36e7337ad041724564182" },
+      "darwin-x64": { "path": "native/disk/release/darwin-x64/callmd_disk.node", "sha256": "c59464bed2c4a09b65daf9ec76cee1573e9cd08943473f56295417a15e6d30f3" },
+      "win32-x64": { "path": "native/disk/release/win32-x64/callmd_disk.node", "sha256": "12b33b23c9b5984d7d612fbe980a6ddb4af44ca577f7935772c777669a1236dd" },
+      "linux-x64": { "path": "native/disk/release/linux-x64/callmd_disk.node", "sha256": "5de501410c34fdcc234d6e0c185e47531c2a5eff7d72f37673819e40f9a0c357" }
     }
   },
   "servers": null,

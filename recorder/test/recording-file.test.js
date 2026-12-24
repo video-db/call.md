@@ -443,7 +443,7 @@ for (const [what, change] of [
   ['the capture program answers but cannot list its files', (c) => { const list = c.listFiles.bind(c); c.listFiles = () => { throw new Error('busy'); }; return () => { c.listFiles = list; }; }],
   ['the person is signed out and the file is not listed', (c, ctx) => { const files = FakeCaptureClient.files.splice(0); ctx.account.signedIn = false; return () => { FakeCaptureClient.files.push(...files); }; }],
 ]) {
-  test(`a new recording waits past the time limit while nobody can say the file is closed, and Restart does not: ${what}`, async (t) => {
+  test(`a new recording waits past the time limit while nobody can say the file is closed: ${what}`, async (t) => {
     const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
     const seen = watchOffers(t, ctx);
     const { c } = await recordAndStop(ctx);
@@ -460,6 +460,21 @@ for (const [what, change] of [
     await ctx.rec.startPromise;
     assert.deepEqual(seen.bad, []);
     await ctx.rec.shutdown();
+  });
+
+  test(`past the time limit the answers differ: a new recording is refused, and a restart goes ahead: ${what}`, async () => {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const { m, c } = await recordAndStop(ctx);
+    change(c, ctx);
+    assert.equal(ctx.rec.delivery.finishing(), true, 'within the limit a restart waits too');
+    await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
+    assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
+    assert.ok(!did(c, 'shutdown'));
+    let gone = false;
+    ctx.rec.shutdown().then(() => { gone = true; });
+    await until(() => gone, 1000, 'Call.md to close without waiting for the file');
+    assert.ok(did(c, 'shutdown'));
+    assert.equal(infoOf(m.dir).export.status, 'pending', 'the next launch takes the file up');
   });
 
   test(`the same wait ends when the capture program closes the file or ends: ${what}`, async (t) => {

@@ -17,6 +17,7 @@ const vm = require('node:vm');
 const { Recorder } = require('../lib/recorder');
 const CC = require('../lib/callcard');
 const Q = require('../lib/prompts');
+const { Auth } = require('../lib/auth');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
@@ -39,7 +40,7 @@ async function app(t, settings = {}) {
   patchSettings(settingsFile, settings);
   FakeCaptureClient.reset();
   FakeCaptureClient.local = true;
-  const seen = { exits: [], signedIn: true, cards: [], flashes: [], logs: [], starts: [] };
+  const seen = { exits: [], signIns: 0, signedIn: true, cards: [], flashes: [], logs: [], starts: [] };
   const log = (level, msg, extra) => seen.logs.push({ level, msg, ...(extra || {}) });
   const noop = () => {};
   const context = vm.createContext({
@@ -49,7 +50,7 @@ async function app(t, settings = {}) {
     heldCall: null, waitingCall: null, waitingStart: null, idleWaiters: [], CARD_WAIT_MS: 150, showControls: noop, stopping: null, meetingsJobTick: noop,
     putCard: (card) => seen.cards.push(card), showDetected: (card) => seen.cards.push(card), dropCard: (which) => { if (typeof which === 'function') seen.cards.splice(0, seen.cards.length, ...seen.cards.filter((c) => !which(c))); },
     recordAction: (source, extra) => context.startRecording({ source, ...extra }),
-    flash: (f) => seen.flashes.push(f.text), auth: { status: () => ({ signedIn: seen.signedIn }), pending: false }, startSignIn: noop, cancelSignIn: noop, sendWidget: noop,
+    flash: (f) => seen.flashes.push(f.text), auth: { status: () => ({ signedIn: seen.signedIn }), pending: false }, startSignIn: () => { seen.signIns += 1; }, cancelSignIn: noop, sendWidget: noop,
     // onRecorderState
     lastStatus: 'idle', lastClosing: false, minimiseOn: () => false, minimiseWas: false, qaFullBar: false, barSmall: false, endDuring: noop, duringTicker: null, duringStep: noop,
     DURING_TICK_MS: 1000, stopAgentRuns: noop, setPill: (slot, card) => context.questions.set(slot, card), widget: null, setWidgetVisible: noop, tipCallTimes: noop, capturingKeys: false,
@@ -59,8 +60,9 @@ async function app(t, settings = {}) {
     // Quit, with its real functions: only the exit itself is written down.
     Q, path, DATA: dataDir, store: { writeJson: noop }, notify: noop, queueMicrotask, updateRestartTimer: null, publishUpdate: noop, updater: null,
     ask: async (kind, { card }) => { context.questions.set(kind, card); }, shutdownAndExit: (why) => seen.exits.push(why),
-    frontApp: () => Promise.resolve(null),
+    frontApp: () => Promise.resolve(null), askGeneration: 0, refreshTray: noop,
   });
+  vm.runInContext(`onExpired = ${main.match(/^    onExpired: (\(message[^]*?^    \}),$/m)[1]}`, context);
   vm.runInContext(main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('/** Stops and saves a recording (waiting up to QUIT_WAIT_MS)')), context);
   for (const fn of ['onMeeting', 'cardAction', 'holdCall', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'onRecorderState', 'act', 'startRecording', 'startWhenIdle', 'startWaiting', 'stopAction', 'recordMeeting', 'beginQuit']) {
     const source = main.match(new RegExp(`(async )?function ${fn}\\([\\s\\S]*?\\n\\}`));
@@ -73,7 +75,7 @@ async function app(t, settings = {}) {
   const { sdk } = fakeSdk({ freshTokens: true });
   const rec = new Recorder({
     dataDir, sdk, CaptureClient: FakeCaptureClient, log, platform: 'darwin', arch: 'arm64', windowRecording: false,
-    auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: seen.signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => { seen.signIns += 1; return {}; } },
     getSettings: () => loadSettings(settingsFile), patchSettings: (p) => patchSettings(settingsFile, p),
     ui: {
       state: (snap) => context.onRecorderState(snap), pill: noop, flash: noop, caption: noop,
@@ -249,6 +251,81 @@ test('signed out while the file is being closed: Sign in stays, and Saving shows
   assert.equal(a.context.closingShown(), false);
   assert.equal((main.match(/closing: (?:Boolean\(recorder && )?closingShown\(\)/g) || []).length, 3, 'the bar, the menus and the window all ask it');
 });
+
+const WAITS = {
+  'a detected call': { begin: async (a) => { await a.rec.stop('user'); a.client.emit('meeting-detected', DETECTED); }, waits: (a) => a.context.waitingCall },
+  'Stop and record': { begin: async (a) => { a.context.recordMeeting('e-next', 'reminder'); }, waits: (a) => a.context.waitingStart },
+};
+/** What the bar shows (ui/widget.js view), from what main.js tells it. */
+function barShows(a) {
+  const widget = fs.readFileSync(path.join(__dirname, '..', 'ui', 'widget.js'), 'utf8');
+  const state = { status: a.rec.status, closing: a.context.closingShown(), signedIn: a.seen.signedIn, blocked: false };
+  return vm.runInNewContext(`${widget.match(/function view\(\) \{[^]*?\n\}/)[0]}; view()`, { state, countdown: 0 });
+}
+const REFUSAL = ['Your VideoDB sign-in has ended. Sign in again.', { refused: true }];
+
+for (const [what, { begin, waits }] of Object.entries(WAITS)) {
+  for (const again of [false, true]) {
+    test(`the sign-in is refused while ${what} waits${again ? ', and the person signs in before the file closes' : ''}: nothing records, no sign-in page opens, and the next call is noticed`, async (t) => {
+      const a = await app(t, { call_action: 'record' });
+      await begin(a);
+      assert.ok(waits(a), 'it waits');
+      a.seen.signedIn = false;
+      a.context.onExpired(...REFUSAL);
+      assert.equal(waits(a), null, 'dropped at once');
+      await until(() => a.rec.status === 'idle', 2000, 'the call to be saved');
+      assert.equal(barShows(a), 'signedout', 'nothing is recording: the usual signed-out look');
+      if (again) {
+        a.seen.signedIn = true;
+        a.rec.publish();
+      }
+      a.client.fileReady({ sessionId: 'cap-1' });
+      await until(() => !a.rec.delivery.finishing(), 1000, 'the file to be closed');
+      await tick(80);
+      assert.deepEqual([a.seen.starts, a.seen.cards, a.seen.signIns], [[], [], 0]);
+      assert.equal(barShows(a), again ? 'idle' : 'signedout');
+      if (!again) {
+        a.seen.signedIn = true;
+        a.rec.publish();
+      }
+      a.client.emit('meeting-detected', DETECTED);
+      await until(() => a.rec.status === 'recording', 2000, 'the next call to be recorded');
+      assert.equal(a.accepted().length, 1);
+    });
+  }
+
+  // The real sign-in (lib/auth.js) with the app's own answer to its end.
+  for (const [blip, reply, dropped] of [
+    ['there is no network', { metadata: () => Promise.reject(new TypeError('fetch failed')) }, false],
+    ['the renewal times out', { token: () => new Promise(() => {}) }, false],
+    ['the sign-in is being renewed', { token: () => new Promise(() => {}), midway: true }, false],
+    ['VideoDB refuses the renewal', { token: async () => Response.json({ error: 'invalid_grant' }, { status: 400 }) }, true],
+  ]) {
+    test(`${blip} while ${what} waits: it is ${dropped ? 'dropped' : 'kept'}`, async (t) => {
+      const a = await app(t, { call_action: 'record' });
+      const issuer = 'https://console.example';
+      let saved = { issuer, client_id: 'desktop', access_token: 'initial', refresh_token: 'first', expires_at: 1 };
+      const auth = new Auth({
+        load: () => saved, save: (v) => { saved = v; }, clear: () => { saved = null; }, getSettings: () => ({ auth: { issuer } }), log() {},
+        refreshLimitMs: reply.midway ? 5000 : 60, onTemporaryFailure() {},
+        onExpired: (...args) => { a.seen.signedIn = auth.status().signedIn; a.context.onExpired(...args); },
+        fetch: (url) => {
+          if (!url.includes('/.well-known/')) return reply.token();
+          return reply.metadata ? reply.metadata() : Promise.resolve(Response.json({ issuer, authorization_endpoint: `${issuer}/oauth/authorize`, token_endpoint: `${issuer}/oauth/token` }));
+        },
+      });
+      await begin(a);
+      assert.ok(waits(a));
+      const renewed = auth.credential({ refresh: true });
+      if (reply.midway) await tick(30);
+      else await renewed;
+      a.seen.signedIn = auth.status().signedIn;
+      a.rec.publish();
+      if (reply.midway || reply.metadata) assert.equal(a.seen.signedIn, true, 'still signed in');
+      assert.equal(Boolean(waits(a)), !dropped);
+    });
+  }
+}
 
 test('Stop and record with a detected call waiting too: one recording, the one asked for', async (t) => {
   const a = await app(t, { call_action: 'record' });

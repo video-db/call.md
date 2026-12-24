@@ -7152,8 +7152,11 @@ async function boot() {
     clear: () => credentials.clear(),
     onRevokeFailure: (text) => flash({ kind: 'hint', text, ms: 7000 }),
     onTemporaryFailure: (text) => flash({ kind: 'hint', text, ms: 7000 }),
-    onExpired: (message) => {
+    onExpired: (message, { refused } = {}) => {
       askGeneration++;
+      // Refused, as after signing out: what waits for the last recording must not record, or open the sign-in page, later.
+      // Not after a reply that was lost: a short drop must not cost a call.
+      if (refused) dropHeldCall();
       recorder.publish();
       settingsChanged();
       refreshTray(true);

@@ -694,7 +694,7 @@ class Auth {
     this.d.clear();
     this.retry = null;
     this.expired = true;
-    this.d.onExpired?.(temporary ? 'VideoDB is temporarily unavailable. Sign in again.' : 'Your VideoDB sign-in has ended. Sign in again.');
+    this.d.onExpired?.(temporary ? 'VideoDB is temporarily unavailable. Sign in again.' : 'Your VideoDB sign-in has ended. Sign in again.', { refused: !temporary });
   }
 
   async refresh(pending) {

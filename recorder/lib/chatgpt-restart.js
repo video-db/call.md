@@ -50,10 +50,12 @@ function createRestart({ platform, installed, connected, control, reopen, change
       if (platform !== 'darwin' && platform !== 'win32') return show(installed() ? 'hint' : 'codex');
       const target = await control.inspect();
       if (generation !== id || !connected()) return;
+      // Windows can report absence, but no Windows target is eligible for restart.
+      if (platform === 'win32' && target !== null) return show('manual');
       if (!target) return show(installed() ? 'ready' : 'codex');
       if (target.product !== 'ChatGPT' || !Number.isSafeInteger(target.pid) || target.pid <= 0 ||
           !target.started || !['number', 'string'].includes(typeof target.started) || typeof target.file !== 'string' ||
-          !(platform === 'darwin' ? path.posix : path.win32).isAbsolute(target.file)) return show('manual');
+          !path.posix.isAbsolute(target.file)) return show('manual');
       original = target;
       offer = { id, target };
       show('running');

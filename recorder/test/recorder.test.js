@@ -17,7 +17,7 @@ const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { parseIndex, updateIndex } = require('../lib/export-md');
-const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
+const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -281,6 +281,25 @@ test('a start that fails after its meeting folder was made removes that folder, 
   assert.equal(P.listMeetingIds(ctx.dataDir).length, 0, 'the half-made meeting folder is gone');
   assert.ok(fs.existsSync(ctx.meetingsDir), 'the meetings folder stays, though nothing else is in it');
   assert.deepEqual(fs.readdirSync(ctx.meetingsDir), []);
+  await ctx.rec.shutdown();
+});
+
+test('a start that fails keeps the folder when another call is in it', async (t) => {
+  const ctx = setup();
+  const write = store.writeJson;
+  let there;
+  t.mock.method(store, 'writeJson', (file, ...args) => {
+    if (file !== ctx.rec.paths.current || there) return write(file, ...args);
+    there = path.join(ctx.meetingsDir, P.listMeetingIds(ctx.dataDir)[0]);
+    write(path.join(there, 'info.json'), { ...store.readJson(path.join(there, 'info.json')), title: 'Another call', capture_session_id: 'another', status: 'complete' });
+    fs.writeFileSync(path.join(there, 'summary.md'), 'Finished.');
+    throw new Error('no room');
+  });
+  ctx.rec.start({ title: 'Doomed' });
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.equal(fs.readFileSync(path.join(there, 'summary.md'), 'utf8'), 'Finished.');
+  assert.equal(ctx.logs.filter((l) => l.msg === 'an unfinished meeting folder was kept').length, 1);
   await ctx.rec.shutdown();
 });
 
@@ -3193,6 +3212,348 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   assert.deepEqual(ctx.rec.resumeExportPolls(), []);
   await ctx.rec.shutdown();
 });
+
+test('a summary and page that Stop could not start are written at the next launch, once', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  say(m, 'me', 'Thanks for joining. Shall we start?', 1, 4);
+  await tick(30);
+  // The drive is away just as the call was saved.
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    fs.renameSync(m.dir, m.dir + '-away');
+    try { return after.apply(this, args); } finally { fs.renameSync(m.dir + '-away', m.dir); }
+  };
+  await ctx.rec.stop('user');
+  assert.equal(store.readJson(path.join(m.dir, 'summary.json')), null);
+  assert.equal(ctx.logs.filter((l) => l.msg === 'work on a call ended early').length, 1);
+  await ctx.rec.shutdown();
+  const next = setup({ dataDir: ctx.dataDir });
+  next.rec.resumeExportPolls();
+  assert.ok(next.rec.summaryJobs.has(m.id));
+  assert.ok(fs.existsSync(path.join(m.dir, 'coach-review.md')));
+  await next.rec.summaryJobs.get(m.id);
+  assert.ok(store.readJson(path.join(m.dir, 'summary.json')));
+  await tick(5);
+  assert.equal(next.rec.owed(m.id, store.readJson(path.join(m.dir, 'info.json'))), null);
+  await next.rec.shutdown();
+});
+
+/** A call whose summary, review and page are owed, because the drive was away just as it was saved. */
+async function owedCall() {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  say(m, 'me', 'Thanks for joining. Shall we start with the pricing for the team?', 1, 40);
+  say(m, 'them', 'Sure, what does it cost for ten people?', 42, 30);
+  await tick(30);
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    fs.renameSync(m.dir, m.dir + '-away');
+    try { return after.apply(this, args); } finally { fs.renameSync(m.dir + '-away', m.dir); }
+  };
+  await ctx.rec.stop('user');
+  await ctx.rec.shutdown();
+  const info = store.readJson(path.join(m.dir, 'info.json'));
+  assert.equal(ctx.rec.owed(m.id, info)?.writing, true);
+  return { ...ctx, m, info };
+}
+
+for (const [name, coach, asked] of [
+  ['a good review', { status: 'ready', at: 1, review: AI_REVIEW }, false],
+  ['a review that failed for its own reason', { status: 'failed', at: 1, reason: 'credits', message: 'Not enough VideoDB credits.' }, false],
+  ['a review that was cut short', { status: 'failed', at: 1, reason: 'interrupted' }, true],
+]) {
+  test(name + ' written after Stop missed it is ' + (asked ? 'asked for again' : 'kept') + ' at the next launch', async () => {
+    const { dataDir, m, info } = await owedCall();
+    store.writeJson(path.join(m.dir, 'summary.json'), { status: 'ready', at: 1 });
+    store.writeJson(path.join(m.dir, 'coach.json'), coach);
+    const before = fs.readFileSync(path.join(m.dir, 'coach.json'), 'utf8');
+    const next = setup({ dataDir });
+    let sent = 0;
+    next.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+    next.rec.resumeExportPolls();
+    await next.rec.reviewJobs.get(m.id);
+    await tick(30);
+    assert.equal(sent, asked ? 1 : 0);
+    if (asked) assert.equal(store.readJson(path.join(m.dir, 'coach.json')).status, 'ready');
+    else assert.equal(fs.readFileSync(path.join(m.dir, 'coach.json'), 'utf8'), before);
+    assert.equal(next.rec.owed(m.id, info), null);
+    await next.rec.shutdown();
+  });
+}
+
+/** The next launch of a call that is owed its summary and review. during(what): runs as a request is out, and gives its answer. */
+function repairs(dataDir, m, during) {
+  const next = setup({ dataDir });
+  const sent = [];
+  next.state.generateReply = (prompt) => {
+    const what = /coach/i.test(prompt) ? 'coach' : 'summary';
+    sent.push(what);
+    const reply = during(what);
+    if (reply instanceof Error) throw reply;
+    return JSON.stringify(reply || AI_REVIEW);
+  };
+  next.rec.resumeExportPolls();
+  const settled = async () => {
+    await next.rec.summaryJobs.get(m.id)?.catch(() => {});
+    await next.rec.reviewJobs.get(m.id)?.catch(() => {});
+    await tick(30);
+  };
+  return { next, sent, settled };
+}
+const SUMMARY_REPLY = { overview: [{ text: 'They discussed the price.', source: 0 }] };
+const FINISHED = {
+  summary: { status: 'ready', at: 1, summary: { overview: [{ text: 'Finished elsewhere.', at: 1 }], keyPoints: [], decisions: [], actionItems: [] } },
+  coach: { status: 'ready', at: 1, review: AI_REVIEW },
+};
+
+for (const failed of [false, true]) {
+  const end = failed ? 'the request fails' : 'its own answer comes';
+  test('a summary finished while the next launch asks for one is kept byte for byte when ' + end, async () => {
+    const { dataDir, m } = await owedCall();
+    const file = path.join(m.dir, 'summary.json');
+    let kept;
+    const { next, sent, settled } = repairs(dataDir, m, what => {
+      if (what !== 'summary') return null;
+      store.writeJson(file, FINISHED.summary);
+      kept = fs.readFileSync(file, 'utf8');
+      return failed ? new Error('no answer') : SUMMARY_REPLY;
+    });
+    const text = fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8');
+    await settled();
+    assert.ok(sent.includes('summary'));
+    assert.equal(fs.readFileSync(file, 'utf8'), kept);
+    assert.equal(fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8'), text);
+    await next.rec.shutdown();
+  });
+
+  test('a coach review finished while the next launch asks for one is kept byte for byte when ' + end, async () => {
+    const { dataDir, m } = await owedCall();
+    const file = path.join(m.dir, 'coach.json');
+    let kept;
+    const { next, sent, settled } = repairs(dataDir, m, what => {
+      if (what !== 'coach') return SUMMARY_REPLY;
+      store.writeJson(file, FINISHED.coach);
+      kept = fs.readFileSync(file, 'utf8');
+      return failed ? new Error('no answer') : AI_REVIEW;
+    });
+    await settled();
+    assert.ok(sent.includes('coach'));
+    assert.equal(fs.readFileSync(file, 'utf8'), kept);
+    await next.rec.shutdown();
+  });
+}
+
+for (const what of ['summary', 'coach']) for (const failed of [false, true]) {
+  test('a ' + what + ' that failed for its own reason while the next launch asks for one keeps its mark when ' + (failed ? 'the request fails' : 'its answer comes'), async () => {
+    const { dataDir, m } = await owedCall();
+    const file = path.join(m.dir, what + '.json'), mark = JSON.stringify({ status: 'failed', at: 1, reason: 'credits', message: 'Not enough VideoDB credits.' });
+    const { next, sent, settled } = repairs(dataDir, m, now => {
+      if (now === what) fs.writeFileSync(file, mark);
+      return now === what && failed ? new Error('no answer') : now === 'summary' ? SUMMARY_REPLY : AI_REVIEW;
+    });
+    await settled();
+    assert.ok(sent.includes(what));
+    assert.equal(fs.readFileSync(file, 'utf8'), mark);
+    await next.rec.shutdown();
+  });
+}
+
+test('a request that fails at the next launch says so only for what was missing, and changes no other file of the call', async () => {
+  const { dataDir, m } = await owedCall();
+  const names = ['summary.md', 'transcript.md', 'metrics.md', 'events.jsonl'];
+  const read = () => names.map(name => fs.readFileSync(path.join(m.dir, name), 'utf8'));
+  const before = read();
+  const { next, sent, settled } = repairs(dataDir, m, () => new Error('no answer'));
+  await settled();
+  assert.deepEqual(sent, ['summary', 'coach']);
+  assert.deepEqual(read(), before);
+  assert.deepEqual(['summary.json', 'coach.json'].map(name => store.readJson(path.join(m.dir, name)).status), ['failed', 'failed']);
+  await next.rec.shutdown();
+});
+
+test('a coach review finished while the summary is written at the next launch is kept, and none is asked for', async () => {
+  const { dataDir, m } = await owedCall();
+  const file = path.join(m.dir, 'coach.json');
+  let kept;
+  const { next, sent, settled } = repairs(dataDir, m, () => {
+    store.writeJson(file, FINISHED.coach);
+    kept = fs.readFileSync(file, 'utf8');
+    return SUMMARY_REPLY;
+  });
+  await settled();
+  assert.deepEqual(sent, ['summary']);
+  assert.equal(fs.readFileSync(file, 'utf8'), kept);
+  await next.rec.shutdown();
+});
+
+test('a title changed while the next launch writes the summary stays, on the call and in summary.md', async () => {
+  const { dataDir, m } = await owedCall();
+  const file = path.join(m.dir, 'summary.md');
+  let next;
+  const run = repairs(dataDir, m, what => {
+    if (what === 'summary') {
+      assert.equal(next.rec.renameCall(m.id, 'My own name').ok, true);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^# .*$/m, '# My own heading'));
+    }
+    return what === 'summary' ? SUMMARY_REPLY : null;
+  });
+  next = run.next;
+  await run.settled();
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'My own name');
+  assert.match(fs.readFileSync(file, 'utf8'), /^# My own heading\n[^]*They discussed the price\./);
+  await next.rec.shutdown();
+});
+
+test('what a person wrote in summary.md while the next launch writes the summary stays byte for byte', async () => {
+  const { dataDir, m } = await owedCall();
+  const file = path.join(m.dir, 'summary.md'), mine = '# Mine\r\n\r\n## Overview\r\n\r\nWhat I noted myself.\r\n';
+  const { next, sent, settled } = repairs(dataDir, m, what => {
+    if (what !== 'summary') return null;
+    fs.writeFileSync(file, mine);
+    return SUMMARY_REPLY;
+  });
+  await settled();
+  assert.ok(sent.includes('summary'));
+  assert.equal(fs.readFileSync(file, 'utf8'), mine);
+  await next.rec.shutdown();
+});
+
+for (const [name, first, held] of [
+  ['its summary', 'summary', false],
+  ['its summary, with its review held at first', 'summary', true],
+  ['its review', 'coach', false],
+]) {
+  test('what a call is owed is asked for once a launch, also after signing in again: ' + name, async (t) => {
+    const { dataDir, m } = await owedCall();
+    if (first === 'coach') store.writeJson(path.join(m.dir, 'summary.json'), FINISHED.summary);
+    let full = false, busy = held;
+    const { renameSync, readFileSync } = fs;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (full && /(summary|coach)\.json$/.test(to)) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+      return renameSync(from, to);
+    });
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (busy && file === path.join(m.dir, 'coach.json')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return readFileSync(file, ...args);
+    });
+    // The answer is paid for, and then neither it nor the failure can be saved.
+    const { next, sent, settled } = repairs(dataDir, m, () => { full = true; return new Error('no answer'); });
+    busy = false;
+    await settled();
+    assert.deepEqual(sent, [first]);
+    full = false;
+    next.rec.resumeExportPolls();
+    await tick(30);
+    await settled();
+    assert.deepEqual(sent, [first]);
+    await next.rec.shutdown();
+  });
+}
+
+test('a review stays owed while nobody can read what was said, and is asked for at the launch after', async (t) => {
+  const { dataDir, m, info } = await owedCall();
+  store.writeJson(path.join(m.dir, 'summary.json'), FINISHED.summary);
+  const { readFileSync } = fs;
+  let blocked = true;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (blocked && file === path.join(m.dir, 'events.jsonl')) throw Object.assign(new Error('not allowed'), { code: 'EACCES' });
+    return readFileSync(file, ...args);
+  });
+  const first = repairs(dataDir, m, () => null);
+  await first.settled();
+  assert.deepEqual(first.sent, []);
+  assert.equal(first.next.rec.owed(m.id, info)?.writing, true);
+  await first.next.rec.shutdown();
+  blocked = false;
+  const second = repairs(dataDir, m, () => null);
+  await second.settled();
+  assert.deepEqual(second.sent, ['coach']);
+  assert.equal(second.next.rec.owed(m.id, info), null);
+  await second.next.rec.shutdown();
+});
+
+test('another recording in the folder of a call that is owed its summary gets nothing at the next launch', async () => {
+  const { dataDir, m, info } = await owedCall();
+  fs.renameSync(m.dir, m.dir + '-original');
+  fs.cpSync(m.dir + '-original', m.dir, { recursive: true });
+  // Finished, so nothing of its own is left to do at launch: whatever is written comes from the note.
+  store.writeJson(path.join(m.dir, 'info.json'), {
+    ...info, started_at: new Date(Date.parse(info.started_at) - 30_000).toISOString(),
+    status: 'complete', page_removed: true, page_pending: undefined, export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' },
+  });
+  fs.rmSync(m.dir + '-original', { recursive: true });
+  const next = setup({ dataDir });
+  let sent = 0;
+  next.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  next.rec.resumeExportPolls();
+  await tick(50);
+  assert.equal(next.rec.summaryJobs.size, 0);
+  assert.equal(sent, 0);
+  for (const file of ['summary.json', 'coach.json', 'coach-review.md']) assert.equal(fs.existsSync(path.join(m.dir, file)), false, file);
+  await next.rec.shutdown();
+});
+
+test('nothing is noted as owed for a call that another one replaced', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    const file = path.join(m.dir, 'info.json'), info = store.readJson(file);
+    store.writeJson(file, { ...info, capture_session_id: 'another' });
+    return after.apply(this, args);
+  };
+  await ctx.rec.stop('user');
+  assert.equal(fs.existsSync(path.join(ctx.dataDir, 'owed.json')), false);
+  await ctx.rec.shutdown();
+});
+
+test('recovery after a crash keeps a finished summary and coach review byte for byte, and asks for nothing', async () => {
+  const ctx = setup();
+  const id = '2026-10-29-0900-old-call';
+  const dir = P.meetingDir(ctx.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const t0 = Date.now() - 30 * 60 * 60 * 1000;
+  store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+  const files = ['summary.json', 'coach.json'].map(name => path.join(dir, name));
+  store.writeJson(files[0], FINISHED.summary);
+  store.writeJson(files[1], FINISHED.coach);
+  const before = files.map(file => fs.readFileSync(file, 'utf8'));
+  let sent = 0;
+  ctx.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+  await tick(50);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+  assert.equal(sent, 0);
+  await ctx.rec.shutdown();
+});
+
+for (const how of DRIVES) {
+  test('a meeting cut short by a crash gets its summary, its coach review and its page on a drive that ' + how, async (t) => {
+    const ctx = setup();
+    const id = '2026-10-29-0900-old-call';
+    const dir = P.meetingDir(ctx.dataDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const t0 = Date.now() - 30 * 60 * 60 * 1000;
+    store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+    const drive = onDrive(t, how);
+    ctx.state.generateReply = () => { drive.change(); return JSON.stringify(AI_REVIEW); };
+    assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+    drive.change();
+    assert.ok(ctx.rec.summaryJobs.has(id), 'the summary is being written');
+    assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
+    await ctx.rec.reviewJobs.get(id);
+    assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
+    assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.t === 'ended').length, 1);
+    await ctx.rec.shutdown();
+  });
+}
 
 // -------------------------------------------------------------------- credits
 

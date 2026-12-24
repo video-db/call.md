@@ -47,9 +47,10 @@ function stillThere(capture) {
   return !!info;
 }
 
-function matchesFile(opened, stat) {
-  return stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
-    stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs;
+// Whether this is still the temp that was written: a plain file of that size under a name used only once. Its file
+// number says nothing: some drives give none, or another one. The capture is checked beside this at every step.
+function isTemp(opened, stat) {
+  return stat.isFile() && stat.size === opened.size;
 }
 
 // The call is still there but the name no longer leads to the file opened for it.
@@ -79,7 +80,7 @@ function statOf(file) {
   }
 }
 
-// A temp another program still held when its save gave up: path -> the file's identity.
+// A temp another program still held when its save gave up: path -> what it was when it was written.
 // It has the call's words in it, so the next save in that folder removes it, or a later launch does.
 const leftTemps = new Map();
 function removeLeftTemps(dir) {
@@ -87,7 +88,7 @@ function removeLeftTemps(dir) {
     if (path.dirname(tmp) !== dir) continue;
     try {
       const stat = statOf(tmp);
-      if (stat && matchesFile(opened, stat)) fs.unlinkSync(tmp);
+      if (stat && isTemp(opened, stat)) fs.unlinkSync(tmp);
       leftTemps.delete(tmp);
     } catch {
       // still held: the save after this one tries again
@@ -120,7 +121,7 @@ function sweepTemps(dir, pin) {
 }
 
 // A pathname can point at another call between checking and opening it.
-// Open only an empty file, then verify both the capture and the handle before
+// Open only an empty file, then verify both the capture and the file before
 // giving it any private bytes. A false return means the call was replaced.
 // Every retry checks the capture and the temp again before it goes on.
 function writeForCapture(file, data, mode, check, { tries } = {}) {
@@ -130,7 +131,7 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
   const stillOurs = expected => {
     if (!stillThere(check)) return false;
     const stat = statOf(tmp);
-    if (!stat || !matchesFile(opened, stat) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
+    if (!stat || !isTemp(opened, stat) || (expected !== undefined && stat.size !== expected)) throw notOurs(tmp);
     return true;
   };
   let saved = false;
@@ -143,8 +144,7 @@ function writeForCapture(file, data, mode, check, { tries } = {}) {
       try {
         fs.writeFileSync(fd, data);
       } finally {
-        // exFAT and FAT32 number a file by its first block, so it changes with the
-        // first bytes. The handle is still this file: take its identity again.
+        // How much of it was written, also when that failed half way.
         opened = fs.fstatSync(fd, { bigint: true });
       }
     } finally {
@@ -199,6 +199,7 @@ function writeJson(file, value, mode = FILE_MODE, renameOptions) {
 
 // A temporarily unreadable meeting is different from a missing or invalid one.
 const READ_BUSY = Symbol('read busy');
+const UNREAD = Symbol('written, not read back');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
 function readJsonStrict(file) {
@@ -248,6 +249,25 @@ function readText(file, fallback = '', { strict = false } = {}) {
   }
 }
 
+// A copy can take the name while the file is open, and the line then went into the file that moved away.
+// Only a clear "not there" writes the line again: a file that can't be read now would get it twice.
+// Then the answer is UNREAD.
+function holdsLine(file, line, from) {
+  try {
+    return retrying(() => {
+      const fd = fs.openSync(file, 'r');
+      try {
+        const tail = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - from));
+        return tail.subarray(0, fs.readSync(fd, tail, 0, tail.length, from)).includes(line);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+  } catch (error) {
+    return error.code === 'ENOENT' ? false : UNREAD;
+  }
+}
+
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
 function appendJsonLine(file, value, capture) {
   userPath(file);
@@ -256,15 +276,18 @@ function appendJsonLine(file, value, capture) {
       if (!retrying(() => stillThere(capture))) return false;
       const fd = fs.openSync(file, 'a', FILE_MODE);
       try {
-        const opened = fs.fstatSync(fd, { bigint: true });
         const ours = retrying(() => {
           const stat = statOf(file);
           if (!stillThere(capture)) return false;
-          if (!stat || !matchesFile(opened, stat)) throw notOurs(file);
+          if (!stat?.isFile()) throw notOurs(file);
           return true;
         });
         if (!ours) return false;
-        fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
+        const line = Buffer.from(`${JSON.stringify(value)}\n`), { size } = fs.fstatSync(fd);
+        fs.appendFileSync(fd, line);
+        const held = holdsLine(file, line, size);
+        if (!held) throw notOurs(file);
+        if (held === UNREAD) return UNREAD;
       } finally {
         fs.closeSync(fd);
       }
@@ -318,6 +341,7 @@ module.exports = {
   readJson,
   readJsonStrict,
   READ_BUSY,
+  UNREAD,
   readInfo,
   withInfo,
   readText,

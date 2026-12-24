@@ -10,7 +10,7 @@ const md = require('../lib/export-md');
 const store = require('../lib/store');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir } = require('./helpers');
+const { useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 const sources = S.summarySources([
   { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
   { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
@@ -681,7 +681,8 @@ test('Late summary and coach never cross a replacement capture', async t => {
   assert.deepEqual(leaked, []);
 });
 
-function replaceCall(dir, changes = {}) {
+// Another recording in the call's folder. A copy of the same recording counts as the call itself.
+function replaceCall(dir, changes = { started_at: '2026-12-10T09:00:30.000Z' }) {
   const info = store.readJson(path.join(dir, 'info.json'));
   fs.renameSync(dir, dir + '-original');
   fs.mkdirSync(dir);
@@ -800,7 +801,7 @@ test('a replacement can start its own summary while the old summary and waiting 
   const first = rec.summarizeMeeting(id);
   const coach = rec.coachReview(id);
   await sent.promise;
-  replaceCall(dir); // The same legacy start is insufficient to identify a recreated folder.
+  replaceCall(dir);
   fs.copyFileSync(path.join(dir + '-original', 'events.jsonl'), path.join(dir, 'events.jsonl'));
   const second = rec.summarizeMeeting(id);
   assert.notEqual(first, second);
@@ -857,7 +858,7 @@ test('a queued resume keeps the original call across the wait for its transcript
   await rec.resumeQueue;
   assert.equal(calls(), 0);
   assert.deepEqual(snapshot(dir), before);
-  rec.resumeInterruptedWriting(id, info);
+  rec.resumeInterruptedWriting(id, store.readJson(path.join(dir, 'info.json')));
   await rec.resumeQueue;
   assert.equal(calls(), 1);
 });
@@ -889,7 +890,7 @@ test('a busy local save rechecks the folder before the next attempt', async t =>
   assert.deepEqual(fs.readdirSync(dir), ['info.json']);
 });
 
-test('a copied session cannot adopt a job before its first microtask or from a late error', async t => {
+test('another recording with the same session cannot adopt a job before its first microtask or from a late error', async t => {
   for (const phase of ['queued', 'rejected']) {
     const sent = Promise.withResolvers(), response = Promise.withResolvers();
     const { rec, id, dir, calls } = fixture(t, {
@@ -918,7 +919,7 @@ test('a temp whose name never identifies its open handle receives no private byt
     const result = stat(file, options);
     if (options?.bigint && path.basename(file).startsWith('.callmd-')) {
       checks++;
-      result.ino += 1n;
+      result.size += 1n;
     }
     return result;
   });
@@ -1092,6 +1093,27 @@ test('a ready summary whose state is held is kept, not written again', async t =
   assert.equal(JSON.stringify(state()), JSON.stringify(JSON.parse(before)));
 });
 
+for (const [mark, target] of [['pending', 'events.jsonl'], ['failed', 'events.jsonl'], ['skipped', 'summary.md']]) {
+  test('a summary finished right before this one is marked ' + mark + ' is kept byte for byte, and nothing is asked for', async t => {
+    const f = fixture(t);
+    const file = path.join(f.dir, 'summary.json'), summary = path.join(f.dir, 'summary.md'), readFileSync = fs.readFileSync;
+    let kept;
+    t.mock.method(fs, 'readFileSync', (name, ...args) => {
+      if (!kept && name === path.join(f.dir, target)) {
+        kept = JSON.stringify({ status: 'ready', at: 1, summary: { overview: [] } });
+        fs.writeFileSync(file, kept);
+        if (mark === 'skipped') fs.writeFileSync(summary, '# Release\n\n## Overview\n\nFinished elsewhere.\n');
+        if (mark === 'failed') throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+      }
+      return readFileSync(name, ...args);
+    });
+    await f.rec.summarizeMeeting(f.id);
+    assert.ok(kept);
+    assert.equal(readFileSync(file, 'utf8'), kept);
+    assert.equal(f.calls(), 0);
+  });
+}
+
 test('the coach waits for a held transcript instead of reviewing an empty call', async t => {
   let prompt = '';
   const { rec, id, dir } = fixture(t, { generate: async (_, text) => { prompt = text; return { headline: 'A useful discussion.', summary: 'You agreed on a release date.' }; } });
@@ -1102,18 +1124,27 @@ test('the coach waits for a held transcript instead of reviewing an empty call',
   assert.match(prompt, /ship Friday/);
 });
 
-test('a folder replaced before a held call is first read gets nothing from it', async t => {
-  const { rec, id, dir, calls } = fixture(t);
+test('a folder replaced before a held call is first read gets its own summary, and nothing of the first', async t => {
+  let prompt = '';
+  const { rec, id, dir, calls } = fixture(t, { generate: async (_, text) => { prompt = text; return reply; } });
   holdFor(t, path.join(dir, 'info.json'), 150);
   const job = rec.summarizeMeeting(id);
-  const info = JSON.parse(JSON.stringify({ meeting_id: id, title: 'Replacement', started_at: '2026-12-10T09:00:00.000Z', status: 'complete' }));
+  const first = Object.fromEntries(fs.readdirSync(dir).filter(name => name !== 'info.json').map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
+  const startedAt = Date.parse('2026-12-10T09:00:30.000Z');
   fs.renameSync(dir, dir + '-original');
   fs.mkdirSync(dir);
-  store.writeJson(path.join(dir, 'info.json'), info);
-  const before = fs.readdirSync(dir);
-  assert.equal(await job, null);
-  assert.deepEqual(fs.readdirSync(dir), before);
-  assert.equal(calls(), 0);
+  store.writeJson(path.join(dir, 'info.json'), { title: 'Replacement', title_source: 'calendar', started_at: new Date(startedAt).toISOString(), status: 'complete', collection_id: 'collection' });
+  for (const row of sources) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: startedAt + row.at * 1000, src: 'me', start: row.at, end: row.at + 5, text: 'The harbour opens in June.' });
+  store.writeFileAtomic(path.join(dir, 'summary.md'), md.renderSummaryMarkdown({ title: 'Replacement', startedAt, durationSec: 60 }));
+  await job;
+  assert.equal(calls(), 1);
+  assert.match(prompt, /harbour/);
+  assert.doesNotMatch(prompt, /Friday|Thursday/);
+  assert.match(prompt, /Replacement/);
+  assert.ok(store.readJson(path.join(dir, 'summary.json')));
+  assert.match(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), /Replacement/);
+  for (const [name, text] of Object.entries(first)) assert.equal(fs.readFileSync(path.join(dir + '-original', name), 'utf8'), text, name);
+  assert.equal(fs.existsSync(path.join(dir + '-original', 'summary.json')), false);
 });
 
 // exFAT and FAT32 number a file by its first block: an empty file gets another number with its first bytes.
@@ -1272,4 +1303,193 @@ test('an event is appended to the file that has the name now, and lost only with
   replace = 100;
   assert.throws(() => store.appendJsonLine(events, { t: 'two' }, read), { code: store.NOT_OURS });
   assert.equal(store.readJsonLines(events).length, rows + 1);
+});
+
+test('an event is written once when a copy takes the name right before the write, or the file cannot be read back', t => {
+  const { rec, id, dir } = fixture(t);
+  const { pinWriting } = require('../lib/writing-origin');
+  const events = path.join(dir, 'events.jsonl');
+  const { read } = pinWriting(rec, id);
+  const count = type => store.readJsonLines(events).filter(row => row.t === type).length;
+  const append = fs.appendFileSync, open = fs.openSync;
+  let replace = true, refuse = false;
+  t.mock.method(fs, 'appendFileSync', (target, ...args) => {
+    if (typeof target === 'number' && replace) {
+      replace = false;
+      fs.renameSync(events, events + '.away');
+      fs.copyFileSync(events + '.away', events);
+    }
+    return append(target, ...args);
+  });
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (refuse && file === events && flags === 'r') throw Object.assign(new Error('refused'), { code: 'EACCES' });
+    return open(file, flags, ...args);
+  });
+  store.appendJsonLine(events, { t: 'one' }, read);
+  assert.equal(replace, false);
+  assert.equal(count('one'), 1);
+  refuse = true;
+  store.appendJsonLine(events, { t: 'two' }, read);
+  refuse = false;
+  assert.equal(count('two'), 1);
+});
+
+// ------------------------------------------- drives whose file numbers say nothing
+
+const coachReply = { headline: 'A useful discussion.', summary: 'You agreed on a release date.' };
+const endings = rec => {
+  const lines = [];
+  rec.log = (level, text, detail) => { if (text === 'work on a call ended early') lines.push(detail); };
+  return lines;
+};
+
+for (const how of DRIVES) {
+  test('files of a call are written, appended to and cleaned up on a drive that ' + how, t => {
+    const { dir } = fixture(t);
+    const drive = onDrive(t, how);
+    const capture = () => { drive.change(); return {}; }; // asked between the steps of every save
+    const file = path.join(dir, 'coach.json'), log = path.join(dir, 'events.jsonl');
+    assert.notEqual(store.writeJson(file, { status: 'ready' }, undefined, { capture }), false);
+    assert.equal(store.readJson(file).status, 'ready');
+    const before = store.readJsonLines(log).length;
+    assert.notEqual(store.appendJsonLine(log, { t: 'exported' }, capture), false);
+    assert.equal(store.readJsonLines(log).length, before + 1);
+    const hold = holdTemps(t);
+    assert.throws(() => store.writeJson(file, { status: 'failed' }, undefined, { capture }), { code: 'EPERM' });
+    assert.equal(tempsIn(dir).length, 1);
+    hold.on = false;
+    store.writeJson(file, { status: 'ready' }, undefined, { capture });
+    assert.deepEqual(tempsIn(dir), []);
+  });
+
+  test('after Stop a call gets its summary and its page on a drive that ' + how, async t => {
+    let drive;
+    const { rec, id, dir, state } = fixture(t, { settings: { review: true }, generate: async () => { drive.change(); return reply; } });
+    drive = onDrive(t, how);
+    const info = store.readJson(path.join(dir, 'info.json'));
+    assert.ok(rec.afterMeeting({ id, info, segments: [] }));
+    await rec.summaryJobs.get(id);
+    assert.equal(state().status, 'ready');
+    assert.match(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), /Ship Friday/);
+    assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
+  });
+
+  test('Try again writes the summary on a drive that ' + how, async t => {
+    let drive;
+    const { rec, id, dir, state } = fixture(t, { generate: async () => { drive.change(); return reply; } });
+    store.writeJson(path.join(dir, 'summary.json'), { status: 'failed', reason: 'error' });
+    drive = onDrive(t, how);
+    rec.startSummary(id, { retryOnly: true });
+    await rec.summaryJobs.get(id);
+    assert.equal(state().status, 'ready');
+  });
+
+  test('the coach writes its review on a drive that ' + how, async t => {
+    let drive;
+    const { rec, id, dir } = fixture(t, { generate: async () => { drive.change(); return coachReply; } });
+    drive = onDrive(t, how);
+    await rec.coachReview(id);
+    assert.equal(store.readJson(path.join(dir, 'coach.json'))?.status, 'ready');
+  });
+
+  for (const kind of ['summary', 'coach']) for (const other of [{ capture_session_id: 'second' }, { started_at: '2026-12-10T09:00:30.000Z' }]) {
+    test('another ' + Object.keys(other)[0] + ' in the folder gets no ' + kind + ' of the first call, and that is said once, on a drive that ' + how, async t => {
+      let drive, before;
+      const { rec, id, dir, calls } = fixture(t, { meeting: { capture_session_id: 'first' }, generate: async () => {
+        drive.change();
+        replaceCall(dir, other);
+        before = snapshot(dir);
+        return kind === 'summary' ? reply : coachReply;
+      } });
+      const ended = endings(rec);
+      drive = onDrive(t, how);
+      await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
+      assert.equal(calls(), 1);
+      assert.deepEqual(snapshot(dir), before);
+      assert.deepEqual(ended, [{ reason: 'another call is in its folder' }]);
+    });
+  }
+}
+
+test('work whose call is gone says so once, without a title or a path; a deleted call says nothing', async t => {
+  const { rec, id, dir } = fixture(t);
+  const ended = endings(rec);
+  fs.renameSync(dir, dir + '-away');
+  rec.startSummary(id);
+  assert.equal(rec.renderReview(id), null);
+  assert.equal(ended.length, 2, 'one line for each piece of work');
+  for (const line of ended) assert.deepEqual(line, { reason: 'its record is missing or cannot be read' });
+  rec.deletes = { state: () => 'deleting' };
+  rec.startSummary(id);
+  assert.equal(ended.length, 2);
+});
+
+test('a running summary that a second call takes over from ends, and that is said once', async t => {
+  const answer = Promise.withResolvers(), asked = Promise.withResolvers();
+  let first = true;
+  const { rec, id, dir, state } = fixture(t, { meeting: { capture_session_id: 'first' }, generate: () => {
+    if (!first) return reply;
+    first = false;
+    asked.resolve();
+    return answer.promise;
+  } });
+  const ended = endings(rec);
+  const job = rec.summarizeMeeting(id);
+  await asked.promise;
+  const events = fs.readFileSync(path.join(dir, 'events.jsonl'));
+  replaceCall(dir);
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), events);
+  const second = rec.summarizeMeeting(id);
+  assert.deepEqual(ended, [{ reason: 'another call is in its folder' }]);
+  await second;
+  const saved = snapshot(dir);
+  answer.resolve(reply);
+  await job;
+  assert.equal(state().status, 'ready');
+  assert.deepEqual(snapshot(dir), saved);
+  assert.equal(ended.length, 1);
+});
+
+test('Try again on a held call that another one replaces asks for nothing the new call did not', async t => {
+  const { rec, id, dir, calls } = fixture(t);
+  store.writeJson(path.join(dir, 'summary.json'), { status: 'failed', reason: 'error' });
+  holdFor(t, path.join(dir, 'info.json'), 150);
+  rec.startSummary(id, { retryOnly: true });
+  const job = rec.summaryJobs.get(id);
+  fs.renameSync(dir, dir + '-original');
+  fs.mkdirSync(dir);
+  store.writeJson(path.join(dir, 'info.json'), { title: 'Replacement', started_at: '2026-12-10T09:00:30.000Z', status: 'complete' });
+  const before = fs.readdirSync(dir);
+  assert.equal(await job, null);
+  assert.equal(calls(), 0);
+  assert.deepEqual(fs.readdirSync(dir), before);
+});
+
+test('two folders with one recording, one of them renamed by hand: each gets its own work and nothing of the other', async t => {
+  const { rec, id, dir } = fixture(t, { meeting: { meeting_id: '2026-12-10-0900-release', capture_session_id: 'first' } });
+  const copy = '2026-12-10-0900-release-copy', at = path.join(path.dirname(dir), copy);
+  fs.cpSync(dir, at, { recursive: true });
+  const untouched = snapshot(dir);
+  await rec.summarizeMeeting(copy);
+  await rec.coachReview(copy);
+  assert.equal(store.readJson(path.join(at, 'summary.json')).status, 'ready');
+  assert.deepEqual(snapshot(dir), untouched, 'the first folder');
+  const written = snapshot(at);
+  await rec.summarizeMeeting(id);
+  assert.equal(store.readJson(path.join(dir, 'summary.json')).status, 'ready');
+  assert.deepEqual(snapshot(at), written, 'the second folder');
+});
+
+test('what Stop could not start, because the drive was away for a moment, is written at the next launch', async t => {
+  const { rec, id, dir, state } = fixture(t, { meeting: ended(), settings: { review: true } });
+  const info = store.readJson(path.join(dir, 'info.json'));
+  fs.renameSync(dir, dir + '-away');
+  assert.equal(rec.afterMeeting({ id, info, segments: [] }), null);
+  assert.equal(rec.owed(id, info)?.writing, true);
+  assert.doesNotMatch(fs.readFileSync(path.join(rec.d.dataDir, 'owed.json'), 'utf8'), /release/i, 'no title');
+  fs.renameSync(dir + '-away', dir);
+  rec.writeRecovered(id, info, require('../lib/writing-origin').pinWriting(rec, id, info));
+  await rec.summaryJobs.get(id);
+  assert.equal(state().status, 'ready');
+  assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
 });

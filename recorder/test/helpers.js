@@ -879,6 +879,25 @@ FakeCaptureClient.reset = () => {
 };
 FakeCaptureClient.reset();
 
+const DRIVES = ['gives no file numbers', 'gives another number at every look', 'gives other numbers during the work'];
+/** Makes the disk answer like such a drive. change() is the moment its numbers change. */
+function onDrive(t, how) {
+  let more = 0n;
+  for (const name of ['lstatSync', 'fstatSync', 'statSync']) {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      const stat = real(...args);
+      if (!stat) return stat;
+      const as = typeof stat.ino === 'bigint' ? BigInt : Number;
+      if (how === DRIVES[1]) more++;
+      stat.ino = how === DRIVES[0] ? as(0) : stat.ino + as(more);
+      if (how === DRIVES[2]) stat.dev += as(more);
+      return stat;
+    });
+  }
+  return { change() { if (how === DRIVES[2]) more += 1000n; } };
+}
+
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Let each timer's async work settle before advancing the next deadline.
@@ -900,4 +919,4 @@ async function until(check, ms = 2000, what = 'the condition') {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };
+module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };

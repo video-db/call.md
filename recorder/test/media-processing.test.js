@@ -10,7 +10,7 @@ const { Recorder } = require('../lib/recorder');
 const V = require('../lib/videodb');
 const P = require('../lib/paths');
 const store = require('../lib/store');
-const { useMeetingsDir, tick, until } = require('./helpers');
+const { useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
 
 const id = '2026-11-03-1000-sync';
 const stream = 'https://example.invalid/mix.m3u8';
@@ -2950,12 +2950,15 @@ for (const [code, reason, readNumber] of [
   });
 }
 
-test('an export lookup that outlives Review cannot render into a copied call', async t => {
+// Another recording, told from this one by nothing but its start.
+const anotherStart = info => ({ ...info, started_at: new Date(Date.parse(info.started_at) - 30000).toISOString() });
+
+test('an export lookup that outlives Review cannot render into another call', async t => {
   const f = fixture(t);
   const lookup = Promise.withResolvers(), started = Promise.withResolvers();
   f.replies.lookup = () => { started.resolve(); return lookup.promise; };
   const dir = path.dirname(f.info);
-  const original = f.read();
+  const original = anotherStart(f.read());
   const render = t.mock.method(f.rec, 'renderReview', () => ({ model: { title: 'Call' } }));
   const page = t.mock.method(f.rec.pages, 'update', () => {});
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -2975,11 +2978,11 @@ test('an export lookup that outlives Review cannot render into a copied call', a
   t.mock.timers.reset();
 });
 
-test('a swap just after the ready rename cannot link, append or publish into a copied call', async t => {
+test('a swap just after the ready rename cannot link, append or publish into another call', async t => {
   const f = fixture(t);
   f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
   const dir = path.dirname(f.info);
-  const original = f.read();
+  const original = anotherStart(f.read());
   const markdown = '# Existing\n**Recording:** Keep this line\n';
   const page = t.mock.method(f.rec.pages, 'update', () => {});
   const notify = t.mock.method(f.rec.d, 'notify', () => {});
@@ -3008,7 +3011,7 @@ test('a replacement at event open receives no recording URL through the append h
   f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
   const dir = path.dirname(f.info);
   const events = path.join(dir, 'events.jsonl');
-  const original = f.read();
+  const original = anotherStart(f.read());
   const page = t.mock.method(f.rec.pages, 'update', () => {});
   const open = fs.openSync;
   let swapped = false;
@@ -3100,7 +3103,7 @@ for (const [step, matches] of [
   ['finished mix', data => data.export.stage === 'rendered'],
   ['failed export', data => data.export.status === 'failed'],
 ]) {
-  test(`a swap just before the ${step} is saved leaves the copied call unchanged`, async t => {
+  test(`a swap just before the ${step} is saved leaves another call in the folder unchanged`, async t => {
     const f = fixture(t);
     const dir = path.dirname(f.info);
     if (step === 'ownership proof') {
@@ -3119,7 +3122,7 @@ for (const [step, matches] of [
     let original;
     t.mock.method(store, 'writeJson', (file, data, ...args) => {
       if (!original && file === f.info && matches(data)) {
-        original = fs.readFileSync(f.info, 'utf8');
+        original = JSON.stringify(anotherStart(f.read()));
         fs.renameSync(dir, dir + '-original');
         fs.mkdirSync(dir);
         fs.writeFileSync(f.info, original);
@@ -3133,14 +3136,14 @@ for (const [step, matches] of [
   });
 }
 
-// Moves the call away and puts another one in its folder: a new recording, or a copy of the same one.
+// Moves the call away and puts another recording in its folder.
 function takeFolder(f, kind) {
   const dir = path.dirname(f.info);
   const info = f.read();
   const events = fs.readFileSync(path.join(dir, 'events.jsonl'));
   fs.renameSync(dir, dir + '-original');
   fs.mkdirSync(dir);
-  fs.writeFileSync(f.info, JSON.stringify(kind === 'session' ? { ...info, title: 'B', capture_session_id: 'session-b' } : info));
+  fs.writeFileSync(f.info, JSON.stringify(kind === 'session' ? { ...info, title: 'B', capture_session_id: 'session-b' } : anotherStart(info)));
   fs.writeFileSync(path.join(dir, 'events.jsonl'), events);
   return contents(dir);
 }
@@ -3149,7 +3152,7 @@ function contents(dir) {
   return Object.fromEntries(fs.readdirSync(dir).map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
 }
 
-for (const kind of ['session', 'copied']) for (const step of ['the words arrive', 'events.jsonl', 'transcript.md', 'coach-review.md', 'info.json', 'none']) {
+for (const kind of ['session', 'later']) for (const step of ['the words arrive', 'events.jsonl', 'transcript.md', 'coach-review.md', 'info.json', 'none']) {
   if (kind === 'session' && step === 'none') continue;
   test(step === 'none' ? 'the first words of a call reach all four of its files' : `a ${kind} call that takes the folder when ${step} is next gets none of the first words`, async t => {
     const f = fixture(t);
@@ -3202,7 +3205,7 @@ test('saving the mix as a video ends when another call takes the folder, which t
   f.replies.render = { status: 'done', streamUrl: stream };
   for (let i = 0; i < 3; i++) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', src: 'me', ts: Date.now(), start: i, end: i + 1, text: 'A few words' });
   let base;
-  f.replies.download = () => { base = takeFolder(f, 'copied'); return pending('first-call'); };
+  f.replies.download = () => { base = takeFolder(f, 'later'); return pending('first-call'); };
   await f.rec.review(id, { open: false, spend: false });
   await until(() => base && !f.rec.savePolls.size, 3000);
   assert.deepEqual(contents(dir), base);
@@ -3281,7 +3284,7 @@ function holdFile(t, target, how) {
 
 const LOST = 'a file of the recording could not be written';
 
-for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'read'], ['summary.md', 'written']]) for (const end of ['let go', 'held past the limit', 'a session call', 'a copied call', 'closing']) {
+for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'read'], ['summary.md', 'written']]) for (const end of ['let go', 'held past the limit', 'a session call', 'a later call', 'closing']) {
   test(`a recording sent from this computer, with ${name} held when it is ${how}: ${end}`, async t => {
     const f = fixture(t);
     f.rec.t.outcomeWaitMs = end === 'held past the limit' ? 100 : 60000;
@@ -3326,7 +3329,7 @@ for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'read'], 
       assert.equal(lost(), 0);
     } else {
       free();
-      takeFolder(f, end === 'a session call' ? 'session' : 'copied');
+      takeFolder(f, end === 'a session call' ? 'session' : 'later');
       fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
       const base = contents(dir);
       await tick(150);
@@ -3396,3 +3399,362 @@ for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'written'
     assert.deepEqual(fs.readdirSync(dir).filter(file => file.endsWith('.tmp')), []);
   });
 }
+
+// ------------------------------------------- drives whose file numbers say nothing
+
+const talk = (dir, rows = 3) => { for (let i = 0; i < rows; i++) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', src: 'me', ts: Date.now(), start: i, end: i + 1, text: 'A few words' }); };
+const typesIn = dir => store.readJsonLines(path.join(dir, 'events.jsonl')).map(row => row.t).filter(type => type !== 'transcript');
+
+for (const how of DRIVES) {
+  test('opening a call finds its recording, event, link, page and notice on a drive that ' + how, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    talk(dir);
+    fs.writeFileSync(path.join(dir, 'summary.md'), '# Existing\n**Duration:** 2 minutes\n');
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const notify = t.mock.method(f.rec.d, 'notify', () => {});
+    const drive = onDrive(t, how);
+    f.replies.lookup = () => { drive.change(); return { ready: true, videoId: video.videoId, streamUrl: stream }; };
+    assert.equal((await f.rec.review(id, { open: false, spend: false })).ok, true);
+    const url = f.read().export.player_url;
+    assert.ok(url && store.readText(path.join(dir, 'summary.md')).includes(url));
+    assert.deepEqual(typesIn(dir), ['exported']);
+    assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
+    assert.equal(notify.mock.callCount(), 1);
+  });
+
+  test('a recording that failed says so in the call on a drive that ' + how, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    talk(dir);
+    t.mock.method(f.rec.pages, 'update', () => {});
+    const drive = onDrive(t, how);
+    f.replies.lookup = { ready: false, streams: [{ id: 'mic', side: 'me' }] };
+    f.replies.export = () => { drive.change(); return { state: 'none' }; };
+    assert.equal((await f.rec.review(id, { open: false, spend: false })).ok, true);
+    assert.deepEqual([f.read().export.status, f.read().export.reason, f.read().status], ['failed', 'no_audio', 'complete']);
+    assert.deepEqual(typesIn(dir), ['export_failed']);
+  });
+
+  for (const outcome of ['exported', 'export_failed']) {
+    test('a recording sent from this computer gets its ' + outcome + ' event once the held file is free on a drive that ' + how, async t => {
+      const f = fixture(t);
+      const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+      fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+      fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+      f.rec.sessions.set('session-a', id);
+      t.mock.method(f.rec.pages, 'update', () => {});
+      t.mock.method(f.rec, 'labelVideo', () => {});
+      const drive = onDrive(t, how);
+      const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
+      if (outcome === 'exported') f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+      else f.rec.deliveryFailed('session-a', 'file_failed');
+      drive.change();
+      await tick(30);
+      free();
+      await until(() => typesIn(dir).length, 2000, 'the event');
+      await tick(50);
+      assert.deepEqual(typesIn(dir), [outcome]);
+      if (outcome === 'exported') assert.ok(fs.readFileSync(summary, 'utf8').includes(f.read().export.player_url));
+    });
+  }
+
+  test('the first words of a call are added on a drive that ' + how, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    const started = Date.parse(f.read().started_at);
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', src: 'them', ts: started + 45000, start: started + 40000, end: started + 45000, text: 'later words' });
+    f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+    f.replies.label = { named: true, indexed: true, sceneIndexed: true };
+    const drive = onDrive(t, how);
+    let asked = false;
+    const make = f.rec.newClient;
+    f.rec.newClient = key => ({ ...make(key), videoWords: async (collection, videoId, guard) => {
+      guard();
+      asked = true;
+      drive.change();
+      return [{ word: 'FIRST', start: 1, end: 2 }, { word: 'words.', start: 2, end: 3 }];
+    } });
+    t.mock.method(f.rec.pages, 'update', () => {});
+    await f.rec.review(id, { open: false, spend: false });
+    await until(() => asked && !f.rec.headFills.size, 3000, 'the first words');
+    for (const name of ['events.jsonl', 'transcript.md']) assert.match(contents(dir)[name], /FIRST words/, name);
+    assert.equal(f.read().transcript_head.lines, 1);
+  });
+
+  for (const step of ['export', 'render']) {
+    test('a call opened while its recording is mixed gets its link after a relaunch, with nothing asked twice, on a drive that ' + how + ' as the ' + step + ' is answered', async t => {
+      const f = fixture(t);
+      talk(path.dirname(f.info));
+      t.mock.method(f.rec.pages, 'update', () => {});
+      const drive = onDrive(t, how);
+      f.replies.lookup = { ready: false, streams: [{ id: 'mic', side: 'me' }] };
+      const answer = f.replies[step];
+      f.replies[step] = () => { drive.change(); return answer; };
+      await f.rec.review(id, { open: false, spend: false });
+      await f.rec.shutdown();
+      f.replies[step] = answer;
+      f.replies.renderStatus = { status: 'done', streamUrl: stream };
+      const next = f.make();
+      for (let i = 0; i < 3 && f.read().export.status !== 'ready'; i++) await f.step(next);
+      assert.equal(f.read().export.status, 'ready');
+      assert.ok(f.read().export.player_url);
+      assert.equal(f.read().media_pending, undefined);
+      assert.deepEqual(f.writes(), exportsAndRender);
+    });
+  }
+}
+
+for (const step of ['export', 'render']) {
+  test('the answer to a paid ' + step + ' that comes while the drive is away is kept for the next launch', async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info);
+    talk(dir);
+    t.mock.method(f.rec.pages, 'update', () => {});
+    f.replies.lookup = { ready: false, streams: [{ id: 'mic', side: 'me' }] };
+    const answer = f.replies[step];
+    f.replies[step] = () => { fs.renameSync(dir, dir + '-away'); return answer; };
+    assert.equal((await f.rec.review(id, { open: false, spend: false })).ok, false);
+    await f.rec.shutdown();
+    fs.renameSync(dir + '-away', dir);
+    assert.ok(f.read().media_pending);
+    f.replies[step] = answer;
+    f.replies.renderStatus = { status: 'done', streamUrl: stream };
+    const next = f.make();
+    for (let i = 0; i < 3 && f.read().export.status !== 'ready'; i++) await f.step(next);
+    assert.equal(f.read().export.status, 'ready');
+    assert.equal(f.read().media_pending, undefined);
+    assert.deepEqual(f.writes(), exportsAndRender);
+  });
+}
+
+for (const outcome of ['exported', 'export_failed']) {
+  test('the ' + outcome + ' event that Quit cut off is written at the next launch, once', async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+    fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+    f.rec.sessions.set('session-a', id);
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
+    if (outcome === 'exported') f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    else f.rec.deliveryFailed('session-a', 'file_failed');
+    await f.rec.shutdown();
+    free();
+    assert.deepEqual(typesIn(dir), []);
+    for (let launch = 0; launch < 2; launch++) {
+      const next = f.make();
+      t.mock.method(next.pages, 'update', () => {});
+      t.mock.method(next, 'labelVideo', () => {});
+      next.resumeExportPolls();
+      await until(() => typesIn(dir).length, 2000, 'the event');
+      await tick(30);
+      assert.deepEqual(typesIn(dir), [outcome]);
+      assert.equal(next.owed(id, f.read()), null);
+      if (outcome === 'exported') assert.ok(fs.readFileSync(summary, 'utf8').includes(f.read().export.player_url));
+      await next.shutdown();
+    }
+  });
+}
+
+/** A recording that comes while events.jsonl is held. */
+function heldEvent(t) {
+  const f = fixture(t);
+  const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+  fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+  f.rec.sessions.set('session-a', id);
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
+  f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+  const relaunch = () => {
+    const next = f.make();
+    t.mock.method(next.pages, 'update', () => {});
+    t.mock.method(next, 'labelVideo', () => {});
+    next.resumeExportPolls();
+    return next;
+  };
+  return { f, dir, summary, free, relaunch };
+}
+
+for (const eventToo of [true, false]) {
+  test('a link that was written, and then removed by hand, stays removed at the next launch' + (eventToo ? '' : ', also when the event is still owed'), async t => {
+    const { f, dir, summary, free, relaunch } = heldEvent(t);
+    assert.ok(fs.readFileSync(summary, 'utf8').includes(f.read().export.player_url), 'the link does not wait for the event');
+    if (eventToo) {
+      free();
+      await until(() => typesIn(dir).length, 2000, 'the event');
+      await tick(5);
+      assert.equal(f.rec.owed(id, f.read()), null);
+    }
+    const edited = '# Mine\n**Duration:** 2 minutes\n';
+    fs.writeFileSync(summary, edited);
+    await f.rec.shutdown();
+    free();
+    const next = relaunch();
+    await until(() => typesIn(dir).length, 2000, 'the event');
+    await tick(30);
+    assert.deepEqual(typesIn(dir), ['exported']);
+    assert.equal(fs.readFileSync(summary, 'utf8'), edited);
+    await next.shutdown();
+  });
+}
+
+for (const [name, line, kept] of [
+  ["Call.md's own waiting line gets the link", '**Recording:** being prepared on VideoDB\n', false],
+  ['a summary without a recording line gets the link', '', false],
+  ['a finished link stays', '**Recording:** [Watch the recording](https://console.videodb.io/player/other)\n', true],
+  ["a person's own recording line stays", '**Recording:** on the team drive\n', true],
+]) {
+  test('at the next launch, for a call that is owed its link: ' + name, async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+    fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const free = holdFile(t, summary, 'written');
+    f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    await f.rec.shutdown();
+    free();
+    assert.equal(f.rec.owed(id, f.read())?.link, true);
+    const text = `# Existing\n**Duration:** 2 minutes\n${line}\nMy notes.\n`;
+    fs.writeFileSync(summary, text);
+    const next = f.make();
+    t.mock.method(next.pages, 'update', () => {});
+    t.mock.method(next, 'labelVideo', () => {});
+    next.resumeExportPolls();
+    await until(() => !next.owed(id, f.read()), 2000, 'the note to be cleared');
+    assert.equal(fs.readFileSync(summary, 'utf8'), kept ? text
+      : `# Existing\n**Duration:** 2 minutes\n**Recording:** [Watch the recording](${f.read().export.player_url})\n\nMy notes.\n`);
+    await next.shutdown();
+  });
+}
+
+for (const held of [false, true]) {
+  test("a person's own recording line stays when the link comes" + (held ? ', also after a wait for a held summary' : ''), async t => {
+    const f = fixture(t);
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    const mine = '# Existing\n**Duration:** 2 minutes\n**Recording:** on the team drive\n';
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+    fs.writeFileSync(summary, held ? '# Existing\n**Duration:** 2 minutes\n**Recording:** being prepared on VideoDB\n' : mine);
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const free = held && holdFile(t, summary, 'written');
+    f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    if (held) {
+      assert.equal(f.rec.owed(id, f.read())?.link, true);
+      fs.writeFileSync(summary, mine);
+      free();
+    }
+    await until(() => !f.rec.owed(id, f.read()), 2000, 'the link step');
+    await tick(30);
+    assert.equal(fs.readFileSync(summary, 'utf8'), mine);
+    await f.rec.shutdown();
+  });
+}
+
+test('the wait for a recording that runs out never fails another call in the folder, which gets its own wait', async t => {
+  const f = fixture(t);
+  Object.assign(f.rec.t, { exportFastMs: 5, exportSlowMs: 200, exportGiveUpMs: 1 });
+  fs.writeFileSync(path.join(path.dirname(f.info), 'events.jsonl'), '');
+  let taken, looks = 0;
+  f.replies.lookup = () => {
+    looks++;
+    taken ||= takeFolder(f, 'later');
+    return { ready: false, status: 'pending', streams: [] };
+  };
+  t.mock.method(f.rec, 'mixStep', () => ({ status: 'pending' }));
+  f.rec.pollExport(id);
+  await until(() => taken, 3000, 'the other call');
+  await tick(60);
+  assert.equal(f.read().export.status, 'pending');
+  assert.deepEqual(typesIn(path.dirname(f.info)), []);
+  await until(() => f.read().export.status === 'failed', 3000, 'the end of its own wait');
+  assert.deepEqual(typesIn(path.dirname(f.info)), ['export_failed']);
+  assert.ok(looks > 1);
+});
+
+test('a video save resumed at launch that runs out never fails the save of another call in the folder', async t => {
+  const f = fixture(t, true);
+  delete f.rec.saveVideo;
+  Object.assign(f.rec.t, { exportFastMs: 200, saveVideoWaitMs: 1 });
+  t.mock.method(f.rec.pages, 'update', () => {});
+  const original = f.read();
+  let base;
+  f.replies.download = () => {
+    fs.renameSync(path.dirname(f.info), path.dirname(f.info) + '-original');
+    store.writeJson(f.info, { ...anotherStart(original), title: 'B' });
+    base = fs.readFileSync(f.info, 'utf8');
+    return pending('first-call');
+  };
+  f.rec.resumeExportPolls();
+  await until(() => base && !f.rec.savePolls.size, 3000, 'the end of the save');
+  await tick(30);
+  assert.equal(fs.readFileSync(f.info, 'utf8'), base);
+});
+
+
+test('an event that cannot be read back is written once, and the log says so once, without a title or a path', async t => {
+  const f = fixture(t);
+  const dir = path.dirname(f.info), events = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(events, '');
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  const logged = t.mock.method(f.rec, 'log', () => {});
+  const { openSync } = fs;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === events && flags === 'r') throw Object.assign(new Error('unreadable ' + events), { code: 'EACCES' });
+    return openSync(file, flags, ...args);
+  });
+  f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+  await until(() => typesIn(dir).length, 2000, 'the event');
+  await tick(50);
+  assert.deepEqual(typesIn(dir), ['exported']);
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments).filter(([, message]) => /read back/.test(message)),
+    [['warn', 'an event was written but could not be read back', { event: 'exported' }]]);
+  await f.rec.shutdown();
+});
+
+test('another recording in the folder of a call that is owed its event gets nothing at the next launch', async t => {
+  const { f, dir, free, relaunch } = heldEvent(t);
+  await f.rec.shutdown();
+  free();
+  assert.equal(f.rec.owed(id, f.read())?.event, true);
+  takeFolder(f, 'later');
+  const next = relaunch();
+  await tick(50);
+  assert.deepEqual(typesIn(dir), []);
+  await next.shutdown();
+});
+
+test('signing in again while an event waits does not write it twice', async t => {
+  const f = fixture(t);
+  const dir = path.dirname(f.info);
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
+  f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+  f.rec.resumeExportPolls();
+  await tick(30);
+  free();
+  await until(() => typesIn(dir).length, 2000, 'the event');
+  await tick(100);
+  assert.deepEqual(typesIn(dir), ['exported']);
+});
+
+test('a call whose folder was renamed by hand opens and gets its recording', async t => {
+  const f = fixture(t);
+  const dir = path.dirname(f.info), renamed = id + '-renamed';
+  fs.renameSync(dir, path.join(path.dirname(dir), renamed));
+  f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+  t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  assert.equal((await f.rec.review(renamed, { open: false, spend: false })).ok, true);
+  assert.equal(store.readJson(path.join(path.dirname(dir), renamed, 'info.json')).export.status, 'ready');
+  assert.equal(fs.existsSync(dir), false);
+});

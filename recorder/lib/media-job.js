@@ -93,12 +93,13 @@ class MediaJob {
     this.generation = recorder.balanceAccount;
   }
 
-  // An export check started by Review can outlive the review wait. Even a
-  // byte-for-byte copy in a new directory belongs to a different review.
+  // An export check started by Review can outlive the review wait. Another
+  // call in the folder gets nothing of it. A folder that can't be reached now,
+  // as on a drive that was taken out, is not another call: the reply is kept.
   readForCommit() {
     if (!this.origin) return store.readJson(this.file);
     const info = this.origin.read();
-    if (!info) throw new MediaPaused();
+    if (!info && (this.rec.deletes?.state(this.id) || store.readJson(this.file))) throw new MediaPaused();
     return info === store.READ_BUSY ? null : info;
   }
 
@@ -241,7 +242,14 @@ class MediaJob {
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
-      const info = this.readForCommit();
+      let info;
+      try {
+        info = this.readForCommit();
+      } catch (error) {
+        // The reply may be paid for: the call takes it up wherever its folder is opened next. A deleted call never does.
+        if (!backedUp && !this.rec.deletes?.state(this.id)) try { receipt.write(next); } catch { /* kept in memory */ }
+        throw error;
+      }
       if (info && revision(info) !== this.expected) throw new MediaPaused();
       if (info) {
         const changedWait = Boolean(info.export?.status_check) !== Boolean(next.status_check);

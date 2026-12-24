@@ -21,6 +21,7 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 | Opened after the plugin was uninstalled | "Call.md was removed from Claude Code. Reinstall the plugin to use it." Then it quits | `boot.test.mjs` | macOS only (.app bundle) |
 | Another program asks Call.md.app to run its code (arguments, Node.js variables or switches) | Refused (starter check, fuses off). A program that already runs as the user is not stopped: it can change the plugin's files | `boot.test.mjs`, `runtime.test.mjs` | macOS only (.app bundle) |
 | Install fails (offline, proxy, disk full, damaged npm cache) | The cause and "tries again within the hour"; no new download until then; ensure or doctor try again at once | `install.test.mjs`, `runtime.test.mjs` | Same |
+| Windows without the Microsoft Visual C++ Redistributable, where Electron's own unpacker does not load | The installer downloads Electron, checks it against the installed package's checksums and unpacks it with Windows' own tar. If that fails too: "Windows could not unpack Electron. Install the Microsoft Visual C++ Redistributable (x64)" | `electron-fallback.test.mjs` | Windows plugin only |
 | A download stalls | That step stops after 3 minutes with no progress and names the download | `install.test.mjs`, `runtime.test.mjs` | Same |
 | HTTPS_PROXY set | npm, Electron and the capture program all download through it | `runtime.test.mjs` | Same |
 | Node older than 22.12 | One line for the user; nothing downloaded | `install.test.mjs` | Same |

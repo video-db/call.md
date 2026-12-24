@@ -1073,8 +1073,11 @@ test('a held transcript is waited for, never taken for a call without speech', a
 
 test('a transcript that cannot be read at all fails the summary, so it can be tried again', async t => {
   const { rec, id, dir, calls, state } = fixture(t);
-  fs.rmSync(path.join(dir, 'events.jsonl'));
-  fs.mkdirSync(path.join(dir, 'events.jsonl'));
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === path.join(dir, 'events.jsonl')) throw Object.assign(new Error('a folder'), { code: 'EISDIR' });
+    return read(file, ...args);
+  });
   await rec.summarizeMeeting(id);
   assert.deepEqual([state().status, state().reason, calls()], ['failed', 'error', 0]);
 });
@@ -1202,7 +1205,8 @@ test('a launch removes the private temps an earlier run left in a call, and noth
   const fresh = put('.callmd-0b7f3c1e-1111-4222-8333-444455558888.tmp');
   const other = put('notes.tmp', old);
   const linked = '.callmd-0b7f3c1e-1111-4222-8333-444455559999.tmp';
-  fs.symlinkSync(path.join(dir, other), path.join(dir, linked));
+  fs.mkdirSync(path.join(dir, 'elsewhere'));
+  fs.symlinkSync(path.join(dir, 'elsewhere'), path.join(dir, linked), 'junction'); // Windows needs special rights for a link to a file
   // One that is still held does not keep the other.
   const unlink = fs.unlinkSync;
   let held = left[0];
@@ -1256,8 +1260,10 @@ test('an event is appended to the file that has the name now, and lost only with
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
     const fd = open(file, flags, ...args);
     if (file === events && flags === 'a' && replace-- > 0) {
-      fs.copyFileSync(events, events + '.copy');
-      fs.renameSync(events + '.copy', events);
+      // The open file moves away and a copy takes its name. Windows refuses a rename over an open file.
+      const away = events + '.away-' + replace;
+      fs.renameSync(events, away);
+      fs.copyFileSync(away, events);
     }
     return fd;
   });

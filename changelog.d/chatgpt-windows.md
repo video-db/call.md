@@ -1,0 +1,1 @@
+- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.

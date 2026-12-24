@@ -2325,6 +2325,65 @@ test('Other profile refuses Delete through direct clip and label dispatch, reply
   assert.equal((await other.start(f.id, true)).ok, true);
 });
 
+test('Delete closes every file descriptor before moving a file or directory', async t => {
+  const f = deleteFixture(t);
+  const native = require('../lib/delete-move');
+  const local = require('../lib/delete-local');
+  const { openSync, closeSync } = fs;
+  const open = new Map();
+  const moves = [];
+  const leaks = [];
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    open.set(fd, path.resolve(file));
+    return fd;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    closeSync(fd);
+    open.delete(fd);
+  });
+
+  // macOS allows renaming a directory containing an open file. Simulate
+  // the Windows refusal and retain the evidence even if a retry succeeds.
+  const watch = (api, method) => {
+    const move = api[method];
+    t.mock.method(api, method, (from, to, ...args) => {
+      for (const endpoint of [path.resolve(from), path.resolve(to)]) {
+        for (const file of open.values()) {
+          if (file === endpoint || file.startsWith(endpoint + path.sep)) {
+            leaks.push({ from, to, file });
+            throw Object.assign(new Error('Open handle during rename'), { code: 'EPERM' });
+          }
+        }
+      }
+      const result = move(from, to, ...args);
+      moves.push({ from, to });
+      return result;
+    });
+  };
+  watch(native, 'exclusive');
+  watch(local, 'exclusiveMove');
+  watch(fs, 'renameSync');
+
+  // Recover a pre-dispatch crash, then confirm again and finish normally.
+  crashDelete(f, 'isolated');
+  await relaunchDelete(f);
+  assert.deepEqual(leaks, []);
+  assert.ok(fs.existsSync(f.info));
+  const reply = await f.rec.deletes.start(f.id, true);
+  assert.deepEqual(leaks, []);
+  assert.deepEqual(reply, { ok: true, accepted: true });
+  assert.equal(open.size, 0);
+  assert.ok(moves.some(m => m.from === f.tomb && m.to === f.dir));
+  assert.ok(moves.some(m => m.from === f.dir && m.to === f.tomb));
+  assert.ok(moves.some(m => m.to === path.join(f.dir, '.callmd-deleting')));
+  assert.ok(moves.filter(m => m.to === f.journal).length >= 2);
+  assert.ok(moves.some(m => m.to === f.rec.paths.index));
+  for (const kind of ['rollback', 'finish']) {
+    assert.ok(moves.some(m => m.from === f.journal && m.to === f.journal + '.' + kind));
+  }
+});
+
 test('Windows marker and receipt collisions preserve both files and reconcile landed EPERM', t => {
   const f = deleteFixture(t);
   const native = require('../lib/delete-move');

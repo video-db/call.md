@@ -134,7 +134,12 @@ test('Stop, Cancel and the speaker restore action each send a single command', a
       assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'stop')), [{ type: 'stop' }]);
     }
   }
-  await page.locator('#speaker').click();
+  const speaker = page.locator('#speaker');
+  const name = await speaker.getAttribute('aria-label');
+  assert.match(name, /audio is off|audio off/i);
+  assert.equal(await speaker.getAttribute('data-tip'), name);
+  assert.equal(await speaker.getAttribute('aria-pressed'), null);
+  await speaker.click();
   assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'mute')), [{ type: 'mute', side: 'them', muted: false }]);
 });
 
@@ -2106,6 +2111,7 @@ test('restoring audio elsewhere retires the frozen speaker and cancels queued ac
       }
     }
     if (action !== 'live') {
+      assert.equal(await page.locator('#speaker').getAttribute('aria-label'), null);
       assert.ok(await page.evaluate(() => [speakerBtn, askBtn, peopleBtn, chScreen].every(b =>
         b.inert && b.ariaHidden === 'true' && !b.dataset.tip && getComputedStyle(b).pointerEvents === 'none')));
     }

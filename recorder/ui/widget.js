@@ -38,6 +38,7 @@ let askMarkOf = undefined; // the assistant whose mark Ask shows (null: the spar
 const statusEl = $('status');
 const timeEl = $('time');
 const speakerBtn = $('speaker');
+const speakerTip = speakerBtn.getAttribute('aria-label');
 const panel = $('panel');
 const txBox = $('tx'); // the live transcript's panel, between the bar and the panel above it
 let txOn = false; // the transcript's panel shows
@@ -301,7 +302,11 @@ function renderBar(now) {
   chMe.setAttribute('aria-pressed', String(micOff));
   const spkOff = isLive && Boolean(muted.them);
   if (!frozenWidths) speakerBtn.hidden = !spkOff;
-  if (spkOff) setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
+  if (spkOff) setTip(speakerBtn, speakerTip);
+  else {
+    delete speakerBtn.dataset.tip;
+    speakerBtn.removeAttribute('aria-label');
+  }
   expandBtn.classList.toggle('warning', spkOff);
   // The People button: during a call with speaker names, how many there are; it opens their list.
   const people = isLive && state.names ? state.people || [] : [];

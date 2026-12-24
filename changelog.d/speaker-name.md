@@ -1,0 +1,1 @@
+- Screen readers now describe how the speaker button restores computer audio.

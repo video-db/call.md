@@ -33,3 +33,18 @@ if (env.SIM_FAIL_RENAME_FROM || env.SIM_FAIL_RENAME_TO || env.SIM_KILL_RENAME_TO
     return rename.apply(this, arguments);
   };
 }
+
+// SIM_ADDON=ok|broken: a stand-in disk addon (test/sim/disk-addons.mjs) loads as the real one for a Mac would, or not at all.
+if (env.SIM_ADDON) {
+  const refuse = (code) => Object.assign(new Error(`callmd-disk-addon: ${code} (0)`), { code, system: 0 });
+  process.dlopen = (mod) => {
+    if (env.SIM_ADDON !== 'ok') throw new Error('dlopen: no suitable image found');
+    mod.exports.moveExclusive = (from, to, who) => {
+      if (typeof from !== 'string' || typeof to !== 'string' || !who) throw refuse('EINVAL');
+      const st = fs.lstatSync(from, { bigint: true });
+      if (st.isSymbolicLink() || (st.isFile() && st.nlink > 1n) || st.dev !== who.dev || st.ino !== who.ino) throw refuse('ECHANGED');
+      if (fs.lstatSync(to, { throwIfNoEntry: false })) throw refuse('EEXIST');
+      fs.renameSync(from, to);
+    };
+  };
+}

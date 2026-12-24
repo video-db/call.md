@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { extensionLine } from './build-mcpb.mjs';
 import { assemble, sha256Of, APP_ICON } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
-import { checkProduct, stageAddon } from './lib/disk-package.mjs';
+import { checkProduct, openInstaller, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
 import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
@@ -215,7 +215,11 @@ async function main(args) {
     }
     const packedApp = path.join(unpacked, 'resources', 'app');
     checkProduct({ dir: unpacked, appDir: packedApp, key, release: release.RELEASE });
-    say('   the disk addon is the pinned one; it still has to be used on Windows itself before a release');
+    const { getPath7za } = require(path.join(BUILDER_TOOLS, 'node_modules/app-builder-lib/out/toolsets/7zip.js'));
+    const inside = path.join(work, 'inside');
+    fs.mkdirSync(paths.userPath(inside));
+    checkProduct({ ...openInstaller({ exe: built, to: inside, sevenZip: await getPath7za(), run }), key, release: release.RELEASE });
+    say('   the disk addon is the pinned one, in the app and in the finished installer; it still has to be used on Windows itself before a release');
     fs.mkdirSync(paths.userPath(out), { recursive: true });
     const exe = path.join(out, installerName(PLUGIN_VERSION));
     fs.rmSync(paths.userPath(exe), { force: true });

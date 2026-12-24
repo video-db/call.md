@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { IN_APP, checkArchiveNames, checkProduct, checkSourceTree, machineOf, probeAddon, probeSteps, stageAddon } from '../scripts/lib/disk-package.mjs';
+import { IN_APP, checkArchiveNames, checkProduct, checkSourceTree, machineOf, openInstaller, probeAddon, probeSteps, stageAddon } from '../scripts/lib/disk-package.mjs';
 import { buildTwice, checkSources, checkToolchain, newestGlibc, openPins, readRecipe, sourceSums } from '../scripts/build-disk-native.mjs';
 import { PLUGIN_PARTS, RELEASE_ONLY, codeToSign } from '../scripts/build-standalone.mjs';
 import { KEYS, program, putAddons, sha256 } from './sim/disk-addons.mjs';
@@ -143,13 +143,70 @@ test('correctly pinned bytes that cannot load stop the build', { skip: !TARGETS[
 
 test('every build stages and checks the addon, and none of its tools ship', () => {
   assert.ok(!PLUGIN_PARTS.some((part) => part.startsWith('native')), 'the four builds stay out of the plugin copy');
-  for (const file of ['scripts/build-disk-native.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs']) assert.ok(RELEASE_ONLY.has(file), file);
+  for (const file of ['scripts/build-disk-native.mjs', 'scripts/lib/disk-package.mjs']) assert.ok(RELEASE_ONLY.has(file), file);
   const text = (f) => fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
   for (const f of ['build-standalone.mjs', 'build-windows.mjs', 'build-linux.mjs']) {
     assert.match(text(f), /\n {4}stageAddon\(\{ root: PLUGIN_ROOT, release: release\.RELEASE, key, appDir \}\);/, f);
     assert.match(text(f), /\n {4}checkProduct\(/, f);
   }
+  assert.match(text('build-windows.mjs'), /checkProduct\(\{ \.\.\.openInstaller\(\{ exe: built,/, 'the finished installer too');
+  assert.match(text('build-linux.mjs'), /'--extract', built, inside\][\s\S]*checkProduct\(\{ dir: inside,[\s\S]*probeAddon\([\s\S]*copyFileSync\(built,/, 'and the finished package');
   assert.match(text('publish-update.mjs'), /checkArchiveNames\([\s\S]*ditto[\s\S]*checkProduct\(/);
+});
+
+test('no command that ships with the app needs a script that does not', () => {
+  const seen = new Set(fs.readdirSync(path.join(ROOT, 'scripts')).filter((f) => f.endsWith('.mjs')).map((f) => `scripts/${f}`).filter((f) => !RELEASE_ONLY.has(f)));
+  for (const file of seen) {
+    for (const [, to] of fs.readFileSync(path.join(ROOT, file), 'utf8').matchAll(/(?:from\s+|import\(|require\(|URL\()'(\.[^']+\.[cm]?js)'/g)) {
+      const target = path.posix.join(path.posix.dirname(file), to);
+      assert.ok(!RELEASE_ONLY.has(target), `${file} needs ${target}`);
+      if (target.startsWith('scripts/')) seen.add(target);
+    }
+  }
+  for (const f of ['scripts/install-runtime.mjs', 'scripts/lib/disk-runtime.mjs', 'scripts/lib/disk-probe.cjs']) assert.ok(seen.has(f), f);
+});
+
+test('a finished Windows installer is unpacked in both layers, each checked by its names first', () => {
+  const p = product('win32-x64');
+  const open = (lists, files = () => {}) => {
+    const ran = [];
+    const run = (cmd, args) => {
+      assert.equal(cmd, '/7za');
+      const archive = path.basename(args.at(-1));
+      ran.push(`${args[0]} ${archive}`);
+      if (args[0] === 'l') return lists[archive].map((n) => `Path = ${n}\r\nSize = 1\r\n`).join('\r\n');
+      const dir = args.find((a) => a.startsWith('-o')).slice(2);
+      if (archive === 'setup.exe') {
+        fs.mkdirSync(path.join(dir, '$PLUGINSDIR'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '$PLUGINSDIR', 'app-64.7z'), '7z');
+        files(dir);
+      } else fs.cpSync(p.dir, dir, { recursive: true });
+      return '';
+    };
+    const opened = openInstaller({ exe: '/x/setup.exe', to: tmp(), sevenZip: '/7za', run });
+    return { ran, check: () => checkProduct({ ...opened, key: p.key, release: p.release }) };
+  };
+  const outer = ['$PLUGINSDIR/System.dll', '$PLUGINSDIR/app-64.7z'];
+  const inner = ['resources', 'resources/app'];
+  const good = open({ 'setup.exe': outer, 'app-64.7z': inner });
+  good.check();
+  assert.deepEqual(good.ran, ['l setup.exe', 'x setup.exe', 'l app-64.7z', 'x app-64.7z']);
+  assert.throws(open({ 'setup.exe': outer, 'app-64.7z': inner }, (dir) => fs.writeFileSync(path.join(dir, 'callmd_disk.node'), program('win32-x64'))).check, /a second disk addon/, 'beside the app');
+  assert.throws(() => open({ 'setup.exe': [...outer, '$PLUGINSDIR/app-arm64.7z'], 'app-64.7z': inner }), /2 app archives/);
+  assert.throws(() => open({ 'setup.exe': ['$PLUGINSDIR/System.dll'] }), /0 app archives/);
+  assert.throws(() => open({ 'setup.exe': outer, 'app-64.7z': [...inner, 'Resources/app'] }), /twice/);
+  assert.throws(() => open({ 'setup.exe': [] }), /lists no files/);
+});
+
+test('a finished Debian package gives every path in it once, links by their own name', async () => {
+  const { linuxPackageNames } = await import('../scripts/build-linux.mjs');
+  const entry = (mode, name) => `${mode} root/root         0 2026-01-01 12:00 ${name}`;
+  const names = linuxPackageNames([entry('drwxr-xr-x', './'), entry('-rw-r--r--', './opt/Call.md/a b -> c'), entry('lrwxrwxrwx', './usr/bin/x -> /opt/Call.md/x'), ''].join('\n'));
+  assert.deepEqual(names, ['./', './opt/Call.md/a b -> c', './usr/bin/x']);
+  checkArchiveNames(names);
+  const twice = entry('-rw-r--r--', './opt/Call.md/resources/app/runtime/native/callmd_disk.node');
+  assert.throws(() => checkArchiveNames(linuxPackageNames([twice, twice].join('\n'))), /twice/);
+  assert.throws(() => linuxPackageNames('dpkg-deb: something else'), /Unreadable/);
 });
 
 test('signing the app leaves the pinned addon alone, and signs it like the rest when it changed', () => {

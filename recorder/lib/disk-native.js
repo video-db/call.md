@@ -90,6 +90,16 @@ function inspect(runtimeDir, expected) {
   }
 }
 
+/**
+ * How the addon in a runtime folder is, without loading it: 'ok', 'missing', 'digest' (not the pinned file),
+ * or 'unpinned' when this release has none for this computer. Never throws, never writes.
+ */
+function check({ runtimeDir, release = require('./release.json'), platform = process.platform, arch = process.arch }) {
+  const pin = diskPin(release);
+  const target = pin && Object.hasOwn(TARGETS, `${platform}-${arch}`) ? pin.targets[`${platform}-${arch}`] : null;
+  return target && target.sha256 ? inspect(runtimeDir, target.sha256).reason || 'ok' : 'unpinned';
+}
+
 /** Exactly the platform's operations, each refusing arguments it cannot use, without touching the disk. */
 function capable(exported, platform) {
   if (!exported || typeof exported !== 'object') return false;
@@ -149,4 +159,4 @@ function load({ runtimeDir, release = require('./release.json'), skip = [], ente
   }
 }
 
-module.exports = { ADDON, NAPI_VERSION, REASONS, TARGETS, diskPin, load, operations };
+module.exports = { ADDON, NAPI_VERSION, REASONS, TARGETS, check, diskPin, load, operations };

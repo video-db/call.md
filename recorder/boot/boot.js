@@ -80,10 +80,22 @@ function pinnedCapture(recorderDir, readFile = fs.readFileSync) {
   }
 }
 
+/** What the disk addon pinned by this recorder adds to its runtime's identity, or '': the same text as diskIdentity in lib/release.js. */
+function pinnedDisk(recorderDir, readFile = fs.readFileSync) {
+  try {
+    const pin = JSON.parse(readFile(path.join(recorderDir, 'lib', 'release.json'), 'utf8')).disk;
+    const target = pin && pin.targets && pin.targets[`${process.platform}-${process.arch}`];
+    const fine = target && /^\d+\.\d+\.\d+$/.test(pin.version) && typeof target.sha256 === 'string' && /^[0-9a-f]{64}$/.test(target.sha256);
+    return fine ? `\ndisk ${pin.version} ${target.sha256}` : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * The runtime folder (the recorder's node_modules) inside the data folder: the one launch.json
- * names, else the one this recorder's package-lock.json and pinned capture program ask for
- * (runtimeDirFor in scripts/lib/common.mjs), else the newest one installed. null when none is installed.
+ * names, else the one this recorder's package-lock.json and pinned programs ask for, its latest
+ * repair first (runtimeDirFor in scripts/lib/common.mjs), else the newest one installed. null when none is installed.
  */
 function runtimeFor(dataDir, main, named, deps = {}) {
   const readFile = deps.readFile || fs.readFileSync;
@@ -115,24 +127,28 @@ function runtimeFor(dataDir, main, named, deps = {}) {
     const r = ok(path.resolve(named));
     if (r) return r;
   }
-  try {
-    const hash = crypto
-      .createHash('sha256')
-      .update(readFile(path.join(path.dirname(main), 'package-lock.json')))
-      .update(pinnedCapture(path.dirname(main), readFile))
-      .digest('hex');
-    const r = ok(path.join(runtimes, hash.slice(0, 16)));
-    if (r && marker(r).lock_sha256 === hash) return r;
-  } catch {
-    // no package-lock.json beside it
-  }
-  let best = null;
   let names = [];
   try {
     names = readdir(userPath(runtimes));
   } catch {
     names = [];
   }
+  try {
+    const hash = crypto
+      .createHash('sha256')
+      .update(readFile(path.join(path.dirname(main), 'package-lock.json')))
+      .update(pinnedCapture(path.dirname(main), readFile))
+      .update(pinnedDisk(path.dirname(main), readFile))
+      .digest('hex');
+    const nth = (name) => (name === hash.slice(0, 16) ? 1 : name.startsWith(`${hash.slice(0, 16)}.`) && /^\d+$/.test(name.slice(17)) ? Number(name.slice(17)) : 0);
+    for (const name of names.filter(nth).sort((a, b) => nth(b) - nth(a))) {
+      const r = ok(path.join(runtimes, name));
+      if (r && marker(r).lock_sha256 === hash) return r;
+    }
+  } catch {
+    // no package-lock.json beside it
+  }
+  let best = null;
   for (const name of names) {
     const r = ok(path.join(runtimes, name));
     const at = r ? Date.parse(marker(r).installed_at) || 0 : -1;
@@ -245,4 +261,4 @@ if (process.type === 'browser') {
   }
 }
 
-module.exports = { planStart, readConfig, runtimeFor, pinnedCapture, newestMain, pluginCache, CONFIG, REMOVED_MESSAGE, NOT_READY_MESSAGE };
+module.exports = { planStart, readConfig, runtimeFor, pinnedCapture, pinnedDisk, newestMain, pluginCache, CONFIG, REMOVED_MESSAGE, NOT_READY_MESSAGE };

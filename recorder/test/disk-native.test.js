@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { ADDON, REASONS, TARGETS, diskPin, load, operations } = require('../lib/disk-native');
+const { ADDON, REASONS, TARGETS, check, diskPin, load, operations } = require('../lib/disk-native');
 
 const RELEASE = require('../lib/release.json');
 const LOADER = path.join(__dirname, '..', 'lib', 'disk-native.js');
@@ -141,10 +141,24 @@ test('in a plain Node process, damaged bytes with a matching pin give "load" and
   assert.equal(run(runtime(Buffer.from('else')), good).stdout, 'unavailable digest null\n');
 });
 
-test('nothing in the app or the command line needs the addon yet', () => {
+test('a health check reads the file and never loads or changes it', () => {
+  const at = (options) => check({ ...HERE, release: good, ...options });
+  const dir = runtime(Buffer.from('else'));
+  assert.equal(at({ runtimeDir: runtime() }), 'ok');
+  assert.equal(at({ runtimeDir: runtime(null) }), 'missing');
+  assert.equal(at({ runtimeDir: path.join(dir, 'gone') }), 'missing');
+  assert.equal(at({ runtimeDir: dir }), 'digest');
+  assert.equal(fs.readFileSync(path.join(dir, ADDON), 'utf8'), 'else');
+  for (const release of [{}, pinnedTo(null)]) assert.equal(at({ runtimeDir: dir, release }), 'unpinned');
+  assert.equal(at({ runtimeDir: dir, platform: 'linux', arch: 'arm64' }), 'unpinned');
+});
+
+test('nothing in the app or the command line loads the addon yet', () => {
   const root = path.join(__dirname, '..', '..');
   const files = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
     .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f));
   const users = files.filter((f) => /disk-native(\.js)?['"]/.test(fs.readFileSync(path.join(root, f), 'utf8'))).map((f) => f.split(path.sep).join('/')).sort();
-  assert.deepEqual(users, ['scripts/build-disk-native.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs', 'scripts/release-preflight.mjs']);
+  assert.deepEqual(users, ['recorder/lib/release.js', 'scripts/build-disk-native.mjs', 'scripts/lib/common.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs', 'scripts/lib/disk-runtime.mjs', 'scripts/release-preflight.mjs']);
+  const loads = users.filter((f) => /\bload\b[^\n]*disk-native|diskNative\.load/.test(fs.readFileSync(path.join(root, f), 'utf8')));
+  assert.deepEqual(loads, ['scripts/lib/disk-probe.cjs'], 'only the check in a process of its own');
 });

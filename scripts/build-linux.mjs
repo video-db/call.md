@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { extensionLine } from './build-mcpb.mjs';
 import { assemble, sha256Of } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
-import { checkProduct, probeAddon, stageAddon } from './lib/disk-package.mjs';
+import { checkArchiveNames, checkProduct, probeAddon, stageAddon } from './lib/disk-package.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
 import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths, release } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
@@ -113,6 +113,15 @@ export function checkLinuxPackage(deb, run = runner(() => {})) {
     required.delete(name);
   }
   if (required.size) throw new Error(`Linux package listing missing: ${[...required].join(', ')}`);
+}
+
+/** Every path in the package, from the same listing. A link's target is left out. */
+export function linuxPackageNames(listing) {
+  return listing.split('\n').filter(Boolean).map((line) => {
+    const match = line.match(/^\S+\s+\S+\s+\d+\s+\S+\s+\S+\s(.+)$/);
+    if (!match) throw new Error(`Unreadable Linux package entry: ${line}`);
+    return line[0] === 'l' ? match[1].split(' -> ')[0] : match[1].split(' link to ')[0];
+  });
 }
 
 // dpkg keeps the modes of existing directories on upgrade. Keep the builder's
@@ -223,7 +232,14 @@ async function main(args) {
     }
     const packedApp = path.join(unpacked, 'resources', 'app');
     checkProduct({ dir: unpacked, appDir: packedApp, key, release: release.RELEASE });
-    probeAddon({ runtimeDir: path.join(packedApp, 'runtime'), key, release: release.RELEASE });
+    // The same in the finished package, unpacked as dpkg would, and used from there.
+    checkArchiveNames(linuxPackageNames(run('dpkg-deb', ['--contents', built], { env: { ...process.env, LC_ALL: 'C' } })));
+    const inside = path.join(work, 'inside');
+    fs.mkdirSync(paths.userPath(inside));
+    run('dpkg-deb', ['--extract', built, inside]);
+    const debApp = path.join(inside, 'opt', 'Call.md', 'resources', 'app');
+    checkProduct({ dir: inside, appDir: debApp, key, release: release.RELEASE });
+    probeAddon({ runtimeDir: path.join(debApp, 'runtime'), key, release: release.RELEASE });
     fs.mkdirSync(paths.userPath(out), { recursive: true });
     const deb = path.join(out, packageName(PLUGIN_VERSION));
     fs.rmSync(paths.userPath(deb), { force: true });

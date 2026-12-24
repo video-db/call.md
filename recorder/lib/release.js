@@ -37,6 +37,7 @@
 const fs = require('fs');
 const { userPath, isTestRun } = require('./paths');
 const path = require('path');
+const { diskPin } = require('./disk-native');
 
 const RELEASE = require('./release.json');
 
@@ -260,7 +261,17 @@ function captureIdentity({ pin = capturePin(), platform = process.platform, arch
   return mine ? `\ncapture ${mine.version} ${mine.checksum}` : '';
 }
 
-module.exports = { devServers, RELEASE, WINDOW_RECORDING, PLATFORMS, SERVER_SETS, SERVERS_FILE_ENV, SIGN_IN, servers, serverSet, serversFromFile, signInMode, oauthClientId, capturePin, pinFor, captureConfig, captureVersion, captureIdentity };
+/**
+ * What the pinned disk addon adds to a runtime's identity, or ''. The pin alone: a damaged or missing file
+ * is still the same runtime. boot/boot.js builds the same text on its own.
+ */
+function diskIdentity({ release = RELEASE, platform = process.platform, arch = process.arch } = {}) {
+  const pin = diskPin(release);
+  const target = pin && pin.targets[`${platform}-${arch}`];
+  return target && target.sha256 ? `\ndisk ${pin.version} ${target.sha256}` : '';
+}
+
+module.exports = { devServers, RELEASE, WINDOW_RECORDING, PLATFORMS, SERVER_SETS, SERVERS_FILE_ENV, SIGN_IN, servers, serverSet, serversFromFile, signInMode, oauthClientId, capturePin, pinFor, captureConfig, captureVersion, captureIdentity, diskIdentity };
 // SERVERS: the servers this copy runs against. OAUTH_CLIENT_ID: its client ID for Sign in with VideoDB.
 Object.defineProperties(module.exports, {
   SERVERS: { enumerable: true, get: activeServers },

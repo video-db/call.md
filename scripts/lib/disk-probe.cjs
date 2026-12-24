@@ -1,6 +1,6 @@
 'use strict';
 
-// Run by probeAddon (disk-package.mjs) in a process of its own, plain Node or an Electron utility
+// Run by probeAddon (disk-runtime.mjs) in a process of its own, plain Node or an Electron utility
 // process: loads the addon from a runtime folder as the app does, and uses every operation in an empty
 // folder. Prints one JSON answer. A refusal shows up as a missing step, never as a pass.
 //   node disk-probe.cjs <runtime folder> <release.json> <empty folder>

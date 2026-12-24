@@ -1,1 +1,1 @@
-- Delete now reports blocked requests and resumes interrupted cleanup after restart.
+- Delete finished calls from the Calls list and retry interrupted removals.

@@ -66,6 +66,31 @@ async function shot(page, name) {
   if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), omitBackground: true });
 }
 
+test('the bar keeps its saving look until a recording can start', async t => {
+  const page = await fixture(t);
+  // Without the spinning ring's own sub-pixel place, which is measured while it turns.
+  const look = () => page.evaluate(() => document.querySelector('#bar').outerHTML.replace(/--snap-[xy]: [^;]*;/g, ''));
+  await show(page, 'stopping', { elapsedMs: 0 });
+  const saving = await look();
+  // Saved, and its file is still being closed.
+  for (const extra of [{}, { blocked: true }]) {
+    await show(page, 'idle', { elapsedMs: 0, closing: true, ...extra });
+    assert.equal(await page.evaluate(() => view()), 'stopping');
+    if (!Object.keys(extra).length) assert.equal(await look(), saving);
+  }
+  await page.evaluate(() => { sent.length = 0; });
+  await page.locator('#main').click({ force: true });
+  await page.waitForTimeout(400);
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => ['main', 'stop'].includes(m.type))), [], 'nothing to start or stop');
+  await show(page, 'idle', { closing: false });
+  assert.equal(await page.evaluate(() => view()), 'idle');
+  // A count-in that was running stops.
+  await page.evaluate(() => { countdown = 3; });
+  await show(page, 'idle', { closing: true });
+  assert.equal(await page.evaluate(() => countdown), 0);
+  assert.equal(await page.evaluate(() => view()), 'stopping');
+});
+
 for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
   const prefix = theme + '-' + scale * 100 + '-';
   test(prefix + 'bar states and geometry', async t => {
@@ -75,7 +100,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
       ['signedout', 'idle', { signedIn: false }], ['ready', 'idle'], ['counting', 'idle'],
       ['starting', 'starting'], ['recording', 'recording'], ['muted', 'recording', { muted: { me: true, them: true } }],
       ['limit', 'recording', { elapsedMs: 5160000, limitMs: 5400000 }], ['paused', 'paused'],
-      ['saving', 'stopping'], ['blocked', 'idle', { blocked: true }],
+      ['saving', 'stopping'], ['closing', 'idle', { closing: true }], ['blocked', 'idle', { blocked: true }],
     ]) {
       await page.evaluate(n => { countdown = n; }, name === 'counting' ? 3 : 0);
       await show(page, status, extra);

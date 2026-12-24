@@ -60,7 +60,7 @@ function boot(show = 'always', platform = 'win32') {
   }
   const ctx = {
     setImmediate, app: new EventEmitter(), appWindow: null, Startup: require('../lib/startup'), Taskbar: require('../lib/taskbar'), process: { env: {} },
-    callOffQuit() {}, ensureRecorderJson() {}, settingsChanged() {}, track() {},
+    callOffQuit() {}, closingShown: () => false, ensureRecorderJson() {}, settingsChanged() {}, track() {},
     notifications: new Set(), NAME: 'Call.md', trayImages: null,
     PageNotice: require('../lib/page-notice'), quitPending: null,
     Notification: class extends EventEmitter { static isSupported() { return true; } show() {} },

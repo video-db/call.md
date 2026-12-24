@@ -12,9 +12,9 @@ const handlers = main.slice(main.indexOf('function onMeeting('), main.indexOf('f
 function harness(settings = {}, timers = {}) {
   const stopped = [];
   const cards = [];
-  const recorder = { status: 'recording', stop: async (reason) => stopped.push(reason) };
+  const recorder = { status: 'recording', fileClosing: () => false, stop: async (reason) => stopped.push(reason) };
   const context = vm.createContext({
-    ...timers, recorder, CC, IS_MAC: false, quitting: false, heldCall: null, getSettings: () => settings, callCards: cards, notNow: new Map(),
+    ...timers, recorder, CC, IS_MAC: false, quitting: false, heldCall: null, waitingCall: null, savingLast: () => false, dropWaitingCall() {}, getSettings: () => settings, callCards: cards, notNow: new Map(),
     dndActive: () => false, upcomingMeetings: () => [], log() {}, report(error) { throw error; },
     putCard: (card) => cards.push(card), dropCard: (id) => { if (id === 'ended') cards.length = 0; },
     stopAction: () => stopped.push('manual'),

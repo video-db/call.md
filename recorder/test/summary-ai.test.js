@@ -90,7 +90,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { d: { dataDir: root, getSettings: () => settings, auth: { status: () => ({ signedIn: true }) } }, summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
   rec.paths = { state: path.join(root, 'state.json'), meetings: root };
-  rec.delivery = { summary: () => null };
+  rec.delivery = { summary: () => null, finishing: () => false };
   rec.pendingRecordings = new Map();
   rec.d.ui = { state() {} };
   return { rec, id, dir, settings, calls: () => calls, state: () => store.readJson(path.join(dir, 'summary.json')) };

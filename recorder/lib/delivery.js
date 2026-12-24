@@ -118,6 +118,7 @@ class Delivery {
    *   onReady(sessionId, record)   VideoDB has it: { video_id, player_url, stream_url, length_sec, partial }
    *   onFailed(sessionId, reason)  it will not come: 'file_failed' (the file could not be closed) or 'delivery_failed'
    *   publish()                   refresh the live display independently of the save
+   *   onUnheard()                 the kept process ended or does not close its file: it may miss the end of a call
    *   open()               -> Promise<client|null>: a capture process only for sending (after a launch); null when it cannot start now
    *   timing
    */
@@ -146,6 +147,7 @@ class Delivery {
     this.opening = null;
     this.releasing = null;
     this.closed = false;
+    this.toldFinishing = false; // what publish() last showed of finishing()
   }
 
   log(level, msg, extra) {
@@ -165,6 +167,29 @@ class Delivery {
   /** True while the capture program is still closing a file: no other capture process may start yet. */
   finishing() {
     return Boolean(this.kept) && [...this.jobs.values()].some((j) => !j.terminal && j.state === 'finishing');
+  }
+
+  /** The bar and the menus offer Record only when a start is accepted: they hear of the change at once, whatever caused it. */
+  tellFinishing() {
+    const now = this.finishing();
+    if (now === this.toldFinishing) return;
+    this.toldFinishing = now;
+    this.tell('publish');
+  }
+
+  /** Closed for longer than the capture program allows itself: this process will not close it, and a recording may start. */
+  overdue(client, job) {
+    if (client !== this.kept || Date.now() - job.since <= this.finishBudget(job)) return false;
+    this.log('warn', 'recording file: still not closed, the next capture process takes it up');
+    this.tell('onUnheard');
+    return true;
+  }
+
+  /** The same without a list to go by, or for a file it does not list. */
+  giveWay(client, jobs = [...this.jobs.values()]) {
+    for (const job of jobs) {
+      if (!job.terminal && job.state === 'finishing' && this.overdue(client, job)) this.setJob(job.sessionId, { state: 'waiting', stuck: true });
+    }
   }
 
   /** Where one meeting's file stands, or null. */
@@ -274,6 +299,7 @@ class Delivery {
     };
     this.jobs.set(sessionId, job);
     if (!quiet || switched) this.save(sessionId);
+    this.tellFinishing();
     return job;
   }
 
@@ -482,6 +508,7 @@ class Delivery {
     }
     this.jobs.delete(sessionId);
     this.dead.delete(sessionId);
+    this.tellFinishing();
     this.release().catch(() => {});
   }
 
@@ -667,6 +694,7 @@ class Delivery {
       list = answer && Array.isArray(answer.recordings) ? answer.recordings : [];
     } catch (error) {
       this.log('info', 'recording file: could not list', { code: codeOf(error) });
+      this.giveWay(client);
       return null;
     }
     const bySession = new Map();
@@ -702,11 +730,8 @@ class Delivery {
         const longest = usable.sort((a, b) => num(b.durationSeconds) - num(a.durationSeconds))[0] || null;
         e = done || (closing ? entries.find(open) : longest) || entries.find((x) => !open(x)) || entries[0];
         if (!done && closing) {
-          // Being closed for longer than the capture program allows itself: this process will not close it.
-          if (client === this.kept && Date.now() - job.since > this.finishBudget(job)) {
-            this.log('warn', 'recording file: still not closed, the next capture process takes it up');
-            this.setJob(sessionId, { state: 'waiting', stuck: true });
-          } else if (job.state !== 'finishing') this.setJob(sessionId, { state: 'finishing' });
+          if (this.overdue(client, job)) this.setJob(sessionId, { state: 'waiting', stuck: true });
+          else if (job.state !== 'finishing') this.setJob(sessionId, { state: 'finishing' });
           continue;
         }
         if (entries.length > 1 && job.recordingId !== e.recordingId) this.log('info', 'recording file: this meeting left several files, following the longest', { files: entries.length });
@@ -748,10 +773,8 @@ class Delivery {
       }
       if (open(e)) {
         if (job.stuck) continue; // given up on in this process (above)
-        if (client === this.kept && Date.now() - job.since > this.finishBudget(job)) {
-          this.log('warn', 'recording file: still not closed, the next capture process takes it up');
-          this.setJob(sessionId, { recordingId, state: 'waiting', stuck: true });
-        } else if (job.state !== 'finishing') this.setJob(sessionId, { recordingId, state: 'finishing' });
+        if (this.overdue(client, job)) this.setJob(sessionId, { recordingId, state: 'waiting', stuck: true });
+        else if (job.state !== 'finishing') this.setJob(sessionId, { recordingId, state: 'finishing' });
         continue;
       }
       const state = STAGE_STATE[stage] || job.state;
@@ -766,7 +789,11 @@ class Delivery {
     }
     // A meeting the capture program lists nothing for, long after its call: there is no file to wait for.
     for (const job of [...this.jobs.values()]) {
-      if (job.terminal || bySession.has(job.sessionId) || job.sessionId === this.live || !this.d.canSend(job.sessionId)) continue;
+      if (job.terminal || bySession.has(job.sessionId) || job.sessionId === this.live) continue;
+      if (!this.d.canSend(job.sessionId)) {
+        this.giveWay(client, [job]); // signed out: not given up, but it holds up no recording either
+        continue;
+      }
       if (Date.now() - job.since > this.finishBudget(job)) {
         this.log('warn', 'recording file: the capture program has no file for this meeting');
         this.finish(job.sessionId, 'onFailed', 'file_missing');
@@ -836,6 +863,7 @@ class Delivery {
   onExit(client) {
     if (this.kept !== client) return;
     this.kept = null;
+    this.tell('onUnheard');
     if (this.closed || !this.jobs.size) return;
     this.waitForSender();
     // The capture program ends itself after a long quiet time. That is not a failure, so the count starts over.

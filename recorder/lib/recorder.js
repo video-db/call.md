@@ -583,6 +583,7 @@ class Recorder {
       onStopped: (sessionId, ended) => this.deliveryStopped(sessionId, ended),
       onState: (sessionId, job) => this.deliveryState(sessionId, job),
       publish: () => this.publish(),
+      onUnheard: () => this.d.ui.meetingUnheard?.(),
       onReady: (sessionId, record) => this.deliveryReady(sessionId, record),
       onFailed: (sessionId, reason) => this.deliveryFailed(sessionId, reason),
       open: () => this.openSender(),
@@ -733,6 +734,7 @@ class Recorder {
     const busyWith = this.busyWith();
     return {
       status: this.status,
+      closing: this.fileClosing(), // the last recording's file: a start is refused meanwhile
       meeting: m
         ? {
             id: m.id,
@@ -811,6 +813,16 @@ class Recorder {
     }
   }
 
+  /** The capture program is still closing the last recording's file: the one reason a start is refused with nothing recording. */
+  fileClosing() {
+    return this.delivery.finishing();
+  }
+
+  /** Whether a start would be accepted now, for the ones that wait for it (main.js startWaiting). */
+  startable() {
+    return !this.quitting && !this.m && !this.pending && !this.startPromise && !this.stopPromise && !this.fileClosing();
+  }
+
   start(opts = {}) {
     // A start that is refused says why in the log: fixed words only.
     const refuse = (status, message, why = status) => {
@@ -823,8 +835,8 @@ class Recorder {
     if (this.nextMuted.me && this.nextMuted.them) return refuse('nothing', NEXT_BOTH_OFF, 'both sides off');
     const support = platformSupport(this.d.platform, this.d.arch);
     if (!support.supported) return refuse('unsupported', support.reason);
-    if (this.stopPromise || (this.m && this.m.stopping) || this.delivery.finishing()) {
-      return refuse('stopping', 'The last recording is still being saved. Try again in a few seconds.', this.delivery.finishing() ? 'closing the last recording file' : 'stopping');
+    if (this.stopPromise || (this.m && this.m.stopping) || this.fileClosing()) {
+      return refuse('stopping', 'The last recording is still being saved. Try again in a few seconds.', this.fileClosing() ? 'closing the last recording file' : 'stopping');
     }
     if (this.startPromise || this.pending) {
       return this.status === 'signin'
@@ -1767,7 +1779,7 @@ class Recorder {
     if (this.quitting || this.closed || this.d.quitWaiting?.() || this.m || this.pending) return { ok: false };
     if (!key) return say(this.credentialMessage('Sign in with VideoDB first, then choose a window.'));
     // Only one capture process may run: one closing a recording file is waited for.
-    if (this.delivery.finishing()) return say('The last recording is still being saved. Try again in a few seconds.');
+    if (this.fileClosing()) return say('The last recording is still being saved. Try again in a few seconds.');
     // Open at once with the last lists, as Record.md draws its picker from what it already has; the capture
     // process lists again meanwhile, and the chooser follows.
     const displaysOnly = this.displaysOnly();
@@ -4053,7 +4065,7 @@ class Recorder {
   onMeetingSignal(m, signal) {
     if (!signal || (signal.kind !== 'detected' && signal.kind !== 'ended')) return;
     // Events from the idle watcher or a previous recording cannot arm a live recording.
-    if (m !== this.m && (m || this.m?.live)) return;
+    if (m !== this.m && (m || (this.m?.live && !this.m.stopping))) return;
     // Capture omits the app on end. Pair it with the latest detection before touching the recorded call.
     if (signal.kind === 'detected') this.dictating = nonCallApp(signal.app);
     if (this.dictating) {
@@ -4063,7 +4075,8 @@ class Recorder {
     }
     this.meeting = signal.kind === 'detected' ? { ...signal, active: true } : { ...(this.meeting || {}), ...signal, active: false };
     this.log('info', signal.kind === 'detected' ? 'meeting detected' : 'meeting ended', signal.kind === 'detected' ? { app: signal.app, camera: signal.camera, microphone: signal.microphone } : {});
-    const rec = this.m && this.m.dir ? this.m : null;
+    // One noticed while a recording is saved is not that recording's.
+    const rec = this.m && this.m.dir && !this.m.stopping ? this.m : null;
     // A call noticed before a recording: that recording is most likely of it (the card's Record), so its app names it.
     if (!rec && signal.kind === 'detected' && signal.app) this.idleCall = { app: signal.app, at: Date.now() };
     if (!rec && signal.kind === 'ended') this.idleCall = null;

@@ -382,6 +382,108 @@ test('the next recording waits while the file is being closed, then starts: the 
   await ctx.rec.shutdown();
 });
 
+/**
+ * Watches every state the recorder announces: whenever a start is offered it is accepted, and whenever it is accepted it is
+ * offered. bad: the moments that was not so.
+ */
+function watchOffers(t, ctx) {
+  let last = ctx.rec.snapshot();
+  ctx.rec.d.ui.state = (snap) => { last = snap; };
+  const offered = () => last.status === 'idle' && !last.closing;
+  const accepted = () => !ctx.rec.m && !ctx.rec.startPromise && !ctx.rec.stopPromise && !ctx.rec.delivery.finishing();
+  const bad = [];
+  const timer = setInterval(() => {
+    if (offered() !== accepted()) bad.push({ offered: offered(), accepted: accepted(), job: ctx.rec.delivery.summary() });
+  }, 1);
+  t.after(() => clearInterval(timer));
+  return { offered, accepted, bad };
+}
+
+test('a start is offered exactly when it is accepted, while the file is closed as usual', async (t) => {
+  const ctx = setup();
+  const seen = watchOffers(t, ctx);
+  const { c } = await recordAndStop(ctx);
+  await tick(30);
+  assert.equal(ctx.rec.status, 'idle', 'the recorder has saved the call');
+  assert.equal(seen.offered(), false, 'and still says no start is possible');
+  assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
+  c.fileReady();
+  assert.equal(seen.offered(), true, 'said at once, not at the next look');
+  assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+  await ctx.rec.startPromise;
+  await tick(20);
+  assert.deepEqual(seen.bad, []);
+  await ctx.rec.shutdown();
+});
+
+for (const [what, change] of [
+  ['the capture program ends while it closes the file', (c) => { c.dead = true; c.emit('shutdown'); }],
+  ['the capture program never closes the file', () => {}],
+  ['the capture program answers but cannot list its files', (c) => { c.listFiles = () => { throw new Error('busy'); }; }],
+  ['the person is signed out and the file is not listed', (c, ctx) => { ctx.account.signedIn = false; FakeCaptureClient.files.length = 0; }],
+]) {
+  test(`a start is offered again exactly when it is accepted: ${what}`, async (t) => {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const seen = watchOffers(t, ctx);
+    const { m, c } = await recordAndStop(ctx);
+    assert.equal(seen.offered(), false);
+    change(c, ctx);
+    await until(seen.offered, 2000, 'a start to be offered');
+    assert.equal(infoOf(m.dir).export.status, 'pending', 'the recording is not given up');
+    ctx.account.signedIn = true;
+    assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+    await ctx.rec.startPromise;
+    await tick(20);
+    assert.equal(ctx.rec.status, 'recording');
+    assert.notEqual(ctx.rec.m.dir, m.dir);
+    assert.deepEqual(seen.bad, []);
+    await ctx.rec.shutdown();
+  });
+}
+
+test('a file closed after its time was up is still delivered, with and without a new recording', async () => {
+  for (const next of [false, true]) {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 80 } });
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => !ctx.rec.delivery.finishing(), 2000, 'the wait to run out');
+    if (next) {
+      assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+      await ctx.rec.startPromise;
+      assert.ok(did(c, 'shutdown'), 'the old process is asked to end first');
+    } else c.fileReady({ durationSeconds: 300 });
+    const sender = next ? client() : c;
+    await until(() => relays(sender).length === 1, 2000, 'a token for the late file');
+    if (next) await until(() => ctx.rec.delivery.job('cap-1').partial, 1000, 'a look at the file');
+    sender.delivered({ sessionId: 'cap-1', videoId: 'm-late' });
+    await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the late recording');
+    assert.equal(infoOf(m.dir).export.video_id, 'm-late');
+    if (next) assert.equal(infoOf(m.dir).export.partial, 'salvaged', 'marked: its end may be missing');
+    await ctx.rec.shutdown();
+  }
+});
+
+test('a relaunch that finds a file still open: a start is offered exactly when it is accepted', async (t) => {
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  c.fileReady();
+  await until(() => relays(c).length === 1);
+  await first.rec.shutdown();
+  // The new capture process says the file is still being closed.
+  Object.defineProperty(FakeCaptureClient.files[0], 'owner', { get: () => client(), configurable: true });
+  FakeCaptureClient.files[0].stage = 'finalizing';
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  const seen = watchOffers(t, again);
+  again.rec.resumeExportPolls();
+  await until(() => again.rec.delivery.finishing(), 2000, 'the file to be seen open');
+  assert.equal(seen.offered(), false);
+  client().fileReady({ sessionId: 'cap-1' });
+  assert.equal(seen.offered(), true);
+  await tick(20);
+  assert.deepEqual(seen.bad, []);
+  assert.equal(infoOf(m.dir).export.status, 'pending');
+  await again.rec.shutdown();
+});
+
 test('Call.md was closed before the file was delivered: the next launch starts a capture process only to send it [FILE-22]', async () => {
   const first = setup();
   const { m, c } = await recordAndStop(first);

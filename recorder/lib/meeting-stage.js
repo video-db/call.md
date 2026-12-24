@@ -4,6 +4,7 @@ const path = require('node:path');
 const { workerData } = require('node:worker_threads');
 const { fingerprint, stat } = require('./meeting-lock');
 const lookup = require('./system-lookup');
+const drive = require('./drive');
 
 // On Windows create the staging parent with a protected, inheritable DACL
 // before making any payload. No meeting data is passed to the helper.
@@ -35,6 +36,7 @@ const verified = new Map(workerData?.callmdStages);
  * file did up to 2.2.0. Returns whether files are staged privately.
  */
 async function prepareStages(root) {
+  if (!drive.steady(root)) return false; // no stages there
   if (process.platform !== 'win32') return true;
   const dir = path.join(root, '.callmd-writes');
   await lookup.once('stage ' + dir, async () => {

@@ -16,7 +16,8 @@ const id = '2026-01-01-1010-alpha';
 const root = () => fs.realpathSync.native(paths.meetingsRoot());
 const file = name => path.join(root(), id, name);
 const save = (name, text, before = () => {}) => G.withMutation(id, c => G.replace(c, file(name), text, () => { G.check(c); before(); }));
-const left = () => withoutCompanions(fs.readdirSync(root())).filter(name => name.startsWith('.callmd'));
+const left = () => [root(), path.join(root(), id)].flatMap(dir => withoutCompanions(fs.readdirSync(dir)))
+  .filter(name => name.startsWith('.callmd') && name !== '.callmd-writes');
 
 const cases = {
   save() {
@@ -37,12 +38,24 @@ const cases = {
     save('info.json', 'whole');
     const died = spawnSync(process.execPath, [__filename, 'die'], { env: process.env, encoding: 'utf8', timeout: 60000 });
     assert.ok(died.signal === 'SIGKILL' || (process.platform === 'win32' && died.status), died.stderr);
-    assert.equal(left().length, 3, 'a gate, the list lock and a stage');
+    assert.equal(left().length, 3, 'a gate, the list lock and an unfinished save: ' + left());
+    assert.equal(fs.readFileSync(file('info.json'), 'utf8'), 'whole');
+  },
+  sweep() { // a later launch, maybe after the drive was mounted again
     save('info.json', 'later');
     G.withIndex(id, c => G.updateIndexLocked(c, () => 'row'));
     G.withMutation(id, c => G.sweepStages(id, c.source));
     assert.deepEqual(left(), []);
     assert.equal(fs.readFileSync(file('info.json'), 'utf8'), 'later');
+  },
+  kind() { // what the app takes this drive for, and that Delete goes by it
+    G.claimNew(id, () => {});
+    const steady = require('../lib/drive').steady(root());
+    if (steady) G.withDelete(id, () => {});
+    else assert.throws(() => G.withDelete(id, assert.fail), { code: 'ENOTSUP' });
+    const list = fs.readdirSync(root()).filter(name => name.startsWith('.callmd-test') || name.startsWith('.callmd-drive'));
+    assert.deepEqual(list, [], 'nothing of the try is left');
+    process.stdout.write(steady ? 'steady' : 'plain');
   },
 };
 cases[process.argv[2]]();

@@ -47,7 +47,7 @@ const change = (holder, values) => {
   const names = ['host', 'boot', 'pid', 'start', 'run', 'thread', 'profile', 'folder', 'id'];
   return holder.split('.').map((part, i) => values[names[i]] ?? part).join('.');
 };
-const F = 'f'.repeat(16);
+const F = 'f'.repeat(12);
 
 test('A live holder stays alive when the boot value or the start time cannot be trusted, and a dead one is found', async () => {
   const other = await hold();

@@ -5,6 +5,8 @@
  * images made here; anywhere, the folders named in CALLMD_TEST_VOLUMES (separated as in PATH).
  * Each case runs in its own process with its temporary folder on that drive.
  *   CALLMD_TEST_VOLUMES="E:\;F:\" node --test test/drives.test.js
+ * CALLMD_TEST_REMOUNT is a shell command that mounts such a drive again, run with its folder as $1
+ * between a crash and the next launch.
  */
 
 const fs = require('node:fs');
@@ -12,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 
-const mounted = [];
+const mounted = [], images = new Map();
 function image(name, type) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'drive-')));
   const file = path.join(root, name + '.dmg'), at = path.join(root, 'drive');
@@ -21,32 +23,56 @@ function image(name, type) {
   // Not shown in Finder or on the desktop.
   execFileSync('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-noautoopen', '-mountpoint', at, file]);
   mounted.push(at);
+  images.set(at, file);
   return at;
 }
 
+/** Takes the drive out and puts it back, where that is possible. */
+function remount(drive) {
+  const at = drive.at(), file = images.get(at);
+  if (file) {
+    execFileSync('/usr/bin/hdiutil', ['detach', '-quiet', at]);
+    execFileSync('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-noautoopen', '-mountpoint', at, file]);
+  } else if (drive.given && process.env.CALLMD_TEST_REMOUNT) {
+    execFileSync('/bin/sh', ['-c', process.env.CALLMD_TEST_REMOUNT, 'remount', at], { stdio: 'inherit' });
+  }
+}
+
 const drives = [
-  { name: 'this disk', at: () => os.tmpdir() },
-  { name: 'a drive that renumbers files and keeps companion files', at: () => os.tmpdir(), fake: true },
+  { name: 'this disk', at: () => os.tmpdir(), kind: 'steady' },
+  { name: 'a fake exFAT drive on macOS', at: () => os.tmpdir(), fake: 'mac', kind: 'plain' },
+  { name: 'a fake FAT32 drive on Windows', at: () => os.tmpdir(), fake: 'windows', kind: 'plain' },
+  ...(process.platform === 'win32' ? [] : [ // these show in a file's mode
+    { name: 'a fake FAT32 drive on Linux', at: () => os.tmpdir(), fake: 'linux', kind: 'plain' },
+    { name: 'a fake FAT32 drive on Linux mounted for its owner only', at: () => os.tmpdir(), fake: 'private', kind: 'plain' },
+  ]),
+  { name: 'a drive where nothing can be tried out', at: () => os.tmpdir(), fake: 'refuses', kind: 'plain' },
   ...(process.platform === 'darwin' ? [
-    { name: 'a real exFAT drive', at: () => image('exfat', 'ExFAT') },
-    { name: 'a real FAT32 drive', at: () => image('fat32', 'MS-DOS FAT32') },
+    { name: 'a real exFAT drive', at: () => image('exfat', 'ExFAT'), kind: 'plain' },
+    { name: 'a real FAT32 drive', at: () => image('fat32', 'MS-DOS FAT32'), kind: 'plain' },
   ] : []),
-  ...(process.env.CALLMD_TEST_VOLUMES || '').split(path.delimiter).filter(Boolean).map(at => ({ name: 'the drive at ' + at, at: () => at })),
+  ...(process.env.CALLMD_TEST_VOLUMES || '').split(path.delimiter).filter(Boolean).map(at => ({ name: 'the drive at ' + at, at: () => at, given: true })),
 ].map(drive => {
   let root;
   return { ...drive, at: () => root ??= drive.at() };
 });
 
-/** Runs one named case of drive-case.cjs on a drive. */
-function onDrive(drive, name, timeout = 120000) {
+/** Runs cases of drive-case.cjs one after another in one calls folder on a drive. A drive is mounted again before "sweep". */
+function onDrive(drive, names, timeout = 120000) {
   const temp = fs.mkdtempSync(path.join(drive.at(), 'callmd-'));
   try {
-    const run = spawnSync(process.execPath, [path.join(__dirname, 'drive-case.cjs'), name], {
-      env: { ...process.env, CALL_MD_DEV: '1', CALL_MD_ANALYTICS: '0', TMPDIR: temp, TEMP: temp, TMP: temp, HOME: path.join(temp, 'home'),
-        CALL_MD_MEETINGS_DIR: path.join(temp, 'calls'), CALL_MD_DATA: path.join(temp, 'data'), CALLMD_FAKE_DRIVE: drive.fake ? '1' : '' },
-      encoding: 'utf8', timeout,
-    });
-    return { status: run.status, output: run.stdout + run.stderr };
+    let run, output = '';
+    for (const name of names) {
+      if (name === 'sweep') remount(drive);
+      run = spawnSync(process.execPath, [path.join(__dirname, 'drive-case.cjs'), name], {
+        env: { ...process.env, CALL_MD_DEV: '1', CALL_MD_ANALYTICS: '0', TMPDIR: temp, TEMP: temp, TMP: temp, HOME: path.join(temp, 'home'),
+          CALL_MD_MEETINGS_DIR: path.join(temp, 'calls'), CALL_MD_DATA: path.join(temp, 'data'), CALLMD_FAKE_DRIVE: drive.fake || '' },
+        encoding: 'utf8', timeout,
+      });
+      output += run.stdout + run.stderr;
+      if (run.status !== 0) break;
+    }
+    return { status: run.status, output };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
   }

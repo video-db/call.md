@@ -31,7 +31,7 @@ function fingerprint(dir) {
 }
 
 const NONE = '0'; // a value that isn't known (yet)
-const short = text => text ? profileId(text).slice(0, 16) : NONE;
+const short = text => text ? profileId(text).slice(0, 12) : NONE; // some encrypted home folders allow names of 143 characters
 
 // Every thread of one launch is one holder with its own thread number. A thread that wasn't given
 // the launch's id would take the main thread's locks for an older launch's.
@@ -82,8 +82,8 @@ function token() {
   return FIELDS.map(field => own[field]).join('.') + '.' + randomUUID();
 }
 
-const HASH = '(?:0|[a-f0-9]{16})';
-const TOKEN = new RegExp(`^([a-f0-9]{16})\\.(${HASH})\\.([1-9]\\d{0,9})\\.(0|[1-9]\\d{0,20})\\.([a-f0-9]{16})\\.(\\d{1,9})\\.(${HASH})\\.(${HASH})\\.[a-f0-9-]{36}$`);
+const HASH = '(?:0|[a-f0-9]{12})';
+const TOKEN = new RegExp(`^([a-f0-9]{12})\\.(${HASH})\\.([1-9]\\d{0,9})\\.(0|[1-9]\\d{0,20})\\.([a-f0-9]{12})\\.(\\d{1,9})\\.(${HASH})\\.(${HASH})\\.[a-f0-9-]{36}$`);
 function parse(text) {
   const found = TOKEN.exec(text);
   if (!found) return null;
@@ -152,16 +152,22 @@ async function investigateLocks(dirs) {
 }
 
 const pending = new Set();
-function clean(record) {
-  const { dir, child, fingerprint: expected } = record;
+/**
+ * Removes a holder and its lock folder. The holder's name is used once, so the folder needs no other
+ * proof: a successor's has another name in it and is never empty.
+ */
+function clean({ dir, child }) {
   try {
-    if (!stat(dir) || fingerprint(dir) !== expected) return true;
     if (child) {
       try { fs.unlinkSync(path.join(dir, child)); }
       catch (e) { if (e.code !== 'ENOENT') throw e; }
     }
-    // A published successor always has a different child and is nonempty.
-    if (fingerprint(dir) === expected) fs.rmdirSync(dir);
+    try { fs.rmdirSync(dir); }
+    catch (e) {
+      if (e.code === 'ENOENT') return true;
+      const names = withoutCompanions(fs.readdirSync(dir));
+      return names.length > 0 && !names.includes(child);
+    }
     return true;
   } catch { return false; }
 }
@@ -176,18 +182,19 @@ function finish(record, delay = 20) {
 
 function prepare(dir) {
   for (const old of pending) if (old.dir === dir && clean(old)) pending.delete(old);
-  if (!stat(dir)) return;
-  const expected = fingerprint(dir);
+  const s = stat(dir);
+  if (!s) return;
+  if (!s.isDirectory()) fail();
   const files = withoutCompanions(fs.readdirSync(dir));
   if (files.length > 1 || (files.length && !abandoned(files[0]))) fail();
-  if (!clean({ dir, child: files[0], fingerprint: expected })) fail();
+  if (!clean({ dir, child: files[0] })) fail();
 }
 
 function acquire(dir) {
   const child = token();
   const temp = dir + '.' + randomUUID();
   fs.mkdirSync(temp, { mode: 0o700 });
-  const record = { dir: temp, child, fingerprint: fingerprint(temp) };
+  const record = { dir: temp, child };
   try {
     fs.writeFileSync(path.join(temp, child), '', { flag: 'wx', mode: 0o600 });
     fs.renameSync(temp, dir);

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const P = require('./paths');
 const lock = require('./meeting-lock');
+const drive = require('./drive');
 const { stageRoot, stageRoots } = require('./meeting-stage');
 const { sameBirth, sameRecorded, withoutCompanions } = require('./file-id');
 const { stat, stamp, fingerprint, fail } = lock;
@@ -27,7 +28,12 @@ function locks(c) {
 
 /** Before a command, outside every lock: asks the system about whoever holds this call or the list. */
 async function investigate(id) {
-  const c = paths(id);
+  let c;
+  try { c = paths(id); }
+  catch (error) {
+    if (error.code === 'ENOENT') return; // no calls folder yet: nobody holds anything
+    throw error;
+  }
   const { gate, rootLock } = locks(c);
   await lock.investigateLocks([gate, rootLock]);
   const holders = stages(c).map(({ dir }) => {
@@ -53,6 +59,7 @@ function enter(id, action, index, create) {
   if (active.size) fail();
   if (create) fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true, mode: 0o700 });
   const c = paths(id);
+  c.steady = drive.steady(c.root); // before any identity is taken
   c.stageRoot = stageRoot(c.root);
   const { gate, rootLock } = locks(c);
   // Clear abandoned holders before either lock. Never wait for a second lock.
@@ -75,7 +82,13 @@ function enter(id, action, index, create) {
   }
 }
 
-function withDelete(id, action) { return enter(id, action, false, false); }
+/** Delete recognises a folder it moved by its number, so it is refused on a drive without steady numbers. */
+function withDelete(id, action) {
+  return enter(id, c => {
+    if (!c.steady) fail('ENOTSUP');
+    return sync(action, c);
+  }, false, false);
+}
 function withIndex(id, action) { return enter(id, action, true, false); }
 function withMutation(id, action, expected) {
   return enter(id, c => {
@@ -169,7 +182,31 @@ function sweepStages(id, capture) {
     retire(dir, binding, control, (payload, at) => sameBirth(payload, binding.payload, at));
   }
   if (stages(c).length) fail();
+  sweepPlain(c);
   return true;
+}
+
+// Where numbers mean nothing: a temporary file beside the real one, as up to 2.2.0. Its name has the
+// call's key, so whoever holds the call's gate next may remove one a crash left.
+const plainName = c => '.callmd-save-' + c.key + '-';
+function replacePlainly(c, file, data, before, intent) {
+  const temp = path.join(path.dirname(file), plainName(c) + randomUUID());
+  try {
+    fs.writeFileSync(temp, data, { flag: 'wx', mode: 0o600, flush: true });
+    before();
+    try { fs.renameSync(temp, file); }
+    catch (error) { if (intent || stat(temp) || !fs.readFileSync(file).equals(Buffer.from(data))) throw error; }
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch { /* Swept under the same gate. */ }
+    throw error;
+  }
+}
+
+function sweepPlain(c) {
+  for (const dir of [c.dir, c.root]) {
+    if (!stat(dir)) continue;
+    for (const name of withoutCompanions(fs.readdirSync(dir))) if (name.startsWith(plainName(c))) fs.unlinkSync(path.join(dir, name));
+  }
 }
 
 const markdownViews = new Set(['transcript.md', 'metrics.md', 'coach-review.md']);
@@ -178,6 +215,7 @@ const markdownViews = new Set(['transcript.md', 'metrics.md', 'coach-review.md']
 // exist until both the record and the directory move have been verified.
 function replace(c, file, data, before, capture = c.source, intent = false) {
   if (active.get(c.key) !== c || !capture) fail();
+  if (!c.steady) return replacePlainly(c, file, data, before, intent);
   // Skip only byte-identical private Markdown. On Windows, rewrite to
   // establish the owner-only ACL through the private staging directory.
   const view = !intent && markdownViews.has(path.basename(file)) && fingerprint(path.dirname(file)) === c.source;

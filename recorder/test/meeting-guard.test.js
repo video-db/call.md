@@ -311,3 +311,16 @@ for (const [what, field, ok] of [['another drive number, as after a restart', 0,
     assert.equal(fs.existsSync(path.join(a.stageRoot, name)), !ok);
   });
 }
+
+test('Asking who holds a call is quiet before there is a calls folder', async () => {
+  process.env.CALL_MD_MEETINGS_DIR = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'guard-')), 'calls');
+  await G.investigate(A);
+  assert.equal(fs.existsSync(process.env.CALL_MD_MEETINGS_DIR), false);
+});
+
+test('A lock name fits the shortest limit in use, 143 characters', async () => {
+  await lock.learn();
+  lock.useProfile(os.tmpdir());
+  const longest = lock.token().replace(/\.\d+\./, '.2147483647.');
+  assert.ok(longest.length <= 143, String(longest.length));
+});

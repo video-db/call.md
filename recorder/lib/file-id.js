@@ -13,8 +13,12 @@ function stat(file) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-/** The identity of a stat, or null when the drive gives none. */
+const numberless = new Set(); // drives whose numbers mean nothing (drive.js finds them)
+const NONE = '0:0:0'; // the identity of everything on such a drive
+
+/** The identity of a stat, or null when there is none. */
 function identify(s) {
+  if (s && numberless.has(s.dev)) return NONE;
   return s?.ino ? [s.dev, s.ino, s.birthtimeNs].join(':') : null;
 }
 
@@ -26,18 +30,22 @@ const parts = id => {
 /**
  * The file a record was made for while it was empty, found again after a crash. Its first bytes can
  * have given it another number, so it counts by its creation time, on the drive its folder is on.
+ * On a drive without steady numbers the rest of the record decides.
  */
 function sameBirth(file, recorded, folder) {
   const now = parts(file), then = parts(recorded), at = parts(folder);
+  if (now && then && file === NONE) return true;
   return Boolean(now && then && at && now[0] === at[0] && now[2] === then[2]);
 }
 
 /**
  * The same file or folder, for an identity that was written down. A drive can get another number
- * when the computer restarts, so only the file's own number and creation time are compared.
+ * when the computer restarts, so only the file's own number and creation time are compared. On a
+ * drive without steady numbers this says nothing, and the rest of the record decides.
  */
 function sameRecorded(a, b) {
   const one = parts(a), two = parts(b);
+  if (one && two && (a === NONE || b === NONE)) return true;
   return Boolean(one && two && one[1] === two[1] && one[2] === two[2]);
 }
 
@@ -52,4 +60,4 @@ function withoutCompanions(names) {
   return names.filter(name => !(name.startsWith('._') && all.has(name.slice(2))));
 }
 
-module.exports = { stat, identify, sameBirth, sameRecorded, isFile, withoutCompanions };
+module.exports = { numberless, stat, identify, sameBirth, sameRecorded, isFile, withoutCompanions };

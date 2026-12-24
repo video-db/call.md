@@ -7,7 +7,7 @@ const P = require('./paths');
 const lock = require('./meeting-lock');
 const drive = require('./drive');
 const { stageRoot, stageRoots } = require('./meeting-stage');
-const { isOrdinary, withoutCompanions, absent, missingFor, readText, identify } = require('./file-id');
+const { realPath, isOrdinary, withoutCompanions, absent, missingFor, readText, identify } = require('./file-id');
 const { stat, stamp, fingerprint, fail } = lock;
 const MARKER = '.callmd-deleting';
 const RECORDING = '.callmd-recording';
@@ -18,7 +18,7 @@ const refused = new Set(); // calls a stuck thread may still be writing: nobody 
 
 function paths(id) {
   if (!P.isMeetingId(id)) fail('EINVAL');
-  const root = fs.realpathSync.native(P.userPath(P.meetingsRoot()));
+  const root = realPath(P.userPath(P.meetingsRoot()));
   const dir = path.join(root, id);
   const key = digest(id);
   return { id, root, dir, key, tombstone: path.join(root, '.callmd-deleting-' + key), marker: path.join(dir, MARKER) };
@@ -47,7 +47,7 @@ async function investigate(id) {
 
 /** Whether another process that hasn't exited holds the list of calls. */
 function listHeldElsewhere() {
-  try { return lock.heldElsewhere(path.join(fs.realpathSync.native(P.userPath(P.meetingsRoot())), LIST_LOCK)); }
+  try { return lock.heldElsewhere(path.join(realPath(P.userPath(P.meetingsRoot())), LIST_LOCK)); }
   catch { return false; } // no calls folder
 }
 
@@ -238,7 +238,7 @@ function stages(c) {
 
 /** Which of these calls have an unfinished save left beside the calls, for the sweep at launch. */
 function leftovers(ids) {
-  const root = fs.realpathSync.native(P.userPath(P.meetingsRoot()));
+  const root = realPath(P.userPath(P.meetingsRoot()));
   const names = [root, ...stageRoots(root)].flatMap(dir => fs.readdirSync(dir)).filter(name => /^\.callmd-(stage|init|retired|save)-/.test(name));
   return names.length ? ids.filter(id => names.some(name => name.split('-')[2] === digest(id))) : [];
 }

@@ -13,6 +13,11 @@ function stat(file) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
+/** A folder's real path. Where the system can't say it, as on some RAM disks, it is worked out name by name. */
+function realPath(dir) {
+  try { return fs.realpathSync.native(dir); } catch { return fs.realpathSync(dir); }
+}
+
 const plainName = name => name.normalize('NFC').toLowerCase();
 /**
  * Whether a name is really not there. One "no such file" can come from a file that is just being
@@ -61,4 +66,4 @@ function withoutCompanions(names) {
   return names.filter(name => !(name.startsWith('._') && all.has(name.slice(2))));
 }
 
-module.exports = { stat, absent, readText, missingFor, identify, isOrdinary, withoutCompanions };
+module.exports = { stat, realPath, absent, readText, missingFor, identify, isOrdinary, withoutCompanions };

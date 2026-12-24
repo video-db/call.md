@@ -10,7 +10,7 @@ const path = require('node:path');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
 const store = require('./store');
-const { absent, missingFor, readText } = require('./file-id');
+const { realPath, absent, missingFor, readText } = require('./file-id');
 const lock = require('./meeting-lock');
 const { token, stat, fail } = lock;
 
@@ -114,7 +114,7 @@ function keepProof(currentFile) {
 function proved(c, info) {
   return proofs().some(p => {
     if (p.meeting_id !== c.id || !info.started_at || p.started_at !== info.started_at || typeof p.dir !== 'string') return false;
-    try { return fs.realpathSync.native(p.dir) === fs.realpathSync.native(c.dir); } catch { return false; }
+    try { return realPath(p.dir) === realPath(c.dir); } catch { return false; }
   });
 }
 

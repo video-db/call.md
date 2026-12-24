@@ -19,7 +19,7 @@ const Claim = require('./recording-owner');
 const { addRow } = require('./meeting-index');
 const { prepareStages } = require('./meeting-stage');
 const lock = require('./meeting-lock');
-const { readText, missingFor } = require('./file-id');
+const { realPath, readText, missingFor } = require('./file-id');
 const P = require('./paths');
 const store = require('./store');
 const T = require('./transcript');
@@ -429,7 +429,7 @@ const STEPS = { finish, recover, row, waitingRow, event, fill, change, rename, a
 
 /** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
 async function prepare(job) {
-  try { await prepareStages(fs.realpathSync.native(P.userPath(P.meetingsRoot()))); } catch { /* no calls folder yet */ }
+  try { await prepareStages(realPath(P.userPath(P.meetingsRoot()))); } catch { /* no calls folder yet */ }
   await Gate.investigate(job.id);
   const owner = Claim.ownerOf(path.join(P.meetingsRoot(), job.id));
   if (owner) await lock.investigate(owner);

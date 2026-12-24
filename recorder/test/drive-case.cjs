@@ -12,12 +12,12 @@ fs.mkdirSync(paths.meetingsRoot(), { recursive: true });
 const G = require('../lib/meeting-guard');
 const F = require('../lib/call-files');
 const drive = require('../lib/drive');
-const { withoutCompanions } = require('../lib/file-id');
+const { realPath, withoutCompanions } = require('../lib/file-id');
 const { record, jobOf, finishing, line } = require('./call-fixture.cjs');
 
 const id = '2026-01-01-1010-alpha';
 const who = { source: null, session: 's', started: '2026-01-01T10:10:00.000Z' };
-const root = () => fs.realpathSync.native(paths.meetingsRoot());
+const root = () => realPath(paths.meetingsRoot());
 const file = name => path.join(root(), id, name);
 const text = name => fs.readFileSync(file(name), 'utf8');
 const make = () => G.claimNew(id, c => G.replace(c, file('info.json'), JSON.stringify({ meeting_id: id, capture_session_id: 's', started_at: who.started })));

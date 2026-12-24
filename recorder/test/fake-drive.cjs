@@ -10,6 +10,7 @@
  *   private  the same, mounted for its owner only, so only a refused mode change shows it
  *   share    a share on Windows of such a drive: the try goes well and the calls folder keeps its number, but a
  *            call's folder and its files get another one at every look
+ *   nameless a RAM disk on Windows that can't say a real path
  *   refuses  nothing can be tried out on it
  */
 const fs = require('node:fs');
@@ -77,6 +78,8 @@ if (kind === 'share') {
     return s;
   };
 }
+
+if (kind === 'nameless') fs.realpathSync.native = () => { throw Object.assign(new Error('refused'), { code: 'EISDIR' }); };
 
 if (kind === 'refuses') {
   const { mkdirSync } = fs;

@@ -10,13 +10,13 @@
  * has really ended. One second thread then works for the other calls.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { AddonGate, shared, OPERATION, RECORDING } = require('./addon-gate');
 const F = require('./call-files');
 const Gate = require('./meeting-guard');
 const drive = require('./drive');
+const { realPath } = require('./file-id');
 const lock = require('./meeting-lock');
 const stage = require('./meeting-stage');
 const store = require('./store');
@@ -80,7 +80,7 @@ class CallWrites {
   async tryDrive() {
     const wanted = () => !this.current && !this.holds.size;
     if (!wanted()) return;
-    try { await drive.ask(fs.realpathSync.native(P.userPath(P.meetingsRoot())), { log: this.log, wanted }); }
+    try { await drive.ask(realPath(P.userPath(P.meetingsRoot())), { log: this.log, wanted }); }
     catch { /* no calls folder yet */ }
   }
 

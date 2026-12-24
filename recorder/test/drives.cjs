@@ -44,6 +44,7 @@ const drives = [
     { name: 'a fake FAT32 drive on Linux mounted for its owner only', at: () => os.tmpdir(), fake: 'private', kind: 'plain' },
   ]),
   ...(process.platform === 'win32' ? [] : [{ name: 'a fake share on Windows that gives a call another number', at: () => os.tmpdir(), fake: 'share', kind: 'plain' }]),
+  { name: 'a fake drive that cannot say a real path', at: () => os.tmpdir(), fake: 'nameless', kind: 'plain' },
   { name: 'a drive where nothing can be tried out', at: () => os.tmpdir(), fake: 'refuses', kind: 'plain' },
   ...(process.platform === 'darwin' ? [
     { name: 'a real exFAT drive', at: () => image('exfat', 'ExFAT'), kind: 'plain' },

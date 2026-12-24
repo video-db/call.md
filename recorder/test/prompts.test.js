@@ -235,5 +235,5 @@ test('the processing card on a second Quit: the alert\'s words, Quit now, and Ke
   assert.equal(pill.closable, true);
   assert.equal(pill.expiresAt, undefined);
   // Nothing waits to close: the same card, with what quitting may cost.
-  assert.deepEqual(P.quitNowPill({ waits: false }), { ...pill, text: 'Quitting now may cut it short.' });
+  assert.deepEqual(P.quitNowPill({ waits: false }), { ...pill, tag: 'Your recording is still saving.', text: 'Quitting now may cut it short.' });
 });

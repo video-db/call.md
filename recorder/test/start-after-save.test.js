@@ -693,7 +693,7 @@ async function pastLimit(t, settings = {}) {
 const quitCard = (a) => a.context.questions.get('quit-now') || null;
 /** The card asks, and nothing waits to close behind it. */
 function asks(a) {
-  assert.deepEqual([quitCard(a).tag, quitCard(a).text], ['Your recording is still processing.', 'Quitting now may cut it short.']);
+  assert.deepEqual([quitCard(a).tag, quitCard(a).text], ['Your recording is still saving.', 'Quitting now may cut it short.']);
   assert.deepEqual(quitCard(a).actions.map((x) => x.label), ['Quit now', 'Keep processing']);
   assert.deepEqual([quitWaits(a.context), a.seen.exits], [false, []]);
 }

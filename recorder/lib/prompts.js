@@ -222,7 +222,7 @@ function quitPill() {
 function quitNowPill({ waits = true } = {}) {
   return {
     kind: 'quit-now',
-    tag: 'Your recording is still processing.',
+    tag: waits ? 'Your recording is still processing.' : 'Your recording is still saving.',
     text: waits ? 'Call.md closes by itself once it is ready. Quit now, and it finishes the next time Call.md opens.' : 'Quitting now may cut it short.',
     actions: [
       { id: 'quit-now', label: 'Quit now' },

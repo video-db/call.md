@@ -296,6 +296,13 @@ async function electronMode(runtime) {
   }
 }
 
+/** Say what failed and stop. Never the whole error: a download's holds the server's answer, with its cookies, and words that are not the cause. */
+function endWith(error) {
+  console.error(error.stack || String(error));
+  for (let e = error.cause, n = 0; e && n < 20; e = e.cause, n += 1) console.error(`cause: ${e.code || e.name}: ${e.message}`);
+  process.exit(1);
+}
+
 /** Rename, tried for some seconds: a virus scanner may hold what was just written. */
 async function renameSoon(from, to) {
   for (let n = 1; ; n += 1) {
@@ -642,7 +649,7 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
           throw Object.assign(second, { fallback: true });
         }
       }
-      fs.rmSync(paths.userPath(temp), { recursive: true, force: true });
+      fs.rmSync(paths.userPath(temp), { recursive: true, force: true, maxRetries: 3 });
     }
 
     if (!fs.existsSync(paths.userPath(runtimeFiles(runtime).capture))) {
@@ -779,7 +786,7 @@ async function main(args) {
     return;
   }
   if (args.includes('--electron')) {
-    await electronMode(path.resolve(flag('--electron')));
+    await electronMode(path.resolve(flag('--electron'))).catch(endWith);
     return;
   }
   const dataDir = resolveDataDir(flag('--data'));

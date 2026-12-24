@@ -5,7 +5,7 @@
 // package whose install.js makes Electron.app (with a fuse wire) and electron.exe.
 // SIM_NPM=fail|integrity|silent (the cause only in npm's own log, like npm 10 offline), SIM_NPM_SLEEP_MS, SIM_ELECTRON=fail|stall and SIM_CAPTURE_URL change what happens.
 // SIM_ELECTRON=noloader: Electron's unpacker does not load, as on a Windows without the Visual C++ Redistributable.
-// Its downloader then gives a stand-in zip that tar.cjs reads; SIM_ELECTRON_GET=damaged|empty|offline changes that.
+// Its downloader then gives a stand-in zip that tar.cjs reads; SIM_ELECTRON_GET=damaged|empty|offline|403|404 changes that.
 // SIM_ELECTRON_ARCH=arm64|x64 gives Electron.app a program header for that Mac.
 
 const fs = require('fs');
@@ -129,6 +129,12 @@ exports.downloadArtifact = async (d) => {
   const how = process.env.SIM_ELECTRON_GET;
   if (how === 'empty') throw new Error('Response body is empty');
   if (how === 'offline') throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND github.com'), { code: 'ENOTFOUND' }) });
+  // The real one's error keeps the whole answer. Words in it are not the cause, and its cookies are nobody's business.
+  if (how === '403' || how === '404') {
+    const headers = { 'set-cookie': 'session=cookie-of-the-proxy', 'x-policy': 'network certificate' };
+    const response = new Response('', { status: Number(how), statusText: how === '403' ? 'Forbidden' : 'Not Found', headers });
+    throw Object.assign(new Error('Response code ' + how + ' (' + response.statusText + ') for https://github.com/electron/electron/releases/download/v' + d.version + '/electron.zip', { cause: Object.assign(new Error('refused'), { code: 'E_ANSWER', response }) }), { name: 'HTTPError', response });
+  }
   const name = 'electron-v' + d.version + '-' + d.platform + '-' + d.arch + '.zip';
   const file = path.join(fs.mkdtempSync(path.join(d.tempDirectory, 'electron-download-')), name);
   fs.writeFileSync(file, ${JSON.stringify(zip)} + (how === 'damaged' ? ' ' : ''));

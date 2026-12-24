@@ -84,10 +84,16 @@ test('a download that fails in the fallback keeps its cause, and always has a hi
     const c = computer({ SIM_ELECTRON_GET: how });
     assert.equal(c.install(), 1);
     assert.equal(count(c.log(), /^tar /gm), 0);
-    return [c.state().error, c.state().hint];
+    for (const text of [c.installLog(), J(c.state())]) assert.doesNotMatch(text, /cookie|x-policy/i, 'nothing of the server\'s answer is kept');
+    return [c.state().error, c.state().hint, c.installLog()];
   };
-  assert.deepEqual(said('empty'), ['downloading Electron failed', 'Check the internet connection']);
-  assert.deepEqual(said('offline'), ['this computer cannot reach github.com', 'Check the internet connection, or set HTTPS_PROXY if this network needs a proxy']);
+  const [error, hint, log] = said('403');
+  assert.deepEqual([error, hint], ['github.com refused the download', 'A firewall or proxy may block it']);
+  assert.match(log, /Error: Response code 403 \(Forbidden\)/);
+  assert.match(log, /cause: E_ANSWER: refused/, 'the causes under it are said too');
+  assert.deepEqual(said('404').slice(0, 2), ['downloading Electron failed', 'Check the internet connection']);
+  assert.deepEqual(said('empty').slice(0, 2), ['downloading Electron failed', 'Check the internet connection']);
+  assert.deepEqual(said('offline').slice(0, 2), ['this computer cannot reach github.com', 'Check the internet connection, or set HTTPS_PROXY if this network needs a proxy']);
 });
 
 test('an install stopped in the unpacking or before path.txt never looks installed, and the next try finishes it', () => {

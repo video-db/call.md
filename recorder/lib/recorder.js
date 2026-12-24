@@ -3235,7 +3235,8 @@ class Recorder {
    * saved. The first try is made at once. Stop does not wait for the others.
    */
   async indexMeeting(m, durationSec) {
-    const skipped = (why) => this.log('warn', `index row skipped: ${why}`); // no name and no path
+    // No name and no path in the log: only what went wrong.
+    const skipped = (why) => this.log('warn', `index row skipped: ${why}`);
     const waits = this.t.indexReadMs;
     let text;
     for (let tries = 0; text === undefined; tries++) {
@@ -3249,7 +3250,7 @@ class Recorder {
         // Strict: an index that cannot be read is left alone, never rewritten as if it were empty.
         text = store.readText(this.paths.index, '', { strict: true });
       } catch (error) {
-        if (tries >= waits.length) return skipped(`read error ${error.code || error.name}`);
+        if (tries >= waits.length || !store.TRANSIENT_IO.has(error.code)) return skipped(`read error ${error.code || error.name}`);
         await sleep(waits[tries]);
       }
     }
@@ -3261,7 +3262,7 @@ class Recorder {
         duration: T.formatDuration(durationSec),
       }));
     } catch (error) {
-      this.log('warn', 'index.md could not be updated', { meeting: m.id, error: String(error) });
+      skipped(`write error ${error.code || error.name}`);
     }
   }
 

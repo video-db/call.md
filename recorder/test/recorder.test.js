@@ -3246,6 +3246,35 @@ for (const refused of [1, 2]) {
   });
 }
 
+test('an index.md that cannot be read for another reason is left alone at once', async (t) => {
+  const ctx = setup();
+  await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, () => true, 'EISDIR');
+  assert.equal((await ctx.rec.stop()).saved, true);
+  await tick(60);
+  assert.equal(index.reads, 1);
+  assert.deepEqual(index.rows(), index.earlier);
+  assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: read error EISDIR']);
+  await ctx.rec.shutdown();
+});
+
+test('an index.md that cannot be replaced is logged without a name or a path, and the meeting is saved', async (t) => {
+  const ctx = setup();
+  const m = await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, () => false);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === index.file) throw Object.assign(new Error(`EPERM: ${from} -> ${to}`), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  assert.equal((await ctx.rec.stop()).saved, true);
+  assert.equal(fs.readFileSync(index.file, 'utf8'), index.before);
+  const lines = ctx.logs.filter((l) => /index/.test(l.msg));
+  assert.deepEqual(lines.map((l) => l.msg), ['index row skipped: write error EPERM']);
+  assert.ok(![m.id, m.title, ctx.dataDir].some((text) => JSON.stringify(lines).includes(text)));
+  await ctx.rec.shutdown();
+});
+
 test('Stop does not wait for a busy index.md, and Quit does', async (t) => {
   const ctx = setup({ timing: { indexReadMs: [1500] } });
   const m = await talkedMeeting(ctx);

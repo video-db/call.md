@@ -372,9 +372,10 @@ test('signed out at the next launch: no capture process is started, and the file
   await again.rec.shutdown();
 });
 
-for (const later of ['in the same session', 'at the next launch', 'with another call in its folder']) {
+for (const later of ['in the same session', 'at the next launch', 'at the next launch, after a last try at Quit', 'with another call in its folder']) {
   test(`a call whose event log stays held through Stop: the capture stops, Stop is short, and the rest follows ${later}`, async (t) => {
-    const first = setup({ timing: { eventRetryMs: 20 } }); // Stop's own waits are the real ones
+    const atQuit = later.endsWith('Quit');
+    const first = setup({ timing: { eventRetryMs: atQuit ? 60_000 : 20 } }); // Stop's own waits are the real ones
     t.after(() => first.rec.shutdown());
     first.rec.start({ title: 'Held log' });
     await first.rec.startPromise;
@@ -402,14 +403,23 @@ for (const later of ['in the same session', 'at the next launch', 'with another 
     assert.equal(infoOf(m.dir).status, 'recording', 'not finished while the log is held');
     let rec = first.rec;
     let sender = c;
-    if (later === 'at the next launch') {
+    if (later.startsWith('at the next launch')) {
+      if (atQuit) held.mock.restore();
+      const tries = held.mock.callCount();
+      const closing = performance.now();
       await first.rec.shutdown();
+      assert.ok(performance.now() - closing < 1000, 'Quit is not held up');
+      if (!atQuit) assert.ok(held.mock.callCount() > tries, 'one more try');
       held.mock.restore();
+      const kept = eventsIn(m.dir).filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t);
+      assert.deepEqual(kept, atQuit ? ['muted', 'ended'] : []);
+      assert.equal(infoOf(m.dir).status, 'recording', 'the next launch finishes it');
       rec = setup({ dataDir: first.dataDir, keepCapture: true }).rec;
       t.after(() => rec.shutdown());
       assert.deepEqual(rec.resumeExportPolls(), [m.id]);
       await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
       sender = client();
+      if (atQuit) assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
     } else if (later === 'with another call in its folder') {
       fs.renameSync(m.dir, `${m.dir}-moved`);
       fs.mkdirSync(m.dir);

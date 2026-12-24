@@ -506,6 +506,7 @@ class Recorder {
     this.pending = null; // the start in progress, which Stop can call off
     this.picker = null; // the window picker on the controls, while it waits for an answer
     this.next = null; // the window picked with the screen icon before a recording: { app, bundleId, title }, in memory only
+    this.unfinished = new Set(); // calls whose last events Stop could not write (finishLate)
     this.nextMuted = { me: false, them: false }; // a side switched off before a recording, or while it starts: it records, then is muted right after the start
     this.listing = null; // that pick, while its capture process lists the windows
     this.screenLister = null; // { capture, timer }: the process that listed, kept a while for the next click
@@ -2798,7 +2799,16 @@ class Recorder {
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: String(error) });
       // Their retries go on. Once they are written the call is finished from its events, as a launch would.
       m.finishLate = m.unwritten.length > 0;
-      if (m.finishLate) this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length });
+      if (m.finishLate) {
+        this.unfinished.add(m);
+        // How many and of which kinds. Never what they say.
+        const kinds = {};
+        for (const line of m.unwritten) {
+          const { t } = JSON.parse(line);
+          kinds[t] = (kinds[t] || 0) + 1;
+        }
+        this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length, kinds });
+      }
     } finally {
       m.finished = !m.finishLate;
       try {
@@ -3252,6 +3262,7 @@ class Recorder {
         m.finishLate = false;
         m.finished = true;
         m.unwritten = [];
+        this.unfinished.delete(m);
         return null;
       }
       while (m.unwritten.length) {
@@ -3276,8 +3287,9 @@ class Recorder {
     if (m.finishLate) {
       m.finishLate = false;
       m.finished = true;
+      this.unfinished.delete(m);
       try {
-        this.resumeMeeting(m.id, 0, unfinished);
+        if (!this.quitting) this.resumeMeeting(m.id, 0, unfinished); // else the next launch, from the whole log
       } catch (error) {
         this.log('warn', 'could not finish the recording after its events', { error: error.code || error.name }); // the next launch does
       }
@@ -7493,6 +7505,11 @@ class Recorder {
     // A recording file that is being closed gets a moment; what is not sent yet goes out at the next launch.
     await this.delivery.shutdown({ waitMs: QUIT_FILE_WAIT_MS }).catch((e) => this.log('warn', 'ending the capture kept for a recording file failed', { error: String(e) }));
     await Promise.all(this.indexWrites); // at most a few short reads
+    // Events still waiting after Stop get one last try, without a wait.
+    for (const m of [...this.unfinished]) {
+      this.writeEvents(m);
+      clearTimeout(m.eventTimer);
+    }
     this.closed = true;
     for (const poll of this.exportPolls.values()) clearTimeout(poll.timer);
     this.exportPolls.clear();

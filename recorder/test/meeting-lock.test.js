@@ -1,0 +1,164 @@
+'use strict';
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { spawn, spawnSync } = require('node:child_process');
+const { Worker } = require('node:worker_threads');
+const lib = path.join(__dirname, '../lib');
+const L = require('../lib/meeting-lock');
+
+const mac = process.platform === 'darwin', win = process.platform === 'win32', linux = process.platform === 'linux';
+const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'lock-'));
+const env = extra => ({ ...process.env, CALL_MD_DEV: '1', ...extra });
+
+// Another profile or launch: a process of its own, with what the system tells it replaced first.
+const FAKES = `
+  const cp = require('node:child_process'), os = require('node:os'), real = cp.execFile;
+  const say = JSON.parse(process.env.FAKE || '{}');
+  if (say.host) os.hostname = () => say.host;
+  cp.execFile = (file, args, options, done) => {
+    if (say.blocked) return setImmediate(done, Object.assign(new Error('blocked'), { code: 'EPERM' }));
+    if (say.boot && /sysctl/.test(file)) return setImmediate(done, null, say.boot);
+    if (say.noStart && /osascript|powershell/.test(file) && !args.join(' ').includes(String(process.pid))) return setImmediate(done, new Error('no answer'));
+    return real(file, args, options, done);
+  };
+  const L = require(${JSON.stringify(path.join(lib, 'meeting-lock'))});
+  if (process.env.PROFILE) L.useProfile(process.env.PROFILE);
+`;
+async function hold(fake = {}, extra = {}, dir) {
+  const child = spawn(process.execPath, ['-e', FAKES + `L.learn().then(() => {
+    ${dir ? `L.acquire(${JSON.stringify(dir)});` : ''}
+    process.stdout.write(L.token() + '\\n');
+  }); setInterval(() => {}, 1000);`], { env: env({ FAKE: JSON.stringify(fake), ...extra }), stdio: ['ignore', 'pipe', 'inherit'] });
+  const [data] = await once(child.stdout, 'data');
+  return { holder: String(data).trim(), kill: async () => { child.kill('SIGKILL'); await once(child, 'exit'); } };
+}
+function ask(holder, fake = {}, extra = {}) {
+  const run = spawnSync(process.execPath, ['-e', FAKES + `L.investigate(process.argv[1]).then(dead => console.log(dead));`, holder],
+    { env: env({ FAKE: JSON.stringify(fake), ...extra }), encoding: 'utf8', timeout: 20000 });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout.trim() === 'true';
+}
+const change = (holder, values) => {
+  const names = ['host', 'boot', 'pid', 'start', 'run', 'thread', 'profile', 'folder', 'id'];
+  return holder.split('.').map((part, i) => values[names[i]] ?? part).join('.');
+};
+const F = 'f'.repeat(16);
+
+test('A live holder stays alive when the boot value or the start time cannot be trusted, and a dead one is found', async () => {
+  const other = await hold();
+  try {
+    assert.equal(ask(other.holder), false);
+    if (mac) assert.equal(ask(other.holder, { boot: 'another boot' }), false);
+    if (!linux) assert.equal(ask(change(other.holder, { boot: F })), false);
+    if (!linux) assert.equal(ask(other.holder, { noStart: true }), false);
+    assert.equal(ask(other.holder, { blocked: true }), false);
+    const { start } = L.parse(other.holder);
+    assert.equal(ask(change(other.holder, { start: String(BigInt(start) - 5n) })), true, 'the pid belongs to another process now');
+    assert.equal(ask(change(other.holder, { start: '0' })), false);
+    if (mac) assert.equal(ask(change(other.holder, { start: '0', boot: F })), true, 'without a start time, another boot proves it');
+    if (win) assert.equal(L.parse(other.holder).boot, '0');
+  } finally { await other.kill(); }
+  assert.equal(ask(other.holder), true);
+  if (mac) assert.equal(ask(other.holder, { boot: 'another boot' }), true);
+});
+
+test('A holder that is malformed or from another computer is never taken for dead', async () => {
+  const other = await hold();
+  await other.kill();
+  assert.equal(ask(other.holder), true);
+  assert.equal(ask(change(other.holder, { host: F, boot: F, profile: F, folder: F })), false);
+  for (const text of ['', 'x', other.holder + 'x', other.holder.split('.').slice(1).join('.'), change(other.holder, { pid: '0' }), change(other.holder, { pid: '2147483648' })]) {
+    assert.equal(ask(text), false, text);
+  }
+});
+
+test('A changed computer name after a crash leaves no lock behind', async () => {
+  const profile = folder(), dir = path.join(folder(), 'index.lock');
+  const old = await hold({ host: 'old-name' }, { PROFILE: profile }, dir);
+  // Only the profile can prove it here: no boot value.
+  const renamed = change(old.holder, { boot: '0' });
+  const now = { host: 'new-name' };
+  assert.equal(ask(renamed, now, { PROFILE: profile }), false);
+  await old.kill();
+  assert.equal(ask(renamed, now, { PROFILE: folder() }), false);
+  assert.equal(ask(renamed, now, { PROFILE: profile }), true);
+  const run = spawnSync(process.execPath, ['-e', FAKES + `L.investigateLocks([process.argv[1]]).then(() => L.acquire((L.prepare(process.argv[1]), process.argv[1]))())`, dir],
+    { env: env({ FAKE: JSON.stringify(now), PROFILE: profile }), encoding: 'utf8', timeout: 20000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test("The CLI's gate is not taken as the app's own", async () => {
+  const profile = folder(), dir = path.join(folder(), 'gate.lock');
+  const cli = await hold({}, { PROFILE: profile }, dir);
+  try {
+    assert.equal(ask(cli.holder, {}, { PROFILE: profile }), false);
+    L.useProfile(profile);
+    await L.investigateLocks([dir]);
+    assert.throws(() => L.prepare(dir), { code: 'EBUSY' });
+  } finally { await cli.kill(); }
+  await L.investigateLocks([dir]);
+  L.prepare(dir);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('A claim made while the system cannot be asked holds as long as its process, and no longer', async () => {
+  const other = await hold({ blocked: true });
+  try {
+    if (!linux) assert.equal(L.parse(other.holder).start, '0');
+    assert.equal(ask(other.holder), false);
+    assert.equal(ask(other.holder, { blocked: true }), false);
+  } finally { await other.kill(); }
+  assert.equal(ask(other.holder, { blocked: true }), true);
+});
+
+test('The main thread never waits for the system: an unknown holder counts as alive until it was asked about', async t => {
+  const other = await hold();
+  try {
+    const reused = change(other.holder, { start: String(BigInt(L.parse(other.holder).start) - 5n) });
+    const cp = require('node:child_process');
+    for (const name of ['execFileSync', 'execSync', 'spawnSync']) t.mock.method(cp, name, assert.fail);
+    assert.equal(L.abandoned(reused), linux); // Linux keeps it in memory
+    assert.equal(await L.investigate(reused), true);
+    assert.equal(L.abandoned(reused), true);
+  } finally { await other.kill(); }
+});
+
+test('A lock made by a stopped thread is cleared only after that thread has ended', async () => {
+  const dir = path.join(folder(), 'gate.lock');
+  const thread = new Worker(`const L = require(${JSON.stringify(path.join(lib, 'meeting-lock'))});
+    L.acquire(${JSON.stringify(dir)}); require('node:worker_threads').parentPort.postMessage(L.token()); setInterval(() => {}, 1000);`,
+  { eval: true, workerData: { callmdHolder: L.holder() } });
+  const [holder] = await once(thread, 'message');
+  assert.equal(L.parse(holder).run, L.parse(L.token()).run);
+  assert.notEqual(L.parse(holder).thread, L.parse(L.token()).thread);
+  const { threadId } = thread;
+  assert.throws(() => L.prepare(dir), { code: 'EBUSY' });
+  await thread.terminate();
+  assert.throws(() => L.prepare(dir), { code: 'EBUSY' });
+  L.threadEnded(threadId);
+  L.prepare(dir);
+  assert.equal(fs.existsSync(dir), false);
+  // A thread that doesn't know its launch would clear the main thread's locks.
+  const stranger = new Worker(`require(${JSON.stringify(path.join(lib, 'meeting-lock'))})`, { eval: true });
+  const [error] = await once(stranger, 'error');
+  assert.match(error.message, /holder of its launch/);
+});
+
+test('The same pid and start ticks after a restart are not taken for the old recorder', { skip: !linux && 'Linux only' }, async () => {
+  const other = await hold();
+  try {
+    assert.equal(ask(other.holder), false);
+    assert.equal(ask(change(other.holder, { boot: F })), true);
+  } finally { await other.kill(); }
+});
+
+test('Our own pid from an older launch is dead', () => {
+  assert.equal(L.abandoned(change(L.token(), { run: F })), true);
+  assert.equal(L.abandoned(L.token()), false);
+});

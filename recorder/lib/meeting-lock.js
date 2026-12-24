@@ -1,0 +1,208 @@
+'use strict';
+
+/**
+ * Short locks as folders, and whose they are. A lock, gate, stage or recording claim carries its
+ * holder's name, made here. A holder is taken for dead only on proof: a wrong "dead" would let a
+ * second profile finish or delete a call that is still being recorded.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
+const { isMainThread, threadId, workerData } = require('node:worker_threads');
+const { profileId } = require('./paths');
+const { stat, identify, withoutCompanions } = require('./file-id');
+const lookup = require('./system-lookup');
+
+function fail(code = 'EBUSY') {
+  throw Object.assign(new Error('Meeting unavailable'), { code });
+}
+
+function stamp(s) {
+  return identify(s) ?? fail();
+}
+
+function fingerprint(dir) {
+  const s = stat(dir);
+  if (!s) fail('ENOENT');
+  if (!s.isDirectory()) fail();
+  return stamp(s);
+}
+
+const NONE = '0'; // a value that isn't known (yet)
+const short = text => text ? profileId(text).slice(0, 16) : NONE;
+
+// Every thread of one launch is one holder with its own thread number. A thread that wasn't given
+// the launch's id would take the main thread's locks for an older launch's.
+const shared = workerData?.callmdHolder;
+if (!isMainThread && !shared) throw new Error('A thread needs the holder of its launch');
+const own = {
+  host: short(os.hostname()),
+  boot: short(lookup.bootNow()),
+  pid: process.pid,
+  start: lookup.birthNow(process.pid) ?? NONE,
+  run: short(randomUUID()),
+  profile: NONE,
+  folder: NONE,
+  ...shared,
+  thread: threadId,
+};
+
+/** The profile this process works for. Its own older locks stay its own when the computer's name changes. */
+function useProfile(dataDir) {
+  try {
+    const real = fs.realpathSync.native(dataDir);
+    const [, number, birth] = fingerprint(real).split(':'); // the drive's number can change with a restart
+    own.folder = short(number + ':' + birth);
+    own.profile = short(real);
+  } catch {
+    // Without it, only the computer's name and boot say whose a lock is.
+  }
+}
+
+/** Asks for this process's own boot and start time. Until they are known its holders say so. */
+let learning = isMainThread ? null : Promise.resolve(); // the main thread asks, and starts a thread with the answers
+function learn() {
+  learning ??= Promise.all([lookup.boot(), lookup.birth(process.pid)]).then(([boot, start]) => {
+    if (boot) own.boot = short(boot);
+    if (start) own.start = start;
+  });
+  return learning;
+}
+
+/** What a thread of this launch needs to be the same holder. */
+function holder() {
+  const { thread, ...rest } = own;
+  return rest;
+}
+
+const FIELDS = ['host', 'boot', 'pid', 'start', 'run', 'thread', 'profile', 'folder'];
+function token() {
+  return FIELDS.map(field => own[field]).join('.') + '.' + randomUUID();
+}
+
+const HASH = '(?:0|[a-f0-9]{16})';
+const TOKEN = new RegExp(`^([a-f0-9]{16})\\.(${HASH})\\.([1-9]\\d{0,9})\\.(0|[1-9]\\d{0,20})\\.([a-f0-9]{16})\\.(\\d{1,9})\\.(${HASH})\\.(${HASH})\\.[a-f0-9-]{36}$`);
+function parse(text) {
+  const found = TOKEN.exec(text);
+  if (!found) return null;
+  const made = Object.fromEntries(FIELDS.map((field, i) => [field, found[i + 1]]));
+  made.pid = Number(made.pid);
+  made.thread = Number(made.thread);
+  return made.pid > 0x7fffffff ? null : made;
+}
+
+const known = value => value !== NONE;
+const same = (made, field) => known(made[field]) && made[field] === own[field];
+function thisComputer(made) {
+  return made.host === own.host || (process.platform !== 'win32' && same(made, 'boot')) ||
+    (same(made, 'profile') && same(made, 'folder'));
+}
+
+const DEAD = 'dead', ALIVE = 'alive', UNKNOWN = 'unknown';
+const gone = new Set(); // holders proved dead; that never changes back
+const ended = new Set(); // threads of this launch that have exited
+
+/** The rules in order. start is the process's real start time, null when it can't be read, undefined when nobody asked yet. */
+function judge(text, start) {
+  if (gone.has(text)) return DEAD;
+  const made = parse(text);
+  if (!made) return ALIVE;
+  if (made.run === own.run) return ended.has(made.thread) ? DEAD : ALIVE;
+  if (!thisComputer(made)) return ALIVE;
+  const otherBoot = known(made.boot) && known(own.boot) && made.boot !== own.boot;
+  if (process.platform === 'linux' && otherBoot) return DEAD; // start times there count from the boot
+  try { process.kill(made.pid, 0); }
+  catch (error) { if (error.code === 'ESRCH') return DEAD; }
+  if (made.pid === process.pid) return DEAD;
+  if (known(made.start)) {
+    if (start === undefined) return UNKNOWN;
+    if (start) return start === made.start ? ALIVE : DEAD;
+  }
+  return process.platform === 'darwin' && otherBoot ? DEAD : ALIVE;
+}
+
+/** Whether a holder is proved dead, from what is known now. Never waits: a holder that has to be asked about counts as alive. */
+function abandoned(text) {
+  const made = parse(text);
+  return judge(text, made && process.platform === 'linux' ? lookup.birthNow(made.pid) : undefined) === DEAD;
+}
+
+/** Asks about a holder. Runs before a lock is taken, never while one is held. */
+async function investigate(text) {
+  if (judge(text) === UNKNOWN || !known(own.boot)) {
+    await learn();
+    const made = parse(text);
+    if (judge(text) === UNKNOWN && judge(text, await lookup.birth(made.pid)) === DEAD) gone.add(text);
+  }
+  return abandoned(text);
+}
+
+/** The holder of a lock folder, or null. */
+function holderOf(dir) {
+  let names;
+  try { names = withoutCompanions(fs.readdirSync(dir)); } catch { return null; }
+  return names.length === 1 ? names[0] : null;
+}
+
+/** Before a command: asks about every holder in its way, together. */
+async function investigateLocks(dirs) {
+  await Promise.all(dirs.map(holderOf).filter(Boolean).map(investigate));
+}
+
+const pending = new Set();
+function clean(record) {
+  const { dir, child, fingerprint: expected } = record;
+  try {
+    if (!stat(dir) || fingerprint(dir) !== expected) return true;
+    if (child) {
+      try { fs.unlinkSync(path.join(dir, child)); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    // A published successor always has a different child and is nonempty.
+    if (fingerprint(dir) === expected) fs.rmdirSync(dir);
+    return true;
+  } catch { return false; }
+}
+
+function finish(record, delay = 20) {
+  pending.add(record);
+  if (clean(record)) return pending.delete(record);
+  setTimeout(() => {
+    if (pending.has(record)) finish(record, Math.min(5000, delay * 2));
+  }, delay).unref();
+}
+
+function prepare(dir) {
+  for (const old of pending) if (old.dir === dir && clean(old)) pending.delete(old);
+  if (!stat(dir)) return;
+  const expected = fingerprint(dir);
+  const files = withoutCompanions(fs.readdirSync(dir));
+  if (files.length > 1 || (files.length && !abandoned(files[0]))) fail();
+  if (!clean({ dir, child: files[0], fingerprint: expected })) fail();
+}
+
+function acquire(dir) {
+  const child = token();
+  const temp = dir + '.' + randomUUID();
+  fs.mkdirSync(temp, { mode: 0o700 });
+  const record = { dir: temp, child, fingerprint: fingerprint(temp) };
+  try {
+    fs.writeFileSync(path.join(temp, child), '', { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temp, dir);
+    record.dir = dir;
+    return () => finish(record);
+  } catch {
+    finish(record);
+    fail();
+  }
+}
+
+/** A thread of this launch has exited: what it held may be cleared. */
+function threadEnded(id) {
+  ended.add(id);
+}
+
+module.exports = { stat, stamp, fingerprint, fail, token, parse, judge, abandoned, investigate, investigateLocks, holderOf,
+  prepare, acquire, learn, holder, useProfile, threadEnded, DEAD, ALIVE, UNKNOWN };

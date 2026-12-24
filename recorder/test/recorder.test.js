@@ -1850,13 +1850,14 @@ test('Stop and Quit leave in time while a disk operation never returns, and noth
   assert.equal(stopped.saved, false);
   assert.equal(ctx.rec.status, 'idle', 'Record works again');
   await until(() => writes.stuckCalls().length, 3000, 'given up');
-  assert.ok(ctx.rec.busyWith().includes('saving'), 'an update waits for it');
+  assert.deepEqual(ctx.rec.stuckCalls(), [m.id], 'an update waits for it');
   assert.ok(!ctx.rec.notReady().includes(m.id), 'waiting for it would never end');
   await until(() => flashed(ctx, /could not be saved/).length, 1000, 'the person is told');
   const quitting = performance.now();
   await ctx.rec.shutdown({ deadline: quitting + 4000 });
   assert.ok(performance.now() - quitting < 4500);
   assert.equal(writes.ended, false, 'the app then ends its own process');
+  assert.deepEqual(ctx.rec.stuckCalls(), [m.id], 'still, when the update is about to go in');
   assert.equal(store.readJson(file).status, 'recording', 'so the next launch finishes it');
   assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1);
 });

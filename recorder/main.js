@@ -6765,7 +6765,7 @@ async function shutdownAndExit(why) {
   // The last events (the recording stopped, the quit) go now if they can, within 2 s; else at the next launch.
   await analytics.shutdown().catch(() => {});
   // A call that got stuck while Call.md was closing isn't saved: its update waits too.
-  await updateOnQuit(why, busyAtQuit || Boolean(recorder?.writes.stuckCalls().length));
+  await updateOnQuit(why, busyAtQuit || Boolean(recorder?.stuckCalls().length));
   exitNow();
 }
 

@@ -723,8 +723,13 @@ class Recorder {
     return new Map([...this.pendingRecordings].filter(([, phase]) => phase !== 'page'));
   }
 
+  /** Calls this launch could not finish saving; the next one does. An update waits for them, also asked after shutdown. */
+  stuckCalls() {
+    return this.callWrites?.stuckCalls() ?? [];
+  }
+
   notReady(options) {
-    const stuck = this.callWrites?.stuckCalls() ?? []; // waiting can't finish these: the next launch does
+    const stuck = this.stuckCalls(); // waiting can't finish these
     return [...this.pendingWork(options).keys()].filter(id => !stuck.includes(id));
   }
 
@@ -736,8 +741,7 @@ class Recorder {
     const work = new Set(this.pendingWork().values());
     if (work.delete('page')) work.add('export');
     if (work.delete('checking')) work.add('saving');
-    // A call that couldn't be saved in this launch isn't on disk yet, so an update still waits for it.
-    if (this.stopPromise || this.m?.stopping || this.callWrites?.stuckCalls().length) work.add('saving');
+    if (this.stopPromise || this.m?.stopping) work.add('saving');
     out.push(...work);
     if (this.reviewJobs.size) out.push('coach_review');
     if (this.summaryJobs.size) out.push('summary');
@@ -7756,7 +7760,7 @@ class Recorder {
 
   /** The words of a call that isn't saved survive a power cut too: the next launch finishes it from its log. */
   async flushLogs() {
-    const ids = new Set([...this.writes.stuckCalls(), ...[...this.unfinished].map(m => m.id)]);
+    const ids = new Set([...this.stuckCalls(), ...[...this.unfinished].map(m => m.id)]);
     const flush = async id => {
       const log = await fs.promises.open(path.join(P.meetingDir(this.d.dataDir, id), 'events.jsonl'), 'r+');
       try { await log.sync(); } finally { await log.close(); }

@@ -61,8 +61,8 @@ class Installer {
       fs.mkdirSync(path.dirname(bin), { recursive: true });
       fs.writeFileSync(bin, 'capture');
     } catch (error) {
-      console.error('Installation failed:', error.message);
-      process.exit(1);
+      // Like the real one: it says so and carries on.
+      console.warn(\`VideoDB Capture binary download failed (\${error.message}).\`);
     }
   }
 }

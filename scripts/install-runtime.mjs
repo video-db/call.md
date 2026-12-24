@@ -219,6 +219,8 @@ async function captureMode(runtime) {
   const installer = new Installer(config);
   if (typeof installer.downloadFile === 'function') installer.downloadFile = (url, dest) => downloadFile(url, dest);
   await installer.install();
+  // It only prints why a download failed. Fail here, so that the cause is told and a damaged download is tried again.
+  if (!fs.existsSync(paths.userPath(runtimeFiles(runtime).capture))) process.exitCode = 1;
 }
 
 /** The version of the capture program a runtime was installed with: the pinned one, or the videodb package's own. */

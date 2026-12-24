@@ -102,10 +102,12 @@ function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo
   })();
 }
 
-function readText(file, fallback = '') {
+/** strict: only a missing file reads as the fallback; any other failure is thrown. */
+function readText(file, fallback = '', { strict = false } = {}) {
   try {
     return fs.readFileSync(userPath(file), 'utf8');
-  } catch {
+  } catch (error) {
+    if (strict && error.code !== 'ENOENT') throw error;
     return fallback;
   }
 }

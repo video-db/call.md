@@ -15,6 +15,7 @@ const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
+const { parseIndex, updateIndex } = require('../lib/export-md');
 const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
@@ -3186,6 +3187,38 @@ test('a broken index.md never keeps a meeting from being saved (REC-102)', async
   assert.ok(ctx.rec.exportPolls.has(m.id));
   await ctx.rec.shutdown();
 });
+
+for (const code of ['EBUSY', 'EACCES', 'EIO']) {
+  test(`an index.md that cannot be read (${code}) keeps every row, and the meeting is still saved`, async (t) => {
+    const ctx = setup();
+    const file = ctx.rec.paths.index;
+    const entry = (n) => ({ date: `2026-10-0${n}`, name: `Call ${n}`, path: `2026-10-0${n}-1030-call-${n}`, duration: '5m' });
+    const before = [1, 2, 3].reduce((text, n) => updateIndex(text, entry(n)), '');
+    store.writeFileAtomic(file, before);
+    const m = await talkedMeeting(ctx);
+    const read = fs.readFileSync;
+    let failed = 0;
+    const reads = t.mock.method(fs, 'readFileSync', function (target, ...rest) {
+      if (target === file) {
+        failed++;
+        throw Object.assign(new Error(code), { code });
+      }
+      return read.call(this, target, ...rest);
+    });
+    const stopped = await ctx.rec.stop();
+    reads.mock.restore();
+    assert.ok(failed > 0, 'the read of index.md failed');
+    assert.equal(stopped.saved, true);
+    assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'index.md is unchanged');
+    assert.equal(parseIndex(before).length, 3);
+    // The next meeting is listed beside the earlier ones.
+    const next = await talkedMeeting(ctx);
+    await ctx.rec.stop();
+    assert.deepEqual(parseIndex(fs.readFileSync(file, 'utf8')).map((e) => e.path), [next.id, entry(3).path, entry(2).path, entry(1).path]);
+    await ctx.rec.shutdown();
+  });
+}
 
 test('a sleep during a recording is written down, and clip times leave it out (REC-71, REC-155)', async () => {
   const ctx = setup();

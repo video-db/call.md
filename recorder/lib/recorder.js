@@ -3226,7 +3226,8 @@ class Recorder {
     if (!fs.existsSync(P.userPath(summaryFile))) store.writeFileAtomic(summaryFile, md.renderSummaryMarkdown(meta));
     // index.md only lists the meetings: a broken one never keeps a meeting from being saved.
     try {
-      const index = md.updateIndex(store.readText(this.paths.index), {
+      // Strict: an index that cannot be read is left alone, never rewritten as if it were empty.
+      const index = md.updateIndex(store.readText(this.paths.index, '', { strict: true }), {
         date: T.isoDate(new Date(m.startedAt)),
         name: m.title,
         path: P.meetingRelPath(m.id),

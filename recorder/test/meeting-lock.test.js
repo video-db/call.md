@@ -162,3 +162,38 @@ test('Our own pid from an older launch is dead', () => {
   assert.equal(L.abandoned(change(L.token(), { run: F })), true);
   assert.equal(L.abandoned(L.token()), false);
 });
+
+test('A lock that vanishes or cannot be looked at is busy, and says nothing about the call', t => {
+  const { readdirSync, lstatSync } = fs;
+  for (const [name, real] of [['readdirSync', readdirSync], ['lstatSync', lstatSync]]) for (const code of ['ENOENT', 'EINVAL', 'EPERM', 'EIO']) {
+    if (name === 'lstatSync' && code === 'ENOENT') continue; // then there is no lock
+    const dir = path.join(folder(), 'gate');
+    L.acquire(dir);
+    const mock = t.mock.method(fs, name, (file, ...args) => {
+      if (file === dir) throw Object.assign(new Error(code), { code });
+      return real(file, ...args);
+    });
+    assert.throws(() => L.prepare(dir), { code: 'EBUSY' }, name + ' ' + code);
+    mock.mock.restore();
+    assert.equal(fs.readdirSync(dir).length, 1);
+  }
+});
+
+test("Another computer's holder stays alive when this one can't give its data folder a number", () => {
+  // Two computers with other names and the same user name: the same path, not the same folder.
+  for (const fake of ['', 'refuses', 'linux']) {
+    if (fake === 'linux' && win) continue;
+    const temp = folder(), data = path.join(temp, 'data');
+    const run = (host, code) => {
+      const r = spawnSync(process.execPath, ['--require', path.join(__dirname, 'fake-drive.cjs'), '-e', `require('node:os').hostname = () => '${host}';
+        const L = require('./meeting-lock'); L.useProfile(${JSON.stringify(data)}); ${code}`], { cwd: lib, encoding: 'utf8', timeout: 20000, env: env({ CALLMD_FAKE_DRIVE: fake }) });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    fs.mkdirSync(data);
+    const there = change(run('computer-a', 'L.learn().then(() => console.log(L.token()))'), { boot: F });
+    fs.renameSync(data, data + '-a');
+    fs.mkdirSync(data);
+    assert.equal(run('computer-b', `L.investigate('${there}').then(dead => console.log(dead))`), 'false', fake || 'this disk');
+  }
+});

@@ -21,3 +21,19 @@ for (const drive of drives) {
     else t.diagnostic(drive.name + ': ' + run.output);
   });
 }
+
+test('A disk where a scanner holds new files for a moment still counts as steady, and the answer is logged once', async t => {
+  const fs = require('node:fs'), path = require('node:path'), drive = require('../lib/drive');
+  const { renameSync } = fs;
+  const until = performance.now() + 150;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (performance.now() < until) throw Object.assign(new Error('held'), { code: 'EPERM' });
+    renameSync(from, to);
+  });
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'held-'))), logs = [];
+  const ask = () => drive.find(root, (level, text, detail) => logs.push(detail));
+  assert.deepEqual(await Promise.all([ask(), ask()]), [true, true]);
+  assert.equal(await ask(), true);
+  assert.deepEqual(logs, [{ saves: 'guarded' }]);
+  assert.deepEqual(fs.readdirSync(root), []);
+});

@@ -5,14 +5,14 @@
  * images made here; anywhere, the folders named in CALLMD_TEST_VOLUMES (separated as in PATH).
  * Each case runs in its own process with its temporary folder on that drive.
  *   CALLMD_TEST_VOLUMES="E:\;F:\" node --test test/drives.test.js
- * CALLMD_TEST_REMOUNT is a shell command that mounts such a drive again, run with its folder as $1
- * between a crash and the next launch.
+ * CALLMD_TEST_REMOUNT is a command that mounts such a drive again, between a crash and the next launch.
+ * It runs in sh, or in cmd on Windows, with the drive's folder in CALLMD_VOLUME.
  */
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, execSync, spawnSync } = require('node:child_process');
 
 const mounted = [], images = new Map();
 function image(name, type) {
@@ -34,7 +34,7 @@ function remount(drive) {
     execFileSync('/usr/bin/hdiutil', ['detach', '-quiet', at]);
     execFileSync('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-noautoopen', '-mountpoint', at, file]);
   } else if (drive.given && process.env.CALLMD_TEST_REMOUNT) {
-    execFileSync('/bin/sh', ['-c', process.env.CALLMD_TEST_REMOUNT, 'remount', at], { stdio: 'inherit' });
+    execSync(process.env.CALLMD_TEST_REMOUNT, { stdio: 'inherit', env: { ...process.env, CALLMD_VOLUME: at } });
   }
 }
 

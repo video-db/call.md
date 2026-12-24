@@ -16,18 +16,49 @@ const { stat, numberless } = require('./file-id');
 const asked = new Map(workerData?.callmdDrives);
 for (const { dev, steady } of asked.values()) if (!steady) numberless.add(dev);
 
+// Another program, such as a virus scanner, can hold a new file for a moment.
+const WAITS_MS = [20, 60, 200, 500, 1000];
+const SHORT_WAITS_MS = [10, 30];
+
 /**
  * Whether files in this folder keep their number and permissions. Tried once per launch and drive, with
  * the moves a guarded save makes. When it can't be tried, the answer is no: calls are saved plainly.
+ * This one answers at once, or after 40 ms at most. find() asks first, before anything waits for it.
  */
 function steady(root) {
   const { dev } = fs.lstatSync(root, { bigint: true });
   const before = asked.get(root);
   if (before?.dev === dev) return before.steady;
-  let answer = false;
-  for (let left = 3; left; left--) { // another program can hold a new file for a moment
-    try { answer = tryOut(root); break; } catch {}
+  let found = attempt(root);
+  for (const ms of SHORT_WAITS_MS) {
+    if (!found.failed) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    found = attempt(root);
   }
+  return keep(root, dev, found);
+}
+
+/** The same, with longer waits that don't block. log is told the answer, once. */
+async function find(root, log = () => {}) {
+  const { dev } = fs.lstatSync(root, { bigint: true });
+  if (asked.get(root)?.dev === dev) return asked.get(root).steady;
+  let found = attempt(root);
+  for (const ms of WAITS_MS) {
+    if (!found.failed) break;
+    await new Promise(resolve => setTimeout(resolve, ms));
+    found = attempt(root);
+  }
+  if (asked.get(root)?.dev === dev) return asked.get(root).steady; // answered meanwhile: one answer per launch
+  log(found.failed ? 'warn' : 'info', 'how calls are saved on this drive', { saves: found.steady ? 'guarded' : 'plain', ...(found.failed && { not_tried: found.failed }) });
+  return keep(root, dev, found);
+}
+
+function attempt(root) {
+  try { return { steady: tryOut(root) }; }
+  catch (error) { return { steady: false, failed: String(error.code || error.message) }; }
+}
+
+function keep(root, dev, { steady: answer }) {
   asked.set(root, { dev, steady: answer });
   if (answer) numberless.delete(dev);
   else numberless.add(dev);
@@ -75,4 +106,4 @@ function keepsModes(dir) {
   return kept;
 }
 
-module.exports = { steady, answers: () => [...asked] };
+module.exports = { steady, find, answers: () => [...asked] };

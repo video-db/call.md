@@ -36,7 +36,7 @@ const verified = new Map(workerData?.callmdStages);
  * file did up to 2.2.0. Returns whether files are staged privately.
  */
 async function prepareStages(root) {
-  if (!drive.steady(root)) return false; // no stages there
+  if (!await drive.find(root)) return false; // no stages there
   if (process.platform !== 'win32') return true;
   const dir = path.join(root, '.callmd-writes');
   await lookup.once('stage ' + dir, async () => {

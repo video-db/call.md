@@ -14,6 +14,7 @@ const { isMainThread, threadId, workerData } = require('node:worker_threads');
 const { profileId } = require('./paths');
 const { stat, identify, withoutCompanions } = require('./file-id');
 const lookup = require('./system-lookup');
+const drive = require('./drive');
 
 function fail(code = 'EBUSY') {
   throw Object.assign(new Error('Meeting unavailable'), { code });
@@ -53,9 +54,11 @@ const own = {
 function useProfile(dataDir) {
   try {
     const real = fs.realpathSync.native(dataDir);
+    own.profile = short(real);
+    // Two computers can have the same path. Without a steady number the folder stays unknown, so it matches no other.
+    if (!drive.steady(real)) return;
     const [, number, birth] = fingerprint(real).split(':'); // the drive's number can change with a restart
     own.folder = short(number + ':' + birth);
-    own.profile = short(real);
   } catch {
     // Without it, only the computer's name and boot say whose a lock is.
   }
@@ -180,7 +183,13 @@ function finish(record, delay = 20) {
   }, delay).unref();
 }
 
+/** Clears an abandoned holder. A lock that vanishes meanwhile, or can't be looked at, is busy: that says nothing about the call. */
 function prepare(dir) {
+  try { clear(dir); }
+  catch (error) { throw error.code === 'EBUSY' ? error : Object.assign(new Error('Meeting unavailable', { cause: error }), { code: 'EBUSY' }); }
+}
+
+function clear(dir) {
   for (const old of pending) if (old.dir === dir && clean(old)) pending.delete(old);
   const s = stat(dir);
   if (!s) return;

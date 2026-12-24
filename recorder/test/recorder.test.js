@@ -3489,6 +3489,29 @@ test('nothing is noted as owed for a call that another one replaced', async () =
   await ctx.rec.shutdown();
 });
 
+test('recovery after a crash keeps a finished summary and coach review byte for byte, and asks for nothing', async () => {
+  const ctx = setup();
+  const id = '2026-10-29-0900-old-call';
+  const dir = P.meetingDir(ctx.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const t0 = Date.now() - 30 * 60 * 60 * 1000;
+  store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+  const files = ['summary.json', 'coach.json'].map(name => path.join(dir, name));
+  store.writeJson(files[0], FINISHED.summary);
+  store.writeJson(files[1], FINISHED.coach);
+  const before = files.map(file => fs.readFileSync(file, 'utf8'));
+  let sent = 0;
+  ctx.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+  await tick(50);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+  assert.equal(sent, 0);
+  await ctx.rec.shutdown();
+});
+
 for (const how of DRIVES) {
   test('a meeting cut short by a crash gets its summary, its coach review and its page on a drive that ' + how, async (t) => {
     const ctx = setup();

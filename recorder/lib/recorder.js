@@ -6188,7 +6188,7 @@ class Recorder {
     if (this.resumedWriting.has(origin.key)) return;
     let left = false; // something held can't be looked at now: it stays owed
     const wanted = (name, jobs) => {
-      const state = owed && store.readJson(path.join(origin.dir, name), null, store.READ_BUSY);
+      const state = store.readJson(path.join(origin.dir, name), null, store.READ_BUSY);
       left ||= state === store.READ_BUSY;
       return unfinished(state) && !(state && jobs.has(id));
     };

@@ -10,6 +10,7 @@ const path = require('path');
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
 const { BILLING_URL } = require('../lib/credits');
+const { CAPTURE_UP_NOTICE } = require('../lib/mix');
 const P = require('../lib/paths');
 const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
@@ -49,6 +50,7 @@ const FAST = {
   exportSlowMs: 20,
   exportGiveUpMs: 60 * 60 * 1000,
   indexReadMs: [10, 20],
+  eventStopMs: [10, 20],
 };
 
 /** A recorder on a throwaway data folder; its meetings folder is <data>/Call.md (a second setup on the same data folder shares it). */
@@ -1707,6 +1709,199 @@ test('a capture that stops answering times out, so pause cannot hang, and a seco
   await ctx.rec.shutdown();
 });
 
+// Every write of an event fails with this error (all of them, or the ones that match) until the returned release() is called.
+function holdEvents(t, code, match = /./) {
+  const real = fs.appendFileSync;
+  const held = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
+    if (String(file).endsWith('events.jsonl') && match.test(String(data))) throw Object.assign(new Error('held'), { code, syscall: 'open' });
+    return real(file, data, ...rest);
+  });
+  return () => held.mock.restore();
+}
+const marksOf = (m) => eventsOf(m).filter((e) => ['paused', 'resumed', 'muted'].includes(e.t));
+
+for (const code of ['EBUSY', 'ENOSPC']) {
+  for (const what of ['mute', 'pause']) {
+    test(`${what} stops the capture while events.jsonl cannot be written (${code}), and the mark is saved later with its own time`, async (t) => {
+      const ctx = setup({ timing: { eventRetryMs: 20 } });
+      const m = await started(ctx);
+      const release = holdEvents(t, code);
+      const press = () => (what === 'mute' ? ctx.rec.setMuted('me', true) : ctx.rec.pause());
+      const at = Date.now();
+      assert.equal((await press()).ok, true);
+      const pressed = Date.now();
+      const off = what === 'mute' ? { mic: false, system_audio: true } : { mic: false, system_audio: false };
+      assert.deepEqual(FakeCaptureClient.instances[0].capturing(), off);
+      assert.deepEqual([m.captureOn.me, m.captureOn.them], [off.mic, off.system_audio]);
+      assert.equal(ctx.rec.snapshot().status, what === 'mute' ? 'recording' : 'paused');
+      assert.equal(what === 'mute' ? m.muted.me : m.paused, true);
+      assert.deepEqual(marksOf(m), []);
+      await tick(60);
+      // The other way round is kept behind it.
+      assert.equal((await (what === 'mute' ? ctx.rec.setMuted('me', false) : ctx.rec.resume())).ok, true);
+      assert.deepEqual(FakeCaptureClient.instances[0].capturing(), { mic: true, system_audio: true });
+      release();
+      await until(() => marksOf(m).length === 2, 1000, 'both marks');
+      const [first, second] = marksOf(m);
+      assert.deepEqual([first.t, second.t], what === 'mute' ? ['muted', 'muted'] : ['paused', 'resumed']);
+      if (what === 'mute') assert.deepEqual([first.muted, second.muted], [true, false]);
+      assert.ok(first.ts >= at && first.ts <= pressed, 'the time of the press, not of the write');
+      assert.ok(second.ts >= first.ts + 50);
+      assert.equal(ctx.logs.filter((l) => l.msg === 'events of the recording wait to be written').length, 1, 'said once');
+      await ctx.rec.shutdown();
+    });
+  }
+}
+
+test('mute and pause tell the capture before they write any file', async (t) => {
+  for (const what of ['mute', 'pause']) {
+    const ctx = setup();
+    await started(ctx);
+    const asked = () => FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'pause');
+    const early = [];
+    const mocks = ['appendFileSync', 'writeFileSync', 'renameSync'].map((name) => {
+      const real = fs[name];
+      return t.mock.method(fs, name, (file, ...rest) => {
+        if (!asked()) early.push(`${name} ${path.basename(String(file))}`);
+        return real(file, ...rest);
+      });
+    });
+    await (what === 'mute' ? ctx.rec.setMuted('me', true) : ctx.rec.pause());
+    for (const mock of mocks) mock.mock.restore();
+    assert.ok(asked());
+    assert.deepEqual(early, [], what);
+    await ctx.rec.shutdown();
+  }
+});
+
+test('a recording started with the microphone off mutes it while the mark cannot be written', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  await ctx.rec.setMuted('me', true);
+  const release = holdEvents(t, 'EBUSY', /"muted"/);
+  const m = await started(ctx);
+  assert.deepEqual(FakeCaptureClient.instances[0].capturing(), { mic: false, system_audio: true });
+  assert.deepEqual(m.muted, { me: true, them: false });
+  release();
+  await until(() => marksOf(m).length === 1, 1000, 'the mark');
+  assert.equal(eventsOf(m)[0].t, 'started');
+  await ctx.rec.shutdown();
+});
+
+test('marks that wait are written at Stop, in order and before "ended"', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 60_000, eventStopMs: [100, 200, 200, 200] } });
+  const m = await started(ctx);
+  const release = holdEvents(t, 'EBUSY');
+  await ctx.rec.setMuted('me', true);
+  await tick(30);
+  await ctx.rec.pause();
+  // Still held when Stop is done with the capture and starts on the files.
+  const settle = ctx.rec.teardown.bind(ctx.rec);
+  ctx.rec.teardown = async (...args) => {
+    await settle(...args);
+    setTimeout(release, 50);
+  };
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.saved, true);
+  const kinds = eventsOf(m).map((e) => e.t).filter((k) => ['muted', 'paused', 'ended'].includes(k));
+  assert.deepEqual(kinds, ['muted', 'paused', 'ended']);
+  const [muted, paused] = marksOf(m);
+  assert.ok(paused.ts - muted.ts >= 25);
+  await ctx.rec.shutdown();
+});
+
+test('marks that cannot be written even at Stop leave a warning, and nothing is written after Stop', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 10, eventStopMs: [5, 5] } });
+  const m = await started(ctx);
+  const release = holdEvents(t, 'EBUSY');
+  await ctx.rec.setMuted('me', true);
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.saved, false);
+  assert.equal(ctx.rec.status, 'idle');
+  const [line] = ctx.logs.filter((l) => l.msg === 'events of the recording could not be written');
+  assert.deepEqual(line, { level: 'warn', msg: 'events of the recording could not be written', count: line.count });
+  assert.ok(line.count >= 2);
+  release();
+  const size = fs.statSync(path.join(m.dir, 'events.jsonl')).size;
+  await tick(60);
+  assert.equal(fs.statSync(path.join(m.dir, 'events.jsonl')).size, size);
+  await ctx.rec.shutdown();
+});
+
+test('a mark after a line that was cut short by a full disk is still read', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  const m = await started(ctx);
+  const real = fs.appendFileSync;
+  const cut = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
+    if (!String(file).endsWith('events.jsonl')) return real(file, data, ...rest);
+    if (cut.mock.callCount() === 0) real(file, String(data).slice(0, 12), ...rest);
+    throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'write' });
+  });
+  await ctx.rec.setMuted('me', true);
+  cut.mock.restore();
+  await until(() => marksOf(m).length === 1, 1000, 'the mark');
+  await ctx.rec.shutdown();
+});
+
+for (const [what, prepare, press, shown] of [
+  ['unmute', (rec) => rec.setMuted('me', true), (rec) => rec.setMuted('me', false), (rec) => rec.m.muted.me],
+  ['resume', (rec) => rec.pause(), (rec) => rec.resume(), (rec) => rec.m.paused],
+]) {
+  test(`${what} that gets no answer stays off: the tracks are stopped again, since the capture may have turned them on`, async () => {
+    const ctx = setup();
+    const m = await started(ctx);
+    await prepare(ctx.rec);
+    FakeCaptureClient.hang.add('resume');
+    const r = await press(ctx.rec);
+    assert.equal(r.ok, false);
+    assert.match(r.message, new RegExp(`^Could not ${what} `));
+    assert.equal(shown(ctx.rec), true);
+    assert.equal(FakeCaptureClient.instances[0].capturing().mic, false);
+    assert.equal(m.captureOn.me, false);
+    FakeCaptureClient.hang.delete('resume');
+    assert.equal((await press(ctx.rec)).ok, true, 'the next try goes through');
+    assert.equal(FakeCaptureClient.instances[0].capturing().mic, true);
+    await ctx.rec.shutdown();
+  });
+
+  test(`${what} and the stop after it both unanswered: the controls show the side as recorded, and the next press stops it`, async () => {
+    const ctx = setup();
+    const m = await started(ctx);
+    await prepare(ctx.rec);
+    FakeCaptureClient.hang.add('resume');
+    FakeCaptureClient.hang.add('pause');
+    await press(ctx.rec);
+    assert.equal(shown(ctx.rec), false);
+    assert.equal(m.captureOn.me, true);
+    assert.match(ctx.ui.flashes.pop().text, what === 'unmute' ? /^Could not mute your microphone/ : /^Could not pause the recording/);
+    FakeCaptureClient.hang.clear();
+    assert.equal((await prepare(ctx.rec)).ok, true);
+    assert.equal(shown(ctx.rec), true);
+    assert.equal(FakeCaptureClient.instances[0].capturing().mic, false);
+    await ctx.rec.shutdown();
+  });
+}
+
+test('a capture that starts again while no file can be written still leaves a muted side out', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  const release = holdEvents(t, 'EBUSY');
+  FakeCaptureClient.local = true; // the new process records into a file, so info.json changes too
+  const write = store.writeJson;
+  const held = t.mock.method(store, 'writeJson', (file, ...rest) => {
+    if (String(file).endsWith('info.json')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return write(file, ...rest);
+  });
+  FakeCaptureClient.instances[0].crash();
+  await until(() => flashed(ctx, /running again/).length === 1, 1000, 'the restarted capture');
+  assert.deepEqual(FakeCaptureClient.instances[1].capturing(), { mic: false, system_audio: true });
+  assert.equal(m.info.capture_local, true);
+  held.mock.restore();
+  release();
+  await until(() => eventsOf(m).some((e) => e.message === CAPTURE_UP_NOTICE), 1000, 'the notice');
+  await ctx.rec.shutdown();
+});
+
 test('resuming with both sides muted says nothing is being recorded (UI-17)', async () => {
   const ctx = setup();
   await started(ctx);
@@ -2267,7 +2462,7 @@ test('a capture process that dies mid-meeting starts again in the same session, 
   assert.equal(fresh.calls.find((c) => c[0] === 'start')[1].sessionId, 'cap-1');
   assert.deepEqual(fresh.capturing(), { mic: false, system_audio: true }, 'the muted mic stays muted');
   assert.equal(ctx.rec.status, 'recording');
-  assert.equal(flashed(ctx, /running again/).length, 1);
+  await until(() => flashed(ctx, /running again/).length === 1, 1000, 'the message');
   await ctx.rec.shutdown();
 });
 

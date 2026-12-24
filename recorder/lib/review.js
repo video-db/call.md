@@ -58,11 +58,12 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 
 // ----------------------------------------------------------------- data
 
-function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null)) {
+/** strict: a transcript that cannot be read throws, so it is never taken for a call without speech. */
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false } = {}) {
   return {
     dir,
     info: info || {},
-    events: store.readJsonLines(path.join(dir, 'events.jsonl')),
+    events: store.readJsonLines(path.join(dir, 'events.jsonl'), { strict }),
     summary: store.readText(path.join(dir, 'summary.md')) || '',
     summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
     coach: store.readJson(path.join(dir, COACH_JSON), null),

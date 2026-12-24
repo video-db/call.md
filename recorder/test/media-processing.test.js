@@ -1094,6 +1094,41 @@ test('two requests for one moment share the render and keep any newer job', asyn
   assert.deepEqual(f.read().clips, clips);
 });
 
+// The events say what was muted or paused, so nothing is put together without them.
+for (const what of ['mix', 'clip']) for (const code of ['EBUSY', 'EISDIR']) {
+  test(`a ${what} is not made while the call's events cannot be read (${code}), and leaves out the muted stretch once they can`, async t => {
+    const f = what === 'clip' ? actionFixture(t, 'mixed clip') : fixture(t);
+    const info = f.read(), at = Date.parse(info.started_at);
+    const events = path.join(path.dirname(f.info), 'events.jsonl');
+    // Two minutes, muted from 0:30 to 1:00.
+    const rows = [{ ts: at, t: 'started', started_at: info.started_at }, { ts: at + 30000, t: 'muted', src: 'me', muted: true },
+      { ts: at + 60000, t: 'muted', src: 'me', muted: false }, { ts: at + 120000, t: 'ended', duration_sec: 120 }];
+    fs.writeFileSync(events, rows.map(row => JSON.stringify(row) + '\n').join(''));
+    store.writeJson(f.info, { ...info, ended_at: new Date(at + 120000).toISOString() });
+    f.replies.export = { ...asset, startMs: at };
+    const sent = [], make = f.rec.newClient;
+    f.rec.newClient = key => ({ ...make(key), startRender: body => { sent.push(body); return clipReady; } });
+    const logged = t.mock.method(f.rec, 'log', () => {});
+    const read = fs.readFileSync;
+    const held = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === events) throw Object.assign(new Error('held'), { code });
+      return read(file, ...args);
+    });
+    const ask = () => what === 'clip' ? f.rec.clip({ meeting: id, start: '00:20', end: '01:20' }) : f.rec.checkExport(id);
+    const waiting = await ask();
+    assert.equal(waiting.status, 'pending');
+    if (what === 'clip') assert.equal(waiting.message, "The clip isn't ready yet. Ask again in a moment.");
+    assert.equal(sent.length, 0, 'nothing is made without them');
+    assert.ok(logged.mock.calls.some(({ arguments: [, , extra] }) => extra?.error === code));
+    held.mock.restore();
+    await ask();
+    assert.equal(sent.length, 1);
+    const heard = sent[0].timeline.tracks.flatMap(track => track.clips).filter(clip => clip.asset.type === 'audio');
+    assert.ok(heard.length >= 2, 'before and after the muted stretch');
+    for (const { asset: { start }, duration } of heard) assert.ok(start + duration <= 30.5 || start >= 59.5, `${start} for ${duration} s`);
+  });
+}
+
 test('an empty stream does not make a playable clip', async t => {
   const f = actionFixture(t, 'clip');
   const sdk = { connect: () => ({ getCollection: async () => ({

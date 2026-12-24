@@ -1,0 +1,1 @@
+- Mute and Pause always stop the capture, even when a call file is busy

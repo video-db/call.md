@@ -171,12 +171,16 @@ const TIMING = Object.freeze({
   windowAnswerMs: 30_000, // "The window closed" unanswered this long: it goes, as Keep audio only (the slashed screen button says so)
   windowPickMs: 2 * 60_000, // the window picker unanswered this long: a start goes ahead with audio only, any other pick is left as it was
   labelRetryMs: [5000, 15000, 45000],
+  eventRetryMs: 1000, // events.jsonl held by another program, or a full disk: the events kept in memory are tried again this often
+  eventStopMs: [100, 200, 400, 800], // and after these waits at Stop, before the call is finished
   indexReadMs: [100, 200], // index.md held by another program (an antivirus scan, the Windows indexer): read again after these
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Waits are timed on a clock that never jumps, so a wall clock set back cannot stretch them.
 const mono = () => performance.now();
+/** Lets a capture command just given go out before anything is written to a file. */
+const commandOut = () => new Promise((resolve) => setImmediate(resolve));
 
 /** Rejects when a promise takes longer than ms. */
 const withTimeout = (promise, ms, what) => deadline(promise, ms, `${what} took longer than ${Math.round(ms / 1000)} s.`);
@@ -2083,7 +2087,7 @@ class Recorder {
       const had = m.info.screen && typeof m.info.screen === 'object' ? m.info.screen : null;
       const apps = had && Array.isArray(had.apps) ? had.apps : [];
       m.info.screen = { app: had && had.recorded ? had.app : w.app, recorded: true, apps: apps.includes(w.app) ? apps : [...apps, w.app] };
-      this.saveInfo(m);
+      this.trySaveInfo(m);
     }
     this.append(m, { t: 'window_switched', app: w.app });
     if (suspended) this.append(m, { t: 'window', state: 'suspended', reason: 'away' });
@@ -2130,12 +2134,15 @@ class Recorder {
     m.screen = { app: null, state: 'off', note: null };
     m.windowPrompt = null;
     m.switchPending = null;
-    this.append(m, gray ? { t: 'window', state: 'off' } : { t: 'window', state: 'off', frozen: true });
+    const synced = this.syncCapture(m);
+    this.keepEvent(m, gray ? { t: 'window', state: 'off' } : { t: 'window', state: 'off', frozen: true });
+    this.d.ui.flash({ kind: 'hint', tag: 'Screen', text: windowText(null, 'off'), ms: 6000 });
+    await commandOut();
+    this.writeEvents(m);
     this.log('info', 'the screen was turned off', { gray });
     this.publish();
     this.renderAsk(m);
-    this.d.ui.flash({ kind: 'hint', tag: 'Screen', text: windowText(null, 'off'), ms: 6000 });
-    await this.syncCapture(m);
+    await synced;
     return { ok: true };
   }
 
@@ -2155,12 +2162,15 @@ class Recorder {
     m.lastCaptureAction = paused ? 'screen-pause' : 'screen-resume';
     m.screenPaused = paused;
     m.screen = { ...m.screen, state: paused ? 'paused' : 'recording' };
-    this.append(m, paused ? { t: 'window', state: 'off', frozen: true } : { t: 'window', state: 'on' });
-    this.log('info', paused ? 'the display was paused' : 'the display records again');
-    this.publish();
+    const synced = this.syncCapture(m);
+    this.keepEvent(m, paused ? { t: 'window', state: 'off', frozen: true } : { t: 'window', state: 'on' });
     // One slot: a second click's notice takes the first one's place at once, rather than waiting behind it.
     this.d.ui.flash({ kind: 'hint', tag: 'Screen', slot: 'display-pause', text: paused ? Picker.TEXT.displayPausedSaid : Picker.TEXT.displayAgainSaid, ms: 6000 });
-    await this.syncCapture(m);
+    await commandOut();
+    this.writeEvents(m);
+    this.log('info', paused ? 'the display was paused' : 'the display records again');
+    this.publish();
+    await synced;
     // A command that failed or timed out was rolled back by captureFailed: the display is as it was.
     if (this.m === m && m.screenPaused !== paused) return { ok: false, paused: m.screenPaused };
     return { ok: true, paused };
@@ -2362,6 +2372,11 @@ class Recorder {
       captureOn: { me: true, them: true }, // what the capture is doing, which can lag the user's choice
       absent: { me: false, them: false }, // a side not recorded at all: its macOS permission is off (shown as muted)
       sidePrompt: false, // the question that says which side is missing, until dismissed
+      unwritten: [], // events not in events.jsonl yet, as lines, oldest first
+      eventTimer: null, // the next try to write them
+      eventsHeld: false,
+      eventPart: false, // a failed write may have left part of a line
+      finished: false, // Stop is done with the call's files
       captureQueue: Promise.resolve(), // pause, resume and mute reach the capture one command at a time
       captureFailures: 0,
       captureDown: false, // the capture process ended; a restart is under way
@@ -2490,7 +2505,7 @@ class Recorder {
     // The screen icon is off again after every recording, so a window is never recorded by surprise in the next one.
     this.next = null;
     this.saveInfo(m);
-    this.append(m, { t: 'started', meeting_id: m.id, title: m.title, started_at: m.info.started_at, calendar_event_id: event ? event.id : null });
+    this.append(m, { t: 'started', meeting_id: m.id, title: m.title, started_at: m.info.started_at, calendar_event_id: event ? event.id : null }, { must: true });
     if (screen) {
       // What the binary said while it started, now that there is a folder for it.
       if (screen.state !== 'failed') this.append(m, { t: 'window', state: 'recording' });
@@ -2753,9 +2768,14 @@ class Recorder {
       this.log('warn', 'teardown failed', { error: String(error) });
     }
 
+    // What was muted or paused is written before the call is finished.
+    for (const wait of this.t.eventStopMs) {
+      if (!this.writeEvents(m)) break;
+      await sleep(wait);
+    }
     let saved = false;
     try {
-      this.append(m, { t: 'ended', reason, duration_sec: durationSec });
+      this.append(m, { t: 'ended', reason, duration_sec: durationSec }, { must: true });
       this.finalizeFiles(m, durationSec, endedAt);
       m.info.status = 'processing';
       m.info.ended_at = new Date(endedAt).toISOString();
@@ -2775,7 +2795,11 @@ class Recorder {
         this.delivery.retryStop(m.captureSessionId, { ended_at, duration_sec, muted_spans, watchers });
       }
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: String(error) });
+      if (m.unwritten.length) this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length });
     } finally {
+      m.finished = true;
+      clearTimeout(m.eventTimer);
+      m.unwritten = [];
       try {
         store.writeJson(this.paths.current, {});
       } catch (error) {
@@ -3200,13 +3224,61 @@ class Recorder {
     this.d.ui.flash({ kind: 'hint', tag, text, ms });
   }
 
-  append(m, event) {
-    if (!m.dir) return;
-    store.appendJsonLine(path.join(m.dir, 'events.jsonl'), { ts: Date.now(), ...event });
+  /**
+   * Adds an event to events.jsonl. One that cannot be written waits in memory with its own time, in order, and is
+   * tried again, so a file held by another program never gets in the way of what the person asked for.
+   * must: throws when it cannot be written now (the first and the last event of a recording).
+   */
+  append(m, event, { must = false } = {}) {
+    this.keepEvent(m, event);
+    const error = this.writeEvents(m);
+    if (error && must) throw error;
+  }
+
+  /** The event with its time, in memory only until writeEvents. */
+  keepEvent(m, event) {
+    if (m.dir) m.unwritten.push(JSON.stringify({ ts: Date.now(), ...event }));
+  }
+
+  /** Writes the events in memory, oldest first. Returns the error that stopped it, or null. */
+  writeEvents(m) {
+    clearTimeout(m.eventTimer);
+    m.eventTimer = null;
+    if (!m.dir) m.unwritten = []; // a start that failed: its folder is gone
+    try {
+      while (m.unwritten.length) {
+        store.appendLine(path.join(m.dir, 'events.jsonl'), m.unwritten[0], { afterPart: m.eventPart });
+        m.eventPart = false;
+        m.unwritten.shift();
+      }
+    } catch (error) {
+      // A full disk can leave part of a line: the next try starts a new one.
+      if (error.syscall === 'write') m.eventPart = true;
+      if (!m.eventsHeld) this.log('warn', 'events of the recording wait to be written', { error: error.code || error.name });
+      m.eventsHeld = true;
+      if (m.finished) m.unwritten = [];
+      else {
+        m.eventTimer = setTimeout(() => this.writeEvents(m), this.t.eventRetryMs);
+        m.eventTimer.unref?.();
+      }
+      return error;
+    }
+    if (m.eventsHeld) this.log('info', 'the waiting events of the recording were written');
+    m.eventsHeld = false;
+    return null;
   }
 
   saveInfo(m) {
     if (m.dir) store.writeJson(path.join(m.dir, 'info.json'), m.info);
+  }
+
+  /** saveInfo where a capture command follows: a file that cannot be written must not stop it. Stop saves the same record again. */
+  trySaveInfo(m) {
+    try {
+      this.saveInfo(m);
+    } catch (error) {
+      this.log('warn', 'the call record waits to be written', { error: error.code || error.name });
+    }
   }
 
   writeTranscript(m, live) {
@@ -3274,15 +3346,19 @@ class Recorder {
     if (m.paused) return { ok: false, status: 'paused', message: 'Already paused.' };
     m.paused = true;
     m.clock.pause();
-    if (m.limit.asking) this.renderAsk(m);
     m.lastCaptureAction = 'pause';
+    this.status = 'paused';
+    const failures = m.captureFailures;
+    const synced = this.syncCapture(m); // first: nothing below, and no file, can keep the capture running
+    this.keepEvent(m, { t: 'paused' });
+    if (m.limit.asking) this.renderAsk(m);
     this.updateMutedSpans(m);
     this.noteListening(m);
-    this.append(m, { t: 'paused' });
-    this.setStatus('paused');
     for (const side of SIDES) this.syncTranscript(m, side);
-    const failures = m.captureFailures;
-    await this.syncCapture(m);
+    await commandOut();
+    this.writeEvents(m);
+    this.publish();
+    await synced;
     if (m.captureFailures > failures && !m.paused) return { ok: false, status: this.status, message: 'Could not pause the recording. Try again.' };
     return { ok: true, status: this.status };
   }
@@ -3339,14 +3415,17 @@ class Recorder {
     if (want) m.everMuted[side] = true;
     m.lastCaptureAction = want ? 'mute' : 'unmute';
     m.lastCaptureSide = side;
-    this.updateMutedSpans(m);
-    this.append(m, { t: 'muted', src: side, muted: want });
-    this.noteListening(m);
-    this.publish();
-    if (want && m.muted.me && m.muted.them && !m.paused) this.flashBothMuted();
-    if (want) this.syncTranscript(m, side);
     const failures = m.captureFailures;
-    await this.syncCapture(m);
+    const synced = this.syncCapture(m); // first, as in pause()
+    this.keepEvent(m, { t: 'muted', src: side, muted: want });
+    this.updateMutedSpans(m);
+    this.noteListening(m);
+    if (want) this.syncTranscript(m, side);
+    if (want && m.muted.me && m.muted.them && !m.paused) this.flashBothMuted();
+    await commandOut();
+    this.writeEvents(m);
+    this.publish();
+    await synced;
     this.syncTranscript(m, side);
     if (m.captureFailures > failures && m.muted[side] !== want) {
       return { ok: false, muted: { ...m.muted }, message: `Could not ${want ? 'mute' : 'unmute'} ${who(side)}. Try again.` };
@@ -3454,6 +3533,7 @@ class Recorder {
           await (turnOn ? m.capture.resumeSides(sides) : m.capture.pauseSides(sides));
         } catch (error) {
           this.captureFailed(m, error);
+          if (turnOn) await this.keepOff(m, sides);
           return;
         }
         // Distinguish a track change from a full pause in capture diagnostics.
@@ -3464,6 +3544,22 @@ class Recorder {
     const job = m.captureQueue.then(run);
     m.captureQueue = job.catch(() => {});
     return job.catch((e) => this.log('warn', 'capture sync failed', { error: String(e) }));
+  }
+
+  /**
+   * After an unmute or resume that failed: it can have turned a track on without an answer. The sides the controls
+   * now show as off are stopped again. If that fails too they count as captured, and the controls say so.
+   */
+  async keepOff(m, sides) {
+    const off = sides.filter((s) => !this.captureWanted(m, s));
+    if (!off.length || this.m !== m || m.closed || m.stopping || !m.capture || m.captureDown) return;
+    try {
+      await m.capture.pauseSides(off);
+    } catch (error) {
+      for (const s of off) m.captureOn[s] = true;
+      m.lastCaptureAction = { resume: 'pause', unmute: 'mute', 'screen-resume': 'screen-pause' }[m.lastCaptureAction] || m.lastCaptureAction;
+      this.captureFailed(m, error);
+    }
   }
 
   /**
@@ -3575,12 +3671,17 @@ class Recorder {
       // The notice comes first: it marks when the new capture began, which the mixed recording lines its audio up with.
       m.captureDown = false;
       m.captureOn = { me: true, them: true };
+      this.log('info', MIX.CAPTURE_UP_NOTICE);
+      this.keepEvent(m, { t: 'notice', level: 'info', message: MIX.CAPTURE_UP_NOTICE });
+      this.syncCapture(m); // before any file is written; the screen follows below
+      await commandOut();
+      if (gone() || m.captureDown) return; // ended again already: that has its own restart
+      this.writeEvents(m);
       if (outcome && outcome.local && !m.localFile) {
         m.localFile = true;
         m.info.capture_local = true;
-        this.saveInfo(m);
+        this.trySaveInfo(m);
       }
-      this.notice(m, 'info', MIX.CAPTURE_UP_NOTICE);
       m.video = outcome && outcome.window ? 'window' : outcome && outcome.placeholder ? 'placeholder' : null;
       let text = 'The audio capture stopped for a moment and is running again. A few seconds may be missing.';
       if (hadDisplay && m.video !== 'display') {
@@ -4595,7 +4696,16 @@ class Recorder {
   /** Has VideoDB's editor render the mix (mix.composition), and keeps the job's address in info.json. */
   async startMix(job) {
     const meetingId = job.id;
-    const raw = R.loadMeeting(P.meetingDir(this.d.dataDir, meetingId));
+    let raw;
+    try {
+      raw = R.loadMeeting(P.meetingDir(this.d.dataDir, meetingId), undefined, { strict: true });
+    } catch (error) {
+      // The events say what was muted or paused, so the next check tries again.
+      const poll = this.exportPolls.get(meetingId);
+      if (!poll?.unread) this.log('warn', 'the recording waits for its events', { meetingId, error: error.code || error.name });
+      if (poll) poll.unread = true;
+      return { status: 'pending', stage: 'exporting' };
+    }
     job.guard();
     if (!raw.info.export) throw new MediaPaused();
     const exp = job.info.export;
@@ -7117,7 +7227,13 @@ class Recorder {
    */
   async mixClip(id, rec, { s, e, title, guard, makeAgain }) {
     const dir = P.meetingDir(this.d.dataDir, id);
-    const raw = R.loadMeeting(dir);
+    let raw;
+    try {
+      raw = R.loadMeeting(dir, undefined, { strict: true });
+    } catch (error) {
+      this.log('warn', 'a clip waits for the events of its call', { meetingId: id, error: error.code || error.name });
+      return clipUnavailable(true); // never without them: they say what was muted or paused
+    }
     const plan = MIX.planMix(raw, rec.tracks);
     const clock = MIX.clockFor(raw);
     const length = Number(rec.length_sec) || plan.lengthSec;

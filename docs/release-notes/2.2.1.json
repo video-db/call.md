@@ -75,7 +75,7 @@
     },
     {
       "fragment": "chatgpt-windows.md",
-      "text": "- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.",
+      "text": "- **Windows:** Call.md asks you to restart ChatGPT yourself.",
       "number": 281,
       "type": "fix"
     },

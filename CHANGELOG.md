@@ -16,7 +16,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Windows:** Call.md tells you when picture and sound aren't being recorded.
 - **Windows:** The plugin installs when your user name has accented or non-Latin letters.
 - **Windows:** The plugin sets up without the Microsoft Visual C++ Redistributable.
-- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.
+- **Windows:** Call.md asks you to restart ChatGPT yourself.
 - Reopening Call.md while it quits cancels the restart you had queued.
 - Turning off Claude also removes its local extension copy.
 - Settings hides Check for updates when updates are unavailable.

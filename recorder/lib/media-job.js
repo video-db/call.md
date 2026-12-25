@@ -286,4 +286,13 @@ class MediaJob {
   }
 }
 
-module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner };
+/** The answer kept for a request whose call still says it has none: 'answer_saved', 'answer_unreadable', or null. */
+function savedAnswer(recorder, info) {
+  try {
+    return new MediaReceipt(recorder, revision(info)).read() ? 'answer_saved' : null;
+  } catch {
+    return 'answer_unreadable';
+  }
+}
+
+module.exports = { savedAnswer, MediaJob, MediaPaused, MediaReceipt, mediaOwner };

@@ -1,1 +1,0 @@
-- **Windows:** The first screen recording after an install or update no longer fails to start

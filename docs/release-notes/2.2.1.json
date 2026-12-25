@@ -8,6 +8,12 @@
       "type": "fix"
     },
     {
+      "fragment": "unlisted-recording.md",
+      "text": "- Calls no longer stay in processing when another call's recording file is damaged.",
+      "number": 297,
+      "type": "fix"
+    },
+    {
       "fragment": "update-stuck-call.md",
       "text": "- Updates install even when a call is stuck in processing.",
       "number": 292,
@@ -17,6 +23,12 @@
       "fragment": "call-writing.md",
       "text": "- Late summaries and coach insights stay with the call they came from.",
       "number": 285,
+      "type": "fix"
+    },
+    {
+      "fragment": "first-words-after-restart.md",
+      "text": "- Transcripts no longer start with words from the middle of the call.",
+      "number": 298,
       "type": "fix"
     },
     {
@@ -38,6 +50,18 @@
       "type": "fix"
     },
     {
+      "fragment": "first-screen-recording.md",
+      "text": "- **Windows:** The first screen recording after an install or update no longer fails to start.",
+      "number": 300,
+      "type": "fix"
+    },
+    {
+      "fragment": "recording-that-never-begins.md",
+      "text": "- **Windows:** Call.md tells you when picture and sound aren't being recorded.",
+      "number": 301,
+      "type": "fix"
+    },
+    {
       "fragment": "windows-user-names.md",
       "text": "- **Windows:** The plugin installs when your user name has accented or non-Latin letters.",
       "number": 290,
@@ -51,7 +75,7 @@
     },
     {
       "fragment": "chatgpt-windows.md",
-      "text": "- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.",
+      "text": "- **Windows:** Call.md asks you to restart ChatGPT yourself.",
       "number": 281,
       "type": "fix"
     },

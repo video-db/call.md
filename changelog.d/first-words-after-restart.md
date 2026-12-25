@@ -1,1 +1,0 @@
-- After a recording restart, words from mid-call no longer appear at the transcript's start

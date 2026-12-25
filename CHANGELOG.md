@@ -5,14 +5,18 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 ## 2.2.1
 
 - Mute and Pause stop recording even when a call file is busy.
+- Calls no longer stay in processing when another call's recording file is damaged.
 - Updates install even when a call is stuck in processing.
 - Late summaries and coach insights stay with the call they came from.
+- Transcripts no longer start with words from the middle of the call.
 - Your meeting index keeps earlier calls when its file is briefly unavailable.
 - Automatic recording now catches calls that start right after another ends.
 - Shared call pages stay complete when another program has a call's file open.
+- **Windows:** The first screen recording after an install or update no longer fails to start.
+- **Windows:** Call.md tells you when picture and sound aren't being recorded.
 - **Windows:** The plugin installs when your user name has accented or non-Latin letters.
 - **Windows:** The plugin sets up without the Microsoft Visual C++ Redistributable.
-- **Windows:** Call.md asks you to restart ChatGPT yourself when it cannot verify the app.
+- **Windows:** Call.md asks you to restart ChatGPT yourself.
 - Reopening Call.md while it quits cancels the restart you had queued.
 - Turning off Claude also removes its local extension copy.
 - Settings hides Check for updates when updates are unavailable.

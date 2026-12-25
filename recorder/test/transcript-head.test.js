@@ -550,7 +550,7 @@ const ended = (sec, reason = 'user') => at(sec, { t: 'ended', reason, duration_s
 const opening = live(6, 9, 'Welcome, everybody.');
 const crash = [at(600, { t: 'notice', level: 'error', message: CAPTURE_DOWN_NOTICE }), at(602, { t: 'notice', level: 'info', message: CAPTURE_UP_NOTICE })];
 /** Its recording ends as the call does; length: what its file holds of the call. */
-const saved = (sec, length, more = {}) => ({ duration_sec: sec, ended_at: new Date(START + sec * 1000).toISOString(), export: { status: 'ready', source: 'file', video_id: 'm-1', length_sec: length }, ...more });
+const saved = (sec, length, more = {}) => ({ duration_sec: sec, ended_at: new Date(START + (sec || 60) * 1000).toISOString(), export: { status: 'ready', source: 'file', video_id: 'm-1', length_sec: length }, ...more });
 
 /** Fills in a call twice, as at the end of the call and at a later launch: what was asked and what the files say. */
 async function fill(t, eventsList, extra, heard = [['side', 0.2, 0.5], ['remark', 0.6, 1]]) {
@@ -589,6 +589,18 @@ test('a recording shorter than its call with no word on why may begin late: noth
   nothing(await fill(t, [opening, ended(60)], saved(60, 57.9)));
 });
 
+test('a recording file without its length, or a call without one, may begin late: nothing is filled in', async (t) => {
+  nothing(await fill(t, [opening, ended(60)], saved(60, null)), 'no length of the file');
+  nothing(await fill(t, [opening, ended(60)], saved(undefined, 60)), 'no length of the call');
+});
+
+test('VideoDB may not say how long its own export of a call is: the call keeps its first words', async (t) => {
+  const heard = [['Hi', 1, 1.3], ['there.', 1.4, 2]];
+  const own = { status: 'ready', video_id: 'm-1', length_sec: null };
+  assert.equal((await fill(t, [opening, ended(60)], saved(60, null, { export: own }), heard)).first, 1);
+  nothing(await fill(t, [opening, ...crash, ended(3600)], saved(3600, null, { export: own })), 'a restart still counts');
+});
+
 test('Call.md was cut off during the call: whether the capture restarted is not known, so nothing is filled in', async (t) => {
   nothing(await fill(t, [opening, ended(60, 'interrupted')], saved(60, 60)));
 });
@@ -596,7 +608,7 @@ test('Call.md was cut off during the call: whether the capture restarted is not 
 test('an ordinary call keeps its first words, with the lengths real files have, a pause, and a mute later on', async (t) => {
   const heard = [['Hi', 1, 1.3], ['there.', 1.4, 2]];
   const later = [at(20, { t: 'paused' }), at(26, { t: 'resumed' }), at(30, { t: 'muted', src: 'me', muted: true })];
-  for (const [call, file] of [[10, 10.198], [48, 48.022], [92, 98.048], [60, 58.1], [60, 60], [60, null], [60, undefined]]) {
+  for (const [call, file] of [[10, 10.198], [48, 48.022], [92, 98.048], [60, 58.1], [60, 60]]) {
     const r = await fill(t, [opening, ...later, ended(call)], saved(call, file), heard);
     assert.deepEqual([r.first, r.asked, r.filled], [1, 1, [['them', 'Hi there.']]], `${file} s of a call of ${call} s`);
     assert.match(r.page, /Hi there\./);

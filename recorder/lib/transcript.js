@@ -391,7 +391,8 @@ const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begu
 /**
  * Whether the recording begins with the call, as far as what is saved can say. A capture that began again during the
  * call began a new file, and the longest file is the one sent: its first words are from the middle of the call, and
- * can be from a side that was muted. Not known counts as no. info: the call's info.json.
+ * can be from a side that was muted. Not known counts as no; only VideoDB's own export (no source) may come without a
+ * length. info: the call's info.json.
  */
 function beginsWithCall(events, info) {
   const exp = (info && info.export) || {};
@@ -402,8 +403,9 @@ function beginsWithCall(events, info) {
     (e.t === 'ended' && e.reason === 'interrupted'))); // Call.md was cut off: the last events can be missing
   if (again) return false;
   // Pauses stay in the file as silence, so a whole one is never shorter than the call.
-  const [file, call] = [exp.length_sec, info && info.duration_sec].map((n) => (typeof n === 'number' ? n : NaN));
-  return !(file + LATE_FILE_SEC < call);
+  const [file, call] = [exp.length_sec, info && info.duration_sec];
+  if (!Number.isFinite(file) || !Number.isFinite(call)) return exp.source !== 'file'; // a file's are always saved
+  return file + LATE_FILE_SEC >= call;
 }
 
 module.exports = {

@@ -17,8 +17,8 @@ test('a frozen speaker becomes inert before losing its name and recovers when mu
       assert.equal(this.inert, true, 'the unnamed spacer cannot keep focus');
     },
   };
-  const render = them => require('node:vm').runInNewContext(speaker, {
-    speakerBtn, isLive: true, frozenWidths: [], muted: { them }, speakerTip: 'Restore',
+  const render = (them, off = {}) => require('node:vm').runInNewContext(speaker, {
+    speakerBtn, isLive: true, frozenWidths: [], muted: { them }, state: { off }, speakerTip: 'Restore',
     setTip(button, text) { button.dataset.tip = text; },
   });
   render(false);
@@ -27,6 +27,8 @@ test('a frozen speaker becomes inert before losing its name and recovers when mu
   render(true);
   assert.equal(speakerBtn.inert, false);
   assert.equal(speakerBtn.dataset.tip, 'Restore');
+  render(true, { them: true });
+  assert.equal(speakerBtn.dataset.tip, 'Their side is off for this call.', 'left out of the recording');
 });
 
 test('the floating bar has its own colour roles in both themes', () => {

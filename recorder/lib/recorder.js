@@ -35,7 +35,7 @@ const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
 const { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, clipHold, warnClip } = require('./clip-attempt');
-const { MediaJob, MediaPaused, mediaOwner } = require('./media-job');
+const { MediaJob, MediaPaused, mediaOwner, savedAnswer } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
@@ -596,6 +596,7 @@ class Recorder {
     // Calls this launch said were saved, each with its notification ({ close, title, hasLines }) or null: taken back when
     // their file turns out to have failed.
     this.toldSaved = new Map();
+    this.toldWaiting = new Set(); // calls the log said go on waiting without a file, this launch
     this.neverBegan = new Set(); // calls whose file had not begun at Stop
     this.recordingsRoot = deps.recordingsRoot === undefined ? recordingsRoot({ platform: this.d.platform }) : deps.recordingsRoot;
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
@@ -604,6 +605,8 @@ class Recorder {
       canSend: sessionId => this.ownsDelivery(sessionId),
       mayClaim: sessionId => this.mayClaimFile(sessionId),
       claim: sessionId => this.claimFile(sessionId),
+      answering: sessionId => ['request_running', 'answer_saved'].includes(this.fileClaim(sessionId)),
+      onLeft: (sessionId, reason) => this.leftWaiting(sessionId, reason),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
       uploaded: (sessionId) => this.savedDeliveryUploaded(sessionId),
@@ -4623,7 +4626,10 @@ class Recorder {
       const error = refusal || cause;
       if (error instanceof MediaPaused) throw error;
       if (!read) {
-        if (!refusedMediaWrite(error)) throw new MediaPaused();
+        if (!refusedMediaWrite(error)) {
+          this.log('warn', 'a request about a recording got no answer', { meetingId: job.id, status: Number(error.response?.status || error.status) || null, code: typeof error.code === 'string' ? error.code : null });
+          throw new MediaPaused();
+        }
         await job.commit(job.info.export);
       }
       // A status refusal still needs its local checkpoint when the
@@ -5460,12 +5466,13 @@ class Recorder {
     if (info.status === 'recording') return false;
     if (playable(info.export)) return info.export;
     if (info.export?.video_id) return info.export; // a late file failure cannot undo server acceptance
-    if (['no_file', 'file_missing'].includes(reason) && !info.capture_local) return null; // it was only asked about: its recording comes another way
+    if (!info.capture_local && info.export?.stage !== 'delivering') return null; // it waits for no file: its recording comes another way
+    const unknown = unknownMedia(info.export) ? { media_unknown: true } : {};
     if (reason === 'no_file') {
       // The capture program could not say whether it wrote a file, and there is none: the recording comes from VideoDB, as without one.
       delete info.capture_local;
       delete info.capture_unsure;
-      info.export = { status: 'pending', since: Date.now() };
+      info.export = { status: 'pending', since: Date.now(), ...unknown };
       store.writeJson(infoFile, info, store.FILE_MODE, { tries: 1 });
       this.indexRecording(meetingId, info);
       this.rerenderReview(meetingId);
@@ -5473,7 +5480,7 @@ class Recorder {
       return info.export;
     }
     const already = info.export && info.export.status === 'failed';
-    info.export = { status: 'failed', reason, at: new Date().toISOString(), source: 'file' };
+    info.export = { status: 'failed', reason, at: new Date().toISOString(), source: 'file', ...unknown };
     // Nothing of the screen was recorded, so the call doesn't name it.
     if (reason === 'file_failed' && info.screen && this.neverBegan.has(meetingId)) info.screen = { app: null, recorded: false, apps: [] };
     if (info.status === 'processing') info.status = 'complete';
@@ -5529,16 +5536,36 @@ class Recorder {
    * session, and nothing was made from the streams yet, so the call can't get two recordings. Null: not known now.
    */
   mayClaimFile(sessionId, key) {
+    const claim = this.fileClaim(sessionId, key);
+    return claim === 'yes' ? true : claim === 'no' ? false : null;
+  }
+
+  /** The same with the reason: 'yes', 'no', or why it can't be told now. */
+  fileClaim(sessionId, key) {
     const id = this.folderOfSession(sessionId);
-    if (!id || this.closed || this.quitting) return null;
+    if (!id || this.closed || this.quitting) return 'closing';
     const info = store.readInfo(this.pages.file(id));
-    if (info === store.READ_BUSY || info?.status === 'recording' || info?.capture_local) return null;
+    if (info === store.READ_BUSY) return 'details_busy';
+    if (info?.status === 'recording' || info?.capture_local) return 'has_file';
     const exp = info?.export;
     if (info?.capture_session_id !== sessionId || exp?.status !== 'pending' || exp.video_id ||
       (exp.stage && exp.stage !== 'exporting') || exp.render || exp.result || !mediaOwner(info) ||
-      (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')) return false;
-    // A request to VideoDB is on its way: its answer comes first.
-    return !info.media_pending && mediaOwner(info) === this.pages.owner(key) ? true : null;
+      (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')) return 'no';
+    if (mediaOwner(info) !== this.pages.owner(key)) return 'other_account';
+    if (!Object.hasOwn(info, 'media_pending')) return 'yes';
+    // A request to VideoDB began: its answer comes first, while it runs in this process or once it is saved. Otherwise no
+    // answer will ever come. It asked for one audio stream (the checks above leave no other), so the file is the recording.
+    if (this.exportChecks.has(id) || [...this.mediaWrites].some((job) => job.id === id)) return 'request_running';
+    return savedAnswer(this, info) || 'yes';
+  }
+
+  /** A call that waits for its recording is no longer asked about its file: said once per launch, with the reason. */
+  leftWaiting(sessionId, reason) {
+    const id = this.folderOfSession(sessionId);
+    const claim = reason || this.fileClaim(sessionId);
+    if (!id || claim === 'no' || claim === 'has_file' || this.toldWaiting.has(id)) return;
+    this.toldWaiting.add(id);
+    this.log('info', 'a call goes on waiting for its recording', { meetingId: id, reason: claim === 'yes' ? 'no_list' : claim });
   }
 
   /** The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile. */
@@ -5556,8 +5583,12 @@ class Recorder {
     const file = this.pages.file(id);
     const info = store.readInfo(file);
     if (!info || info === store.READ_BUSY) return null;
+    // One write: an answer that still comes finds another state of the call, and is refused.
+    const unknown = Object.hasOwn(info, 'media_pending') || unknownMedia(info.export);
+    delete info.media_pending;
     info.capture_local = true;
     info.export = this.deliveringRecord(sessionId, Number(info.export.since) || Date.parse(info.ended_at) || Date.now(), 'waiting');
+    if (unknown) info.export.media_unknown = true; // that request may have left something in the account
     try {
       store.writeJson(file, info, store.FILE_MODE, { tries: 1 });
     } catch (error) {

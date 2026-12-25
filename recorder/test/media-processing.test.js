@@ -3351,6 +3351,7 @@ for (const recovers of [false, true]) {
     t.mock.method(f.rec.pages, 'update', () => {});
     t.mock.method(f.rec, 'labelVideo', () => {});
     const logged = t.mock.method(f.rec, 'log', () => {});
+    store.writeJson(f.info, { ...f.read(), capture_local: true });
     const free = holdFile(t, events, 'written');
     for (let i = 0; i < 2; i++) assert.equal(f.rec.deliveryFailed('session-a', 'file_failed').status, 'failed');
     if (recovers) assert.equal(f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' }).status, 'ready');
@@ -3446,6 +3447,7 @@ for (const how of DRIVES) {
       f.rec.sessions.set('session-a', id);
       t.mock.method(f.rec.pages, 'update', () => {});
       t.mock.method(f.rec, 'labelVideo', () => {});
+      store.writeJson(f.info, { ...f.read(), capture_local: true });
       const drive = onDrive(t, how);
       const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
       if (outcome === 'exported') f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
@@ -3537,6 +3539,7 @@ for (const outcome of ['exported', 'export_failed']) {
     fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
     f.rec.sessions.set('session-a', id);
     t.mock.method(f.rec.pages, 'update', () => {});
+    store.writeJson(f.info, { ...f.read(), capture_local: true });
     t.mock.method(f.rec, 'labelVideo', () => {});
     const free = holdFile(t, path.join(dir, 'events.jsonl'), 'written');
     if (outcome === 'exported') f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });

@@ -26,9 +26,9 @@ const TIMING = {
   streamWaitMs: 200, lateStreamPollMs: 10, lateStreamWaitMs: 400, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, exportGiveUpMs: 3_600_000,
   clipWaitMs: 300, clipPollMs: 10,
 };
-const SEND = { commandMs: 150, finishWaitMs: 400, lookEveryMs: 25, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20 };
+const SEND = { commandMs: 150, finishWaitMs: 400, lookEveryMs: 25, askMoreMs: 300, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20 };
 
-function setup(t, { dataDir: reuse, listFails = false, keepCapture = false, sending = {}, timing = {} } = {}) {
+function setup(t, { dataDir: reuse, listFails = false, keepCapture = false, platform = 'darwin', sending = {}, timing = {} } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-unlisted-'));
   useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settings = path.join(dataDir, 'settings.json');
@@ -47,7 +47,7 @@ function setup(t, { dataDir: reuse, listFails = false, keepCapture = false, send
     ui: { state() {}, pill() {}, flash: (f) => flashes.push(f), caption() {} },
     notify() {}, openExternal() {}, openReview() {},
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-    platform: 'darwin', arch: 'arm64', windowRecording: false,
+    platform, arch: platform === 'win32' ? 'x64' : 'arm64', windowRecording: true,
     timing: { ...TIMING, ...timing }, deliveryTiming: { ...SEND, ...sending },
   });
   clearInterval(rec.ticker);
@@ -200,7 +200,6 @@ for (const [what, made] of [
   ['the mix renders', { exp: { stage: 'mixing', render: { job_url: 'https://api.example/async-response/render-1', started_at: Date.now() } } }],
   ['a video exists', { exp: { stage: 'linking', video_id: 'm-1' } }],
   ['it belongs to another account', { info: { media_owner: 'owner-b', page_owner: 'owner-b' } }],
-  ['a request has no answer yet', { info: { media_pending: 'x' } }],
 ]) {
   test(`a stuck call is not taken up when ${what}: it can't get two recordings`, async (t) => {
     const ctx = setup(t, { sending: { finishWaitMs: 100 } });
@@ -315,4 +314,360 @@ test('the capture ends mid-call and starts again: a definite yes from either pro
     await ctx.rec.stop('user');
     assert.ok(!did(client(), 'shutdown'));
   }
+});
+
+// ---- a request to VideoDB that nobody will ever answer (media_pending)
+
+const { MediaJob, MediaReceipt } = require('../lib/media-job');
+const { unknownMedia } = require('../lib/call-delete');
+const MARK = 'c0a80101-0000-4000-8000-000000000001';
+const JOB = 'https://api.example/async-response/export-1';
+/** As found on a computer: the first look at both sides was answered "still finalizing", a later one never. */
+const unanswered = (ctx, more = {}) => stuck(ctx, {
+  ...more,
+  exp: { tracks: [{ rtstream_id: 'rts-mic', side: 'me', created_at: null, state: 'pending' }, { rtstream_id: 'rts-sys', side: 'them', created_at: null, state: 'pending' }], ...more.exp },
+  info: { media_pending: MARK, page_step: 'ready', ...more.info },
+});
+const waitingLines = (ctx) => ctx.logs.filter((l) => l.msg === 'a call goes on waiting for its recording').map((l) => l.reason);
+const settled = (ctx, ms = 2000) => until(() => !ctx.rec.delivery.jobs.size && !ctx.rec.delivery.kept && !ctx.rec.delivery.releasing, ms, 'the asking to end');
+const OTHER = { media_owner: 'owner-b', page_owner: 'owner-b' };
+/** The mark as a request of this process leaves it, and that request. */
+function begun(ctx, id, dir) {
+  const job = new MediaJob(ctx.rec, id, infoOf(dir));
+  job.begin('key-123');
+  return job;
+}
+
+test('a call whose request was never answered is sent from its file, once, and asks VideoDB for nothing more', async (t) => {
+  const ctx = setup(t);
+  const { dir } = unanswered(ctx);
+  ctx.rec.resumeExportPolls();
+  await until(() => relays().length === 1, 1000, 'the token');
+  const { capture_local: local, media_pending: mark, export: exp } = infoOf(dir);
+  assert.deepEqual([local, mark, exp.stage, exp.media_unknown], [true, undefined, 'delivering', true]);
+  client().progress(40, 'cap-old');
+  assert.equal(infoOf(dir).export.media_unknown, true, 'kept while it is sent');
+  client().delivered({ sessionId: 'cap-old', videoId: 'm-old' });
+  await until(() => infoOf(dir).export.status === 'ready');
+  await settled(ctx);
+  assert.deepEqual([infoOf(dir).export.source, infoOf(dir).export.video_id, unknownMedia(infoOf(dir).export)], ['file', 'm-old', true]);
+  assert.deepEqual([relays(), exported(dir).length], [['live-old'], 1]);
+  assert.deepEqual([ctx.state.exportCalls.length, ctx.state.renders.length, ctx.state.uploads.length], [0, 0, 0]);
+  assert.deepEqual(waitingLines(ctx), []);
+});
+
+for (const [what, answer, taken] of [
+  ['VideoDB makes the export: the streams go on', () => ({ success: true, status: 'processing', data: { outputUrl: JOB } }), false],
+  ['still finalizing: the file is taken', () => { throw Object.assign(new Error('Stream is still finalizing'), { status: 400, response: { status: 400, data: { message: 'Stream is still finalizing' } } }); }, true],
+  ['the connection breaks: the file is taken, without a relaunch', () => { throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }); }, true],
+]) {
+  test(`a request that runs is waited for, also past the time for asking. ${what}`, async (t) => {
+    const ctx = setup(t, { sending: { finishWaitMs: 60, askMoreMs: 2000 } });
+    const { dir } = stuck(ctx);
+    const reply = Promise.withResolvers();
+    ctx.state.streamExport = () => reply.promise.then(answer);
+    const poll = ctx.rec.checkExport(path.basename(dir));
+    await until(() => ctx.state.exportCalls.length === 1);
+    ctx.rec.resumeExportPolls();
+    await tick(200);
+    assert.ok(infoOf(dir).media_pending);
+    assert.deepEqual([infoOf(dir).capture_local, relays(), ctx.rec.delivery.jobs.get('cap-old')?.asked], [undefined, [], true]);
+    reply.resolve();
+    await poll;
+    if (taken) await until(() => relays().length === 1, 1500, 'the token');
+    else await settled(ctx);
+    assert.deepEqual([infoOf(dir).capture_local, infoOf(dir).media_pending, infoOf(dir).export.tracks?.[0].job_url], taken ? [true, undefined, undefined] : [undefined, undefined, JOB]);
+  });
+}
+
+test('a request that never ends: the asking ends all the same, and the log says why, once', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 60, askMoreMs: 120 } });
+  const { id, dir } = stuck(ctx);
+  ctx.rec.mediaWrites.add(begun(ctx, id, dir));
+  ctx.rec.resumeExportPolls();
+  await settled(ctx);
+  assert.deepEqual([infoOf(dir).capture_local, waitingLines(ctx)], [undefined, ['request_running']]);
+  ctx.rec.mediaWrites.clear();
+});
+
+for (const where of ['in memory', 'on disk']) {
+  for (const [what, next, taken] of [['a job', (exp) => ({ ...exp, tracks: exp.tracks.map((x, i) => (i ? x : { ...x, job_url: JOB })) }), false], ['still finalizing', (exp) => exp, true]]) {
+    test(`an answer saved ${where} is used first: ${what}`, async (t) => {
+      let ctx = setup(t);
+      const { id, dir } = stuck(ctx);
+      const job = begun(ctx, id, dir);
+      new MediaReceipt(ctx.rec, job.expected).write(next(infoOf(dir).export));
+      if (where === 'on disk') ctx = setup(t, { dataDir: ctx.dataDir, keepCapture: true });
+      assert.equal(ctx.rec.claimFile('cap-old'), null, 'not before the answer is used');
+      ctx.rec.resumeExportPolls();
+      if (taken) await until(() => relays().length === 1, 1500, 'the token');
+      else await settled(ctx);
+      const info = infoOf(dir);
+      assert.deepEqual([info.capture_local, info.media_pending, info.export.tracks?.[0].job_url], taken ? [true, undefined, undefined] : [undefined, undefined, JOB]);
+    });
+  }
+}
+
+test('a saved answer that cannot be read: the file is not taken, and the asking ends', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 100 } });
+  const { id, dir } = stuck(ctx);
+  const receipt = new MediaReceipt(ctx.rec, begun(ctx, id, dir).expected);
+  fs.mkdirSync(path.dirname(receipt.file), { recursive: true });
+  fs.writeFileSync(receipt.file, '{');
+  ctx.rec.resumeExportPolls();
+  await settled(ctx);
+  assert.deepEqual([infoOf(dir).capture_local, relays(), waitingLines(ctx)], [undefined, [], ['answer_unreadable']]);
+});
+
+test('an answer that comes after the take-up changes nothing, whatever it says', async (t) => {
+  const ctx = setup(t);
+  const { id, dir } = stuck(ctx);
+  const late = begun(ctx, id, dir);
+  assert.equal(ctx.rec.claimFile('cap-old'), true);
+  const taken = infoOf(dir);
+  await assert.rejects(late.commit({ ...late.info.export, tracks: [{ rtstream_id: 'rts-mic', side: 'me', state: 'pending', job_url: JOB }] }));
+  await assert.rejects(async () => ctx.rec.recordingReady(id, { status: 'ready', source: 'mix', stream_url: 'https://stream.example/mix-1.m3u8' }, { job: late }));
+  assert.throws(() => late.guard());
+  assert.deepEqual(infoOf(dir), taken);
+  const again = setup(t, { dataDir: ctx.dataDir, keepCapture: true });
+  again.rec.resumeExportPolls();
+  await until(() => relays().includes('live-old'), 1000, 'the token after a relaunch');
+});
+
+test('the taken file fails, or turns out to be none: the sign that something may be left in VideoDB stays', async (t) => {
+  for (const reason of ['delivery_failed', 'no_file']) {
+    const ctx = setup(t);
+    const { dir } = unanswered(ctx);
+    assert.equal(ctx.rec.claimFile('cap-old'), true);
+    ctx.rec.deliveryFailed('cap-old', reason);
+    assert.deepEqual([infoOf(dir).export.status, infoOf(dir).export.media_unknown], [reason === 'no_file' ? 'pending' : 'failed', true]);
+  }
+});
+
+test('a call without a request gets no such sign', async (t) => {
+  const ctx = setup(t);
+  const { dir } = stuck(ctx);
+  assert.equal(ctx.rec.claimFile('cap-old'), true);
+  assert.equal(infoOf(dir).export.media_unknown, undefined);
+});
+
+for (const [what, exp] of [
+  ['an export job', { tracks: [{ rtstream_id: 'rts-mic', side: 'me', state: 'pending', job_url: JOB }] }],
+  ['an exported track', { tracks: [{ rtstream_id: 'rts-mic', side: 'me', state: 'ready', asset_id: 'a-1', duration: 10 }] }],
+  ['a render', { stage: 'mixing', render: { job_url: JOB, started_at: Date.now() } }],
+  ['a video', { stage: 'linking', video_id: 'm-1' }],
+]) {
+  test(`an unanswered request after ${what} is not one for a stream: the file is not taken`, async (t) => {
+    const ctx = setup(t);
+    const { dir } = unanswered(ctx, { exp });
+    assert.equal(ctx.rec.claimFile('cap-old'), false);
+    assert.equal(infoOf(dir).media_pending, MARK);
+  });
+}
+
+test('another account\'s call with an unanswered request is left as it is, and no capture process starts for it', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 100 } });
+  const { dir } = unanswered(ctx, { info: OTHER });
+  const before = infoOf(dir);
+  ctx.rec.resumeExportPolls();
+  await until(() => ctx.rec.delivery.jobs.size === 1);
+  await settled(ctx);
+  assert.deepEqual([infoOf(dir), relays(), FakeCaptureClient.instances.length, waitingLines(ctx)], [before, [], 0, ['other_account']]);
+});
+
+// ---- a call that is only asked about holds nothing up
+
+const ASKED = [
+  ['an unanswered request and no file', { info: { media_pending: MARK }, noFile: true }],
+  ['no file, and it belongs to another account', { info: OTHER, noFile: true }],
+  ['a file, and it belongs to another account', { info: OTHER }],
+];
+
+for (const platform of ['darwin', 'win32']) {
+  for (const [what, made, listFails] of [...ASKED, ['a list that keeps failing', { noFile: true }, true]]) {
+    test(`after the next recording is delivered, the capture process ends and the chooser lists: ${platform}, ${what}`, async (t) => {
+      const ctx = setup(t, { platform, listFails, sending: { finishWaitMs: 500 } });
+      const { dir } = stuck(ctx, made);
+      ctx.rec.resumeExportPolls();
+      const { m, c } = await record(ctx);
+      await ctx.rec.stop('user');
+      c.fileReady();
+      await until(() => relays().length === 1);
+      c.delivered();
+      await until(() => infoOf(m.dir).export.status === 'ready' && did(c, 'shutdown') && !ctx.rec.delivery.kept, 1000, 'the capture process to end');
+      FakeCaptureClient.displays = [{ id: 'display:7', name: 'Main' }];
+      const pick = ctx.rec.pickNext();
+      await until(() => ctx.rec.picker && !ctx.rec.picker.loading, 2000, 'the list of displays');
+      assert.equal(ctx.rec.picker.displays.length, 1);
+      ctx.rec.answerWindow({ cancel: true });
+      await pick;
+      await until(() => !ctx.rec.delivery.jobs.size, 2000, 'the asking to end');
+      assert.equal(infoOf(dir).capture_local, undefined);
+    });
+  }
+}
+
+test('while it is asked about, Record, Quit and an update wait for nothing', async (t) => {
+  for (const [, made] of ASKED) {
+    const ctx = setup(t);
+    stuck(ctx, made);
+    ctx.rec.resumeExportPolls();
+    await until(() => ctx.rec.delivery.jobs.size === 1);
+    assert.deepEqual([ctx.rec.delivery.busy(), ctx.rec.snapshot().sending, ctx.rec.fileUnlisted(), ctx.rec.startable(), ctx.rec.holdsUpdate('quit'), ctx.rec.holdsUpdate('restart')], [false, null, false, true, [], []]);
+    const began = performance.now();
+    await ctx.rec.shutdown();
+    assert.ok(performance.now() - began < 1000);
+  }
+});
+
+/** What the capture program says about a file of a call that nothing asked about yet. */
+const SAYS = {
+  'recording-token-needed': (c) => c.askToken(c.fileOf('cap-old')),
+  'local-recording-ready': (c) => c.fileReady({ sessionId: 'cap-old', durationSeconds: 10.2 }),
+  'recording-token-error': (c) => c.tokenError({ sessionId: 'cap-old' }),
+};
+function listening(ctx) {
+  const c = new FakeCaptureClient({});
+  ctx.rec.delivery.watch(c);
+  ctx.rec.delivery.kept = c;
+  c.begun = true;
+  return c;
+}
+for (const [event, say] of Object.entries(SAYS)) {
+  test(`${event} for a call without a job: taken, asked about for a while, or left alone`, async (t) => {
+    for (const [made, jobs] of [
+      [{ info: { media_pending: MARK } }, 'taken'],
+      [{ info: OTHER }, 'asked'],
+      [{ exp: { video_id: 'm-1', stage: 'linking' } }, 'none'],
+    ]) {
+      const ctx = setup(t, { sending: { finishWaitMs: 100 } });
+      const { dir } = stuck(ctx, made);
+      const c = listening(ctx);
+      say(c);
+      await tick(10);
+      const job = ctx.rec.delivery.jobs.get('cap-old');
+      assert.deepEqual([job ? (job.asked ? 'asked' : 'taken') : 'none', ctx.rec.delivery.busy()], [jobs, jobs === 'taken']);
+      if (jobs === 'taken') {
+        await until(() => relays().length === 1, 1000, 'the token');
+        assert.equal(infoOf(dir).capture_local, true);
+      } else {
+        await ctx.rec.delivery.look(c);
+        await settled(ctx);
+        assert.deepEqual([infoOf(dir).capture_local, relays(), did(c, 'shutdown')], [undefined, [], true]);
+      }
+    }
+  });
+}
+
+test('a file that failed, of a call that waits for its streams, says nothing about its recording', async (t) => {
+  for (const say of [(c) => c.fileFailed({ sessionId: 'cap-old' }), (c) => c.relayFailed({ sessionId: 'cap-old' })]) {
+    const ctx = setup(t);
+    const { dir } = stuck(ctx);
+    const before = infoOf(dir);
+    const c = listening(ctx);
+    say(c);
+    await tick(60);
+    assert.deepEqual([infoOf(dir), relays()], [before, []]);
+    await settled(ctx);
+  }
+});
+
+test('offline or signed out for longer than it is asked about: the next recording\'s capture process still names its file', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 60 } });
+  ctx.account.signedIn = false;
+  const { dir } = unanswered(ctx);
+  ctx.rec.resumeExportPolls();
+  await until(() => ctx.rec.delivery.jobs.size === 1);
+  await settled(ctx);
+  assert.equal(infoOf(dir).capture_local, undefined);
+  ctx.account.signedIn = true;
+  const { c } = await record(ctx);
+  await until(() => relays().includes('live-old'), 1000, 'the token for the old call');
+  c.delivered({ sessionId: 'cap-old', videoId: 'm-old' });
+  await until(() => infoOf(dir).export.video_id === 'm-old');
+});
+
+test('one capture process at a time: the next waits until the last one has ended', async (t) => {
+  const alive = new Set();
+  let most = 0;
+  const { ensureInitialized, shutdown } = FakeCaptureClient.prototype;
+  t.mock.method(FakeCaptureClient.prototype, 'ensureInitialized', function () { alive.add(this); most = Math.max(most, alive.size); return ensureInitialized.call(this); });
+  t.mock.method(FakeCaptureClient.prototype, 'shutdown', async function () { await tick(50); alive.delete(this); return shutdown.call(this); });
+  const ctx = setup(t, { listFails: true, sending: { lookEveryMs: 10, shutdownMs: 1000, finishWaitMs: 500 } });
+  stuck(ctx, { noFile: true });
+  ctx.rec.resumeExportPolls();
+  await until(() => Boolean(ctx.rec.delivery.releasing), 1000);
+  ctx.rec.delivery.schedule(0); // a timer, or news of a file, just then
+  await until(() => FakeCaptureClient.instances.length > 2, 2000, 'it is asked again');
+  await settled(ctx);
+  assert.deepEqual([most, alive.size], [1, 0]);
+});
+
+test('the asking ends while its file is still being closed: the capture process stays until it is closed, or its time is up', async (t) => {
+  for (const closes of [true, false]) {
+    const ctx = setup(t, { sending: { finishWaitMs: 200 } });
+    stuck(ctx, { info: OTHER, file: { stage: 'finalizing' } });
+    const c = listening(ctx);
+    FakeCaptureClient.files[0].owner = c;
+    ctx.rec.delivery.expect('cap-old', { unsure: true, asked: true });
+    await ctx.rec.delivery.look(c);
+    ctx.rec.delivery.stopAsking('cap-old');
+    await tick(60);
+    assert.deepEqual([ctx.rec.delivery.jobs.size, ctx.rec.delivery.finishing(), did(c, 'shutdown')], [0, true, false]);
+    if (closes) FakeCaptureClient.files[0].stage = 'awaiting_token';
+    const began = performance.now();
+    await settled(ctx);
+    assert.ok(did(c, 'shutdown'));
+    if (closes) assert.ok(performance.now() - began < 120, 'at the next list');
+  }
+});
+
+test('a call no longer asked about holds no recording back once the list works again, while another file waits', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 80, lookEveryMs: 20 } });
+  stuck(ctx, { info: OTHER, file: { stage: 'finalizing' } });
+  const c = listening(ctx);
+  FakeCaptureClient.files[0].owner = c;
+  const d = ctx.rec.delivery;
+  d.setJob('cap-other', { recordingId: 'live-other', state: 'waiting' }); // another call's file, on its way
+  d.expect('cap-old', { unsure: true, asked: true });
+  await d.look(c);
+  FakeCaptureClient.listFails = true;
+  await until(() => !d.jobs.has('cap-old'), 1000, 'the asking to end');
+  assert.ok(d.kept, 'the other file keeps it');
+  FakeCaptureClient.listFails = false;
+  FakeCaptureClient.files.length = 0;
+  assert.deepEqual([d.unlisted.size, d.startHeld()], [0, false]);
+});
+
+test('a call that may have a file, signed out: a whole list without it ends nothing', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 60 } });
+  const { dir } = stuck(ctx, { noFile: true, info: { capture_local: true, capture_unsure: true }, exp: { stage: 'delivering', tracks: undefined } });
+  ctx.account.signedIn = false;
+  const c = listening(ctx);
+  ctx.rec.delivery.expect('cap-old', { unsure: true });
+  const before = infoOf(dir);
+  for (let i = 0; i < 5; i += 1) {
+    await ctx.rec.delivery.look(c);
+    await tick(30);
+  }
+  assert.deepEqual([infoOf(dir), ctx.rec.delivery.jobs.has('cap-old')], [before, true]);
+});
+
+test('a call that was asked about and waits for its file now is waited for like any other', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 60 } });
+  const d = ctx.rec.delivery;
+  d.expect('cap-old', { unsure: true, asked: true });
+  d.expect('cap-old', { unsure: false });
+  await tick(150);
+  const { asked, unsure, marked } = d.jobs.get('cap-old');
+  assert.deepEqual([asked, unsure, marked, d.busy()], [false, false, false, true]);
+});
+
+test('a request without an answer is logged by its status or code only', async (t) => {
+  const ctx = setup(t);
+  const { id } = stuck(ctx);
+  ctx.state.streamExport = () => { throw Object.assign(new Error('a private word'), { code: 'ECONNRESET' }); };
+  await ctx.rec.checkExport(id);
+  const { msg, level, ...rest } = ctx.logs.find((l) => l.msg === 'a request about a recording got no answer');
+  assert.deepEqual([level, rest], ['warn', { meetingId: id, status: null, code: 'ECONNRESET' }]);
 });

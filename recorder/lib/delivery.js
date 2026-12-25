@@ -63,6 +63,7 @@ const TIMING = Object.freeze({
   commandMs: 10_000, // a capture process that does not answer a command by then is asked again later
   finishWaitMs: 150_000, // closing the file: as long as the capture program gives itself for a short call
   finishPerSecMs: 250, // and a quarter of the call's length on top, as the SDK allows a long recording to close (captureClient stopRecording)
+  askMoreMs: 60_000, // a call that is only asked about gets this much longer than finishWaitMs while its request to VideoDB runs (as long as one may)
   lookEveryMs: 30_000, // while a file is on its way, the capture process is asked where it stands this often
   tokenEveryMs: 20_000, // the same file gets a new token at most this often, unless the capture program asks
   shutdownMs: 3_000, // then the kept process is killed
@@ -116,6 +117,8 @@ class Delivery {
    *   token(sessionId, recordingId, current) -> a function releasing a token only while its login and job still match
    *   canSend(sessionId)   -> whether the active account owns the pending file
    *   mayClaim(sessionId)  -> whether a call that waits for another recording may take this file instead (null: not known now)
+   *   answering(sessionId) -> whether that call's request to VideoDB still runs, or its answer is about to be used
+   *   onLeft(sessionId, reason)  such a call is no longer asked about, and goes on waiting without its file
    *   claim(sessionId)     -> there is a file for that session: the call waits for it from now on; answers like mayClaim
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
@@ -366,8 +369,11 @@ class Delivery {
    */
   expect(sessionId, known = {}) {
     if (this.closed || !sessionId) return;
-    if (this.jobs.has(sessionId)) {
-      if (known.uploaded && !this.jobs.get(sessionId).uploaded) this.setJob(sessionId, { uploaded: true }, { quiet: true });
+    const job = this.jobs.get(sessionId);
+    if (job) {
+      // It was only asked about, and waits for its file now.
+      if (job.asked && !known.asked) Object.assign(job, { asked: false, unsure: known.unsure === true, marked: known.unsure === true, since: Date.now() });
+      if (known.uploaded && !job.uploaded) this.setJob(sessionId, { uploaded: true }, { quiet: true });
       return;
     }
     // After a launch nobody knows how many files a call left, so the capture process is asked first.
@@ -564,7 +570,15 @@ class Delivery {
       if (names || lost) this.early.set(`${name} ${recordingId}`, { from: client, name, payload });
       return;
     }
-    if (names) this.found(id);
+    // Also a rejected token names a file. A call without a job, or only asked about, may take it (true), may never (false: no
+    // job), or can't be told now (null: asked about for a while, which holds nothing up).
+    if ((names || name === 'recording-token-error') && (!known || known.asked)) {
+      const taken = this.found(id);
+      if (taken === false && known) this.drop(id);
+      if (taken === null && known) this.lookAgain(client);
+      if (taken === null && !known) this.expect(id, { unsure: true, asked: true });
+      if (!taken) return;
+    } else if (names) this.found(id);
     // A file that got every token it may keeps asking, maybe: not answered, and not logged again.
     if (recordingId && this.exhausted.has(recordingId) && (name === 'recording-token-needed' || name === 'recording-token-error')) return;
     // A meeting with several files follows one of them (look chooses): the others say nothing here.
@@ -731,8 +745,24 @@ class Delivery {
     this.moves.delete(sessionId);
     if (!this.jobs.size) this.stopStall();
     this.dead.delete(sessionId);
+    this.unlisted.delete(sessionId);
     this.tellFinishing();
     this.release().catch(() => {});
+  }
+
+  /** A call is no longer asked about: until a capture process names its file, or the next launch. */
+  stopAsking(sessionId, reason = null) {
+    this.tell('onLeft', sessionId, reason);
+    this.drop(sessionId);
+  }
+
+  /** The asking ends in time, whatever the answer: a little later while the call's own request to VideoDB runs. */
+  endAsking() {
+    for (const job of [...this.jobs.values()]) {
+      const over = job.asked ? Date.now() - job.since - this.finishBudget(job) : -1;
+      if (over < 0 || (over < this.t.askMoreMs && this.d.answering?.(job.sessionId))) continue;
+      this.stopAsking(job.sessionId);
+    }
   }
 
   /**
@@ -915,6 +945,7 @@ class Delivery {
     if (this.looking) return this.looking;
     this.looking = this.runLook(client).finally(() => {
       this.looking = null;
+      this.release().catch(() => {}); // a call that is only asked about keeps no process
     });
     return this.looking;
   }
@@ -950,8 +981,8 @@ class Delivery {
       this.giveWay(client);
       for (const job of [...this.jobs.values()]) {
         if (job.terminal) continue;
-        if (code === 'UNKNOWN_COMMAND' && job.unsure) this.noFile(job); // a program that writes no files
-        else if (job.asked && Date.now() - job.since > this.finishBudget(job)) this.drop(job.sessionId); // asked again at the next launch
+        if (code === 'UNKNOWN_COMMAND' && job.asked) this.stopAsking(job.sessionId, 'no_file');
+        else if (code === 'UNKNOWN_COMMAND' && job.unsure) this.noFile(job); // a program that writes no files
         // A call's only file, closed: it needs no list to be sent.
         else if (!job.several && job.recordingId && job.state === 'waiting' && !job.stuck) await this.relay(client, job.sessionId);
       }
@@ -1060,6 +1091,10 @@ class Delivery {
     // A meeting the capture program lists nothing for, long after its call: there is no file to wait for.
     for (const job of [...this.jobs.values()]) {
       if (job.terminal || bySession.has(job.sessionId) || job.sessionId === this.live) continue;
+      if (job.asked) {
+        if (whole) this.stopAsking(job.sessionId, 'no_file'); // nothing left to ask, whether it may take a file or not
+        continue;
+      }
       if (job.unsure) {
         if (!whole) continue;
         const may = this.d.canSend(job.sessionId) || (this.d.mayClaim ? this.d.mayClaim(job.sessionId) : null);
@@ -1113,6 +1148,7 @@ class Delivery {
       Promise.resolve(go)
         .catch((error) => this.log('warn', 'recording file: a look failed', { error: String(error) }))
         .finally(() => {
+          this.endAsking();
           if (this.waits() && !this.timer) this.schedule(this.t.lookEveryMs);
         });
     }, ms);
@@ -1130,6 +1166,11 @@ class Delivery {
     if (this.restarts > RESTARTS) return false;
     if (this.opening) return this.opening;
     this.opening = (async () => {
+      // Only one capture process at a time: the last one may still be ending.
+      if (this.releasing) {
+        await this.releasing;
+        if (this.closed || this.sender()) return false;
+      }
       let client = null;
       try {
         client = await this.d.open();
@@ -1193,14 +1234,16 @@ class Delivery {
     }
   }
 
-  /** Ends the kept process when nothing is left to send or to close. */
+  /** Ends the kept process when nothing is left to send or to close. Calls that are only asked about wait for the next one. */
   async release() {
-    if (this.jobs.size || !this.kept || this.finishing()) return;
+    if (this.busy() || !this.kept || this.finishing()) return;
+    if (this.looking && this.jobs.size) return; // it is being asked about them now
     const client = this.kept;
     this.kept = null;
     clearTimeout(this.timer);
     this.timer = null;
     this.releasing = this.end(client);
+    if (this.waits()) this.schedule(this.t.lookEveryMs);
     try {
       await this.releasing;
     } finally {

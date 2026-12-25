@@ -121,3 +121,27 @@ test('a free bar keeps its pin and inset when the name crosses a half point', ()
     for (const edge of edges) assert.deepEqual(edge, edges[0]);
   }
 });
+
+test('a message that stays is read out once, and other messages are read as ever', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../ui/widget-panel.js'), 'utf8');
+  const box = {};
+  const timers = [];
+  const page = require('node:vm').createContext({ msgBox: { setAttribute: (k, v) => (box[k] = v) }, filledWith: null, setTimeout: (f) => timers.push(f) });
+  require('node:vm').runInContext(src.slice(src.indexOf('const READ_MS'), src.indexOf('function fillMessage')), page);
+  const fill = (m) => {
+    page.readOut(m);
+    page.filledWith = m;
+    return box['aria-live'];
+  };
+  const later = () => timers.splice(0).forEach((f) => f());
+  const lasting = { stays: true };
+  assert.equal(fill(lasting), 'polite');
+  fill({}); // covered at once: it was not read
+  later();
+  assert.equal(fill(lasting), 'polite');
+  later();
+  assert.equal(box['aria-live'], 'off', 'opening and closing the list over it says nothing');
+  assert.equal(fill({}), 'polite', 'an alert');
+  assert.equal(fill(lasting), 'off', 'back after it');
+  assert.equal(fill({ stays: true }), 'polite', 'another recording');
+});

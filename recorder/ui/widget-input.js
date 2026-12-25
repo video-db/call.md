@@ -235,7 +235,7 @@ bar.addEventListener('pointerenter', () => {
 panel.addEventListener('click', (e) => {
   if (panelMode !== 'flash' || !panel.classList.contains('toast')) return;
   if (flash && flash.tip) seeTip(flash.tip);
-  if (e.target.closest('button')) return;
+  if (e.target.closest('button') || flash?.stays) return;
   CAP.dismissMessage(messages);
   render();
 });

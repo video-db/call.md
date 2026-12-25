@@ -814,3 +814,32 @@ test('a tip about Call.md: it carries its id, holds under the pointer, and goes 
   C.pushMessage(hint, { kind: 'hint', id: 'pin', text: 'Copied' }, T0);
   assert.equal(hint.current.id, undefined, 'only a tip carries an id');
 });
+
+test('a message that lasts stays until it is over; hints wait behind it, an alert only covers it for a moment', () => {
+  const q = C.createMessages();
+  const held = { slot: 'not-recorded', tag: 'Recording', text: 'Not recorded.' };
+  let now = 0;
+  const run = (ms, opts) => {
+    for (const end = now + ms; now < end; now += 250) C.tickMessages(q, now, opts);
+    return C.tickMessages(q, now, opts);
+  };
+  C.pushMessage(q, { kind: 'notice', text: 'Let people know' }, now);
+  C.holdMessage(q, held, now);
+  assert.equal(run(0).text, held.text, 'over a card that shows');
+  assert.equal(q.current.warn, true);
+  for (const kind of ['hint', 'nudge', 'notice', 'saved', 'tip']) {
+    C.pushMessage(q, { kind, text: `a ${kind}` }, now);
+    assert.equal(run(500).text, held.text, kind);
+  }
+  C.holdMessage(q, held, now); // every state says it again
+  assert.equal(run(30 * 60_000).text, held.text, 'half an hour later');
+  C.pushMessage(q, { kind: 'alert', text: 'Pricing was mentioned' }, now);
+  assert.equal(run(0).kind, 'alert');
+  assert.equal(run(20_000).text, held.text, 'back after the alert');
+  assert.equal(run(10 * 60_000, { covered: true }).text, held.text, 'a question in front of it, or hidden controls');
+  C.holdMessage(q, null, now);
+  assert.equal(run(0), null, 'over');
+
+  C.holdMessage(q, held, now);
+  assert.equal(run(0).text, held.text, 'another time it is said again');
+});

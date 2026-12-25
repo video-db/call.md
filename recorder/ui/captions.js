@@ -427,10 +427,12 @@
   const WAITS = new Set(['notice']); // kinds that never push the message on screen away: they come next
   const COPIED_MS = 1500; // "Copied" after the Copy button
   const MAX_WAITING = 6;
-  const rankOf = (kind) => (RANK[kind] === undefined ? RANK.hint : RANK[kind]);
+  const HELD_RANK = 3.5; // over the notices, cards and hints; an alert or a pin covers it for a moment
+  const rankOf = (m) => (m.stays ? HELD_RANK : RANK[m.kind] === undefined ? RANK.hint : RANK[m.kind]);
+  const stale = (m, now) => !m.stays && now - m.at >= STALE_MS[m.kind];
 
   function createMessages() {
-    return { current: null, waiting: [], lastTick: null };
+    return { current: null, waiting: [], lastTick: null, held: null };
   }
 
   /** The buttons a message may carry ({ id, label, title, primary, quiet }), at most two. */
@@ -458,7 +460,8 @@
     const tip = kind === 'nudge' && Number.isInteger(f.tip) ? f.tip : null; // the coach tip it shows (addTip's id)
     const id = kind === 'tip' && typeof f.id === 'string' && f.id ? f.id : null; // a tip about Call.md: which (lib/tips.js)
     // inline: its button sits on the line beside the words (Ask's notice), never on a row of its own.
-    const msg = { kind, tag: f.tag || '', text: f.text.trim(), ms, left: ms, at: now, closable: true, warn, actions, ...(f.inline === true ? { inline: true } : {}), ...(slot ? { slot } : {}), ...(meeting ? { meeting } : {}), ...(f.pageOffer ? { pageOffer: f.pageOffer } : {}), ...(tip ? { tip } : {}), ...(id ? { id } : {}) };
+    // stays: no time of its own (holdMessage).
+    const msg = { kind, tag: f.tag || '', text: f.text.trim(), ms: f.stays ? 0 : ms, left: f.stays ? Infinity : ms, at: now, closable: true, warn, actions, ...(f.stays === true ? { stays: true } : {}), ...(f.inline === true ? { inline: true } : {}), ...(f.failed === true ? { failed: true } : {}), ...(slot ? { slot } : {}), ...(meeting ? { meeting } : {}), ...(f.pageOffer ? { pageOffer: f.pageOffer } : {}), ...(tip ? { tip } : {}), ...(id ? { id } : {}) };
     if (slot) {
       q.waiting = q.waiting.filter((m) => m.slot !== slot);
       if (q.current && q.current.slot === slot) {
@@ -476,16 +479,16 @@
       q.current = msg;
       return true;
     }
-    const preempts = !held && !WAITS.has(kind) && rankOf(kind) > rankOf(q.current.kind);
+    const preempts = !held && !WAITS.has(kind) && rankOf(msg) > rankOf(q.current);
     if (preempts && q.current.kind !== 'tip' && !q.current.done) q.waiting.unshift(q.current); // what it covers waits (a tip, or a "Copied", just goes)
     if (preempts) q.current = null;
     q.waiting.push(msg);
-    q.waiting.sort((a, b) => rankOf(b.kind) - rankOf(a.kind)); // stable: the same rank keeps arrival order
+    q.waiting.sort((a, b) => rankOf(b) - rankOf(a)); // stable: the same rank keeps arrival order
     // More important: it goes first, unless something more important still waits (the recording notice).
     if (!q.current) q.current = q.waiting.shift();
     while (q.waiting.length > MAX_WAITING) {
       let low = 0;
-      for (let i = 1; i < q.waiting.length; i += 1) if (rankOf(q.waiting[i].kind) <= rankOf(q.waiting[low].kind)) low = i;
+      for (let i = 1; i < q.waiting.length; i += 1) if (rankOf(q.waiting[i]) <= rankOf(q.waiting[low])) low = i;
       q.waiting.splice(low, 1);
     }
     return true;
@@ -499,10 +502,10 @@
   function tickMessages(q, now, { held = false, covered = false } = {}) {
     const dt = q.lastTick == null ? 0 : Math.max(0, now - q.lastTick);
     q.lastTick = now;
-    q.waiting = q.waiting.filter((m) => now - m.at < STALE_MS[m.kind]);
+    q.waiting = q.waiting.filter((m) => !stale(m, now));
     if (q.current) {
       if (covered) {
-        if (q.current.kind === 'tip' || now - q.current.at >= STALE_MS[q.current.kind]) q.current = null;
+        if (q.current.kind === 'tip' || stale(q.current, now)) q.current = null;
       } else if (!held || q.current.done) {
         q.current.left -= dt;
         if (q.current.left <= 0) q.current = null;
@@ -536,6 +539,18 @@
     if (q.current && q.current.slot === slot) q.current = null;
     q.waiting = q.waiting.filter((m) => m.slot !== slot);
     return was;
+  }
+
+  /**
+   * held: what is so right now ({ slot, tag, text }, from the state, which comes again and again), or null. Its
+   * message stays until it is over.
+   */
+  function holdMessage(q, held, now) {
+    const slot = held ? held.slot : null;
+    if (q.held === slot) return;
+    if (q.held) clearSlot(q, q.held);
+    q.held = slot;
+    if (held) pushMessage(q, { kind: 'hint', warn: true, ...held, stays: true }, now);
   }
 
   /** A coach tip's card goes, showing or waiting: the tip was acted on, so it no longer needs saying. */
@@ -624,6 +639,7 @@
     dismissMessage,
     doneMessage,
     dropMessages,
+    holdMessage,
     dropTip,
     clearSlot,
     recentCard,

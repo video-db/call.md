@@ -270,6 +270,7 @@
   /* A message that asks nothing is a toast: one line as
      wide as its words, no label, no x; a click closes it, and a thin line drains as its time runs. */
   .panel.toast { left: var(--popover-x); width: max-content; max-width: 520px; padding: 8px 14px; border-radius: 18px; cursor: pointer; overflow: hidden; }
+  .panel.toast.stays { cursor: default; }
   .panel.toast .tag, .panel.toast .close { display: none !important; }
   .panel.toast .msg { display: flex !important; align-items: center; gap: 9px; min-height: 20px; padding: 0; }
   .panel.toast .msg::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: rgb(var(--fg) / 0.6); }

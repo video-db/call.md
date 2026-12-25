@@ -433,6 +433,7 @@ class AudioCapture {
     // Capture 0.3.6 on macOS starts at once: the start means the file on this computer records, and recording-live says
     // when the live streams are there (or the LIVE_UNAVAILABLE notice that they will not be). instant: this binary does that.
     this.onLive = onLive;
+    this.recordingId = null; // what the capture program calls the recording that runs
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off (set at each start)
     this.instant = false;
     this.liveState = null; // null, 'connecting' (started, streams to come) or 'live'
@@ -478,6 +479,7 @@ class AudioCapture {
   async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, createSession = null, onCancel = null } = {}) {
     this.token = sessionToken;
     this.sessionId = sessionId;
+    this.recordingId = null;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off
     this.windowChannel = null;
     this.pendingChannel = null;
@@ -520,6 +522,7 @@ class AudioCapture {
     this.liveState = null;
     this.liveUnavailable = false;
     client.on('recording-started', (e) => {
+      if (this.client === client && !this.recordingId && e && typeof e.recordingId === 'string') this.recordingId = e.recordingId;
       if (this.client !== client || this.closed || this.liveState === 'live') return;
       if (e && e.live === 'connecting') this.liveState = 'connecting';
     });

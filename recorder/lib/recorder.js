@@ -48,6 +48,8 @@ const { CallDeletes, unknownMedia } = require('./call-delete');
 const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
+const { playerPlaceholder } = require('../ui/call-rail');
+const { recordingsRoot, recordingBegan } = require('./recording-file');
 const consent = require('./consent');
 const { nonCallApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
@@ -148,6 +150,10 @@ const TIMING = Object.freeze({
   pingEveryMs: 15000,
   pingDeadMs: 45000,
   captureRestartMs: 1000,
+  fileBeginMs: 6000, // a recording whose file has not begun by then is said not to be recorded (recording-file.js)
+  fileLookMs: 250, // how often its folder is looked at until it has begun
+  fileMissingLookMs: 1000, // and how often once that was said
+  fileRestMs: 10_000, // and once a minute has passed with nothing to go by (paused, or a folder that can't be read)
   captureCommandMs: 10000,
   listerKeepMs: 90_000, // the capture process that listed windows and displays stays this long for the next click (as Record.md keeps one)
   captureStopWaitMs: 1500, // at stop, the transcript is finished once the capture stopped, or after this
@@ -212,6 +218,7 @@ const SIDE_MISSING_TEXT = Object.freeze({
   me: 'Only their side is recording.',
   them: 'Only your side is recording.',
 });
+const NOT_RECORDED_TEXT = "Picture and sound aren't being recorded. Stop and record again.";
 const sentence = (s) => {
   const t = clean(s, 300).replace(/[.!\s]+$/, '');
   return t ? `${t}.` : '';
@@ -583,6 +590,8 @@ class Recorder {
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
+    this.toldSaved = new Set(); // calls this launch said were saved: taken back when their file turns out to have failed
+    this.recordingsRoot = deps.recordingsRoot === undefined ? recordingsRoot({ platform: this.d.platform }) : deps.recordingsRoot;
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
     this.delivery = new Delivery({
       log: deps.log,
@@ -1239,6 +1248,7 @@ class Recorder {
     }
     if (m.sidePrompt) this.renderAsk(m);
     this.startTranscripts(m).catch((e) => this.log('error', 'transcript start failed', { error: String(e) }));
+    this.watchFile(m);
     return { ok: true, status: 'recording' };
   }
 
@@ -2467,6 +2477,7 @@ class Recorder {
       captureFailures: 0,
       captureDown: false, // the capture process ended; a restart is under way
       captureRestarts: 0,
+      fileMissing: false, // the capture says it records, and nothing of the call is kept in a file (followFile)
       screen: null, // the window recorded with the audio: { app, state, note }, no title (see the window section)
       window: null, // the window the video shows, in memory only: { token, app, bundleId, title }; never written anywhere
       wanted: null, // a window picked before the recording, to find again in its capture process (memory only)
@@ -2935,7 +2946,13 @@ class Recorder {
       this.d.saveInterrupted?.();
       this.d.notify({ title: 'Call.md', body: lost });
     }
-    if (auto) this.announceStop(m, reason, { message, text }, review);
+    // Nothing here may say that a recording is saved when its file failed.
+    const failed = saved && (m.fileMissing || this.fileFailed(m.id));
+    if (saved && reason !== 'quit') this.toldSaved.add(m.id); // one that fails later takes this back (deliveryFailed)
+    if (auto) {
+      const kept = `"${clean(m.title, 80)}" stopped recording. The transcript so far is kept.`;
+      this.announceStop(m, reason, failed ? { text: { flash: 'Recording stopped. The transcript so far is kept.', body: kept } } : { message, text }, review);
+    } else if (reason !== 'quit' && failed) this.failedCard(m.id);
     // A stop the person made (or the call ending): the Saved card, saying honestly what was heard, with Open for the call's page.
     else if (reason !== 'quit' && saved) {
       this.d.ui.flash({ kind: 'saved', slot: 'saved', tag: 'Saved', text: savedLine(m, durationSec), actions: [{ id: 'open-review', label: 'Open', primary: true }], meeting: m.id });
@@ -3851,6 +3868,61 @@ class Recorder {
     this.notice(m, 'error', message);
     this.track('callmd_recording_failed', { stage: 'capture', error_code: 'capture_stopped' });
     this.stop('failed', { auto: true, message }).catch((e) => this.log('error', 'stop failed', { error: String(e) }));
+  }
+
+  // ------------------------------------------- a recording that never begins
+
+  /**
+   * Follows a capture until its file has begun (recording-file.js) and logs how long that took. On Windows a display can
+   * give no picture at all: the capture then says it records while neither picture nor sound is kept, for the whole
+   * call. The controls and a notification say so (fileMissing), for as long as it is so. A sign that can't be read is no
+   * reason to say anything. On a Mac the same is only logged: it has not been seen there.
+   */
+  watchFile(m) {
+    this.followFile(m).catch((error) => this.log('warn', 'following the recording file failed', { error: String(error) }));
+  }
+
+  async followFile(m) {
+    const capture = m.capture;
+    const mine = () => this.m === m && m.live && !m.stopping && !m.closed && m.capture === capture && !m.captureDown;
+    const screen = m.video === 'display' || m.video === 'window';
+    const since = Date.now();
+    let waited = 0; // how long the capture ran with nothing begun, without a break
+    let last = since;
+    let pace = this.t.fileLookMs;
+    while (mine()) {
+      const state = await recordingBegan(this.recordingsRoot, capture.recordingId);
+      if (!mine()) break;
+      const now = Date.now();
+      if (state === 'begun') {
+        this.log('info', 'the recording file began', { ms: now - since, video: m.video || 'none' });
+        break;
+      }
+      const step = now - last;
+      last = now;
+      // Nothing has to begin while paused, and a computer that slept starts the count again.
+      if (state !== 'waiting' || m.paused || m.sleptAt || step < 0 || step > pace + 3000) waited = 0;
+      else waited += step;
+      if (waited >= this.t.fileBeginMs && !m.fileMissing) {
+        this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
+        if (this.d.platform !== 'win32' || !screen) return;
+        m.fileMissing = true;
+        this.notice(m, 'warn', NOT_RECORDED_TEXT);
+        this.d.notify({ title: 'Call.md', body: `${NOT_RECORDED_TEXT} The transcript so far is kept.` });
+        this.publish();
+      }
+      pace = m.fileMissing ? this.t.fileMissingLookMs : waited === 0 && now - since > 60_000 ? this.t.fileRestMs : this.t.fileLookMs;
+      await this.pauseFor(m, pace);
+    }
+    // It began after all, or the capture ended and starts again. At Stop it stays so: there is no recording to call saved.
+    if (!m.fileMissing || this.m !== m || m.stopping || m.closed) return;
+    m.fileMissing = false;
+    this.publish();
+  }
+
+  /** What the controls say for as long as it is so (ui/captions.js holdMessage), or null. */
+  heldMessage(m = this.m) {
+    return m && m.live && !m.stopping && m.fileMissing ? { slot: 'not-recorded', tag: 'Recording', text: NOT_RECORDED_TEXT } : null;
   }
 
   /** After a capture restart VideoDB may open new streams for the session: the live transcript follows them. */
@@ -5320,6 +5392,20 @@ class Recorder {
     this.trySaveInfo(m);
   }
 
+  fileFailed(meetingId) {
+    const info = store.readInfo(this.pages.file(meetingId));
+    return info !== store.READ_BUSY && info?.export?.status === 'failed' && info.export.reason === 'file_failed';
+  }
+
+  /** In place of the Saved card: the same words the call's page uses. */
+  failedCard(meetingId) {
+    const dir = P.meetingDir(this.d.dataDir, meetingId);
+    const hasSpeech = store.readJsonLines(path.join(dir, 'events.jsonl')).some((e) => e && e.t === 'transcript');
+    const summary = store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null);
+    const said = playerPlaceholder({ hasSpeech, recording: { status: 'failed' } }, { summaryReady: summary?.status === 'ready' });
+    this.d.ui.flash({ kind: 'saved', slot: 'saved', failed: true, tag: said.title, text: said.note || said.title, actions: [{ id: 'open-review', label: 'Open', primary: true }], meeting: meetingId });
+  }
+
   /** The file will not come: it could not be closed, or VideoDB did not take it. The transcript and the notes stay. */
   deliveryFailed(sessionId, reason) {
     const m = this.m;
@@ -5362,6 +5448,7 @@ class Recorder {
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
+    if (!already && reason === 'file_failed' && this.toldSaved.has(meetingId) && !this.m) this.failedCard(meetingId);
     return info.export;
   }
 

@@ -1441,16 +1441,16 @@ function flash(f) {
   }
   if (!msg || !msg.text) return;
   if (msg.kind === 'nudge' && msg.tip && typeof msg.tip === 'object') msg = coachTip(msg);
-  if (msg.kind === 'saved') msg = savedWithAsk(msg);
+  if (msg.kind === 'saved' && !msg.failed) msg = savedWithAsk(msg);
   const route = Q.routeFlash(msg.kind || 'alert', widgetShown());
   if (route === 'drop') return;
   // Signed out, setup's card stays on the controls and a message would wait behind it unseen: it goes to a notification.
   if (auth && !auth.status().signedIn && setupShowing()) {
-    notify({ body: msg.tag ? `${msg.tag}: ${msg.text}` : msg.text });
+    notify({ body: msg.tag && msg.tag !== msg.text ? `${msg.tag}: ${msg.text}` : msg.text });
     return;
   }
   if (route === 'notify') {
-    notify({ body: msg.tag ? `${msg.tag}: ${msg.text}` : msg.text });
+    notify({ body: msg.tag && msg.tag !== msg.text ? `${msg.tag}: ${msg.text}` : msg.text });
     return;
   }
   sendWidget({ type: 'flash', flash: msg });
@@ -1734,6 +1734,7 @@ function pushState(popOutAt) {
     // The recording's longest length (Settings plus every Keep going): the timer says how much is left near the end.
     limitMs: m && m.limit ? recorder.limitMs(m) : null,
     running: recorder.status === 'recording',
+    held: recorder.heldMessage(), // a message that stays for as long as it is so
     blocked: Boolean(recorder.account),
     signedIn: auth.status().signedIn,
     captions: getSettings().captions !== false,

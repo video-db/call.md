@@ -72,6 +72,7 @@ window.callmd.on('widget', (msg) => {
       countdown = 0;
     }
     CAP.applyState(caps, before, state, Date.now());
+    CAP.holdMessage(messages, state.held, Date.now());
     // Speaker names come with the state: the transcript names them as they change.
     if (before.names !== state.names || JSON.stringify(before.people) !== JSON.stringify(state.people)) caps.dirty = true;
     // "Let people know you're recording" is only about a recording that runs.

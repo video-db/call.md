@@ -1,0 +1,1 @@
+- **Windows:** Call.md tells you when picture and sound aren't being recorded

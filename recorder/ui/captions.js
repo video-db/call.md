@@ -410,17 +410,19 @@
    * How long a message stays: a confirmation 4 s, a coach
    * tip 12 s (it stays in the transcript after), a tip about Call.md (lib/tips.js) 10 s, the recording notice 10 s, something to fix 8 s (10 s when the caller
    * asked for 10 s or more, as for a recording that stopped by itself). Something to fix: a live
-   * agent's alert, a message marked warn, or a hint its caller gave 8 s or more. A message with
+   * agent's alert, a message marked warn, or a hint its caller gave 8 s or more (one marked warn: false
+   * stays that long without being one). A message with
    * buttons stays at least 8 s, so there is time to use them. The pointer over it still holds it.
    */
   // A coach tip is read during a call, so it stays a little longer than a tip about Call.md.
   const SHOW_MS = { confirm: 4000, tip: 10000, coach: 12000, notice: 10000, following: 6000, warn: 8000, warnLong: 10000, withActions: 8000 };
   function showFor(kind, f, hasActions) {
     const asked = Number(f.ms) || 0;
-    const warn = f.warn === true || kind === 'alert' || (kind === 'hint' && asked >= 8000);
+    const warn = f.warn === true || kind === 'alert' || (kind === 'hint' && asked >= 8000 && f.warn !== false);
     let ms = kind === 'notice' ? SHOW_MS.notice : kind === 'nudge' ? SHOW_MS.coach : kind === 'tip' ? SHOW_MS.tip : warn ? (asked >= 10000 ? SHOW_MS.warnLong : SHOW_MS.warn) : SHOW_MS.confirm;
     // The following notice's Show is there for later too (the dot on Ask), so it keeps its short 6 s.
     if (kind === 'following') ms = SHOW_MS.following;
+    else if (kind === 'hint' && f.warn === false) ms = Math.max(ms, Math.min(asked, SHOW_MS.warnLong));
     else if (hasActions) ms = Math.max(ms, SHOW_MS.withActions);
     return { ms, warn };
   }

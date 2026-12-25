@@ -5679,7 +5679,9 @@ class Recorder {
     };
     try {
       // The live transcript began at once, or never: nothing to fill, and nothing to ask. Unreadable events fail closed.
-      if (T.headGap(store.readJsonLines(eventsFile, { strict: true }), startedAt) === null) return Promise.resolve(mark(0));
+      // Nor from a recording that may begin later than the call.
+      const events = store.readJsonLines(eventsFile, { strict: true });
+      if (!T.beginsWithCall(events, info) || T.headGap(events, startedAt) === null) return Promise.resolve(mark(0));
     } catch {
       this.log('warn', 'could not check the first seconds of the transcript', { meetingId });
       return Promise.resolve(null);

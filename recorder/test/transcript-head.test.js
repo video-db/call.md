@@ -9,6 +9,7 @@ const T = require('../lib/transcript');
 const store = require('../lib/store');
 const { Recorder } = require('../lib/recorder');
 const { useMeetingsDir } = require('./helpers');
+const { CAPTURE_DOWN_NOTICE, CAPTURE_UP_NOTICE } = require('../lib/mix');
 
 const START = Date.parse('2026-12-20T19:00:00Z');
 const live = (startSec, endSec, text, src = 'them') => ({ t: 'transcript', ts: START + endSec * 1000, src, text, start: START + startSec * 1000, end: START + endSec * 1000 });
@@ -540,4 +541,69 @@ test('a rename finishing after the initial index preserves the completed index',
   assert.equal(ctx.info().label.indexed, true);
   assert.match(ctx.info().label.name, /^Updated/);
   assert.equal(requests.filter(Boolean).length, 1);
+});
+
+// ---------------------------------------------------------------- a recording that begins later than the call
+
+const at = (sec, event) => ({ ts: START + sec * 1000, ...event });
+const ended = (sec, reason = 'user') => at(sec, { t: 'ended', reason, duration_sec: sec });
+const opening = live(6, 9, 'Welcome, everybody.');
+const crash = [at(600, { t: 'notice', level: 'error', message: CAPTURE_DOWN_NOTICE }), at(602, { t: 'notice', level: 'info', message: CAPTURE_UP_NOTICE })];
+/** Its recording ends as the call does; length: what its file holds of the call. */
+const saved = (sec, length, more = {}) => ({ duration_sec: sec, ended_at: new Date(START + sec * 1000).toISOString(), export: { status: 'ready', source: 'file', video_id: 'm-1', length_sec: length }, ...more });
+
+/** Fills in a call twice, as at the end of the call and at a later launch: what was asked and what the files say. */
+async function fill(t, eventsList, extra, heard = [['side', 0.2, 0.5], ['remark', 0.6, 1]]) {
+  const ctx = fixture(t, { eventsList, extra, vdbWords: async () => words(...heard) });
+  const first = await ctx.rec.fillTranscriptHead(ctx.id);
+  await ctx.rec.fillTranscriptHead(ctx.id);
+  const file = path.join(ctx.dir, 'transcript.md');
+  return { first, asked: ctx.asked.length, filled: ctx.events().filter((e) => e.filled).map((e) => [e.src, e.text]), page: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', head: ctx.info().transcript_head };
+}
+const nothing = (r, why) => {
+  assert.deepEqual([r.first, r.asked, r.filled, r.head?.lines], [0, 0, [], 0], why);
+  assert.doesNotMatch(r.page, /remark/);
+};
+
+test('words said while muted as the capture restarted after a crash never become the first words of the call', async (t) => {
+  const muted = at(300, { t: 'muted', src: 'me', muted: true });
+  nothing(await fill(t, [opening, muted, ...crash, live(700, 704, 'Next topic.'), ended(3600)], saved(3600, 2998)));
+});
+
+test('a crash without a mute: words from the middle of the call are not put at its start', async (t) => {
+  nothing(await fill(t, [opening, ...crash, live(700, 704, 'Next topic.'), ended(3600)], saved(3600, 2998)));
+  // The restart that never came up can have left a file too, and a length nobody knew is saved as the call's own.
+  nothing(await fill(t, [opening, crash[0], ended(601)], saved(601, 601)));
+});
+
+test('the switch to sound only during a call: its recording begins at the switch', async (t) => {
+  const mark = at(8, { t: 'unrecorded', from: START, to: START + 8000, reason: 'screen' });
+  // The part it does not have is left out of the call's length, so the lengths match.
+  nothing(await fill(t, [live(12, 15, 'Welcome, everybody.'), mark, ended(60)], saved(52, 52)));
+  // Also when the first live line came before the stretch that is missing.
+  nothing(await fill(t, [opening, at(30, { t: 'unrecorded', from: START + 20000, to: START + 30000, reason: 'screen' }), ended(60)], saved(50, 50)));
+});
+
+test('a recording shorter than its call with no word on why may begin late: nothing is filled in', async (t) => {
+  nothing(await fill(t, [opening, ended(41)], saved(41, 29.206)));
+  nothing(await fill(t, [opening, ended(60)], saved(60, 57.9)));
+});
+
+test('Call.md was cut off during the call: whether the capture restarted is not known, so nothing is filled in', async (t) => {
+  nothing(await fill(t, [opening, ended(60, 'interrupted')], saved(60, 60)));
+});
+
+test('an ordinary call keeps its first words, with the lengths real files have, a pause, and a mute later on', async (t) => {
+  const heard = [['Hi', 1, 1.3], ['there.', 1.4, 2]];
+  const later = [at(20, { t: 'paused' }), at(26, { t: 'resumed' }), at(30, { t: 'muted', src: 'me', muted: true })];
+  for (const [call, file] of [[10, 10.198], [48, 48.022], [92, 98.048], [60, 58.1], [60, 60], [60, null], [60, undefined]]) {
+    const r = await fill(t, [opening, ...later, ended(call)], saved(call, file), heard);
+    assert.deepEqual([r.first, r.asked, r.filled], [1, 1, [['them', 'Hi there.']]], `${file} s of a call of ${call} s`);
+    assert.match(r.page, /Hi there\./);
+  }
+});
+
+test('a mixed recording is placed on the clock of the call, so a crash later on does not take its first words', async (t) => {
+  const mixed = { ...saved(3600, 3600), export: { status: 'ready', source: 'mix', video_id: 'm-1', length_sec: 3590 } };
+  assert.equal((await fill(t, [opening, ...crash, ended(3600)], mixed, [['Hi', 1, 1.3], ['there.', 1.4, 2]])).first, 1);
 });

@@ -20,6 +20,8 @@
  *   export_failed reason
  */
 
+const { CAPTURE_DOWN_NOTICE } = require('./mix');
+
 const SPEAKER = { me: 'You', them: 'Them' };
 
 /** VideoDB sends epoch milliseconds; accept seconds too, and fall back to arrival time. */
@@ -384,7 +386,28 @@ function headLines(words, events, startedAtMs) {
   return lines;
 }
 
+const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begun after it
+
+/**
+ * Whether the recording begins with the call, as far as what is saved can say. A capture that began again during the
+ * call began a new file, and the longest file is the one sent: its first words are from the middle of the call, and
+ * can be from a side that was muted. Not known counts as no. info: the call's info.json.
+ */
+function beginsWithCall(events, info) {
+  const exp = (info && info.export) || {};
+  if (exp.source === 'mix') return true; // placed on the call's own clock (mix.js)
+  const again = events.some((e) => e && (
+    (e.t === 'notice' && e.message === CAPTURE_DOWN_NOTICE) || // the capture ended by itself, and was started again
+    e.t === 'unrecorded' || // a stretch of the call its file does not have
+    (e.t === 'ended' && e.reason === 'interrupted'))); // Call.md was cut off: the last events can be missing
+  if (again) return false;
+  // Pauses stay in the file as silence, so a whole one is never shorter than the call.
+  const [file, call] = [exp.length_sec, info && info.duration_sec].map((n) => (typeof n === 'number' ? n : NaN));
+  return !(file + LATE_FILE_SEC < call);
+}
+
 module.exports = {
+  beginsWithCall,
   headGap,
   headLines,
   captionFromMessage,

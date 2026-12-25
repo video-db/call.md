@@ -24,6 +24,8 @@ const TILE_GLYPHS = {
   sparkle: 'sparkle',
 };
 function bannerOf(m) {
+  // Its recording failed: the call page's words, never "Saved".
+  if (m.kind === 'saved' && m.failed) return { tone: 'ask', icon: 'info', title: m.tag || m.text || '' };
   if (m.kind === 'saved') return { tone: 'ok', icon: 'saved', title: m.tag || 'Saved' };
   const reopen = Array.isArray(m.actions) && m.actions.some((a) => a.id === 'restart');
   if (m.kind === 'permission' || m.kind === 'side') {
@@ -72,7 +74,7 @@ function fillMessage(m, { isPill }) {
   msgBox.classList.toggle('banner', Boolean(look));
   panel.classList.toggle('banner', Boolean(look));
   const title = look ? look.title : m.tag || '';
-  const line = look && look.titleIsText ? '' : m.text || '';
+  const line = look && (look.titleIsText || m.text === title) ? '' : m.text || '';
   if (look) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {

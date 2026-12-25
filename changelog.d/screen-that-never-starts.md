@@ -1,0 +1,1 @@
+- **Windows:** Calls keep their sound when the screen can't be recorded

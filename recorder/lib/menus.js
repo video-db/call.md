@@ -190,12 +190,13 @@ function recordingItems(s) {
  */
 function audioItems(s) {
   const muted = s.muted || {};
+  const off = s.off || {}; // left out of the recording for the rest of the call
   const enabled = (s.status === 'idle' && !savingNow(s)) || recordingNow(s);
   return [
-    { label: 'Microphone', type: 'checkbox', icon: ICONS.microphone, checked: !muted.me, enabled, action: 'microphone' },
+    { label: 'Microphone', type: 'checkbox', icon: ICONS.microphone, checked: !muted.me, enabled: enabled && !off.me, action: 'microphone' },
     // No Computer Audio switch; only when it was turned off
     // another way (Claude can), a way to turn it back on.
-    ...(muted.them ? [{ label: 'Turn Computer Audio On', icon: ICONS.speaker, enabled, action: 'computer-audio' }] : []),
+    ...(muted.them && !off.them ? [{ label: 'Turn Computer Audio On', icon: ICONS.speaker, enabled, action: 'computer-audio' }] : []),
   ];
 }
 

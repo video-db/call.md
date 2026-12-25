@@ -1441,16 +1441,16 @@ function flash(f) {
   }
   if (!msg || !msg.text) return;
   if (msg.kind === 'nudge' && msg.tip && typeof msg.tip === 'object') msg = coachTip(msg);
-  if (msg.kind === 'saved') msg = savedWithAsk(msg);
+  if (msg.kind === 'saved' && !msg.failed) msg = savedWithAsk(msg);
   const route = Q.routeFlash(msg.kind || 'alert', widgetShown());
   if (route === 'drop') return;
   // Signed out, setup's card stays on the controls and a message would wait behind it unseen: it goes to a notification.
   if (auth && !auth.status().signedIn && setupShowing()) {
-    notify({ body: msg.tag ? `${msg.tag}: ${msg.text}` : msg.text });
+    notify({ body: msg.tag && msg.tag !== msg.text ? `${msg.tag}: ${msg.text}` : msg.text });
     return;
   }
   if (route === 'notify') {
-    notify({ body: msg.tag ? `${msg.tag}: ${msg.text}` : msg.text });
+    notify({ body: msg.tag && msg.tag !== msg.text ? `${msg.tag}: ${msg.text}` : msg.text });
     return;
   }
   sendWidget({ type: 'flash', flash: msg });
@@ -1747,6 +1747,7 @@ function pushState(popOutAt) {
     assistants: assistantRoutes(), // Ask's two routes: Claude and ChatGPT, each with its state
     askDefault: (getSettings().assistants || {}).default || null, // chosen once: Ask opens it directly
     muted: m && m.muted ? { ...m.muted } : { me: false, them: false },
+    off: m && m.leftMuted ? { ...m.leftMuted } : { me: false, them: false }, // muted, and not to be turned on again in this call
     nextMuted: recorder.nextMuted ? { ...recorder.nextMuted } : { me: false, them: false }, // switched off before a recording
     micSilent: Boolean(m && m.notices && m.notices.MIC_SILENT && !m.muted.me),
     options: optionsState(), // the ⋯ list on the controls // the recorder hears silence from the microphone: a dot on its button
@@ -2696,6 +2697,7 @@ function menuState() {
     title: snap.meeting ? snap.meeting.title : null,
     // During a recording what is muted; before one, what the next recording leaves out (the bar's switches).
     muted: snap.meeting && snap.meeting.muted ? { ...snap.meeting.muted } : { ...(recorder.nextMuted || { me: false, them: false }) },
+    off: snap.meeting && snap.meeting.off ? { ...snap.meeting.off } : { me: false, them: false }, // not to be turned on again in this call
     ai: chosenAssistant(), // Claude and ChatGPT first in the menus: Ask or Connect until one is chosen
     askTopic: askTopic(), // what that Ask opens: 'call' (this or the last call) or 'calls' (find my calls)
     signedIn: Boolean(account.signedIn),

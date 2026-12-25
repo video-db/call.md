@@ -376,6 +376,9 @@ class AudioCapture {
     // when the live streams are there (or the LIVE_UNAVAILABLE notice that they will not be). instant: this binary does that.
     this.onLive = onLive;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off (set at each start)
+    this.without = null; // sides this capture never records, as they were muted when it had to start again: { me, them }
+    this.recordingId = null; // what the capture program calls the recording that runs
+    this.recordingAt = null; // when it said it records (epoch ms)
     this.instant = false;
     this.liveState = null; // null, 'connecting' (started, streams to come) or 'live'
     this.commandTimeoutMs = commandTimeoutMs;
@@ -417,10 +420,13 @@ class AudioCapture {
    * the binary can do. windowWanted: a window was picked or is to be picked,
    * so a missing permission says it is for the window too.
    */
-  async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, createSession = null, onCancel = null } = {}) {
+  async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, without = null, createSession = null, onCancel = null } = {}) {
     this.token = sessionToken;
     this.sessionId = sessionId;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off
+    this.without = without;
+    this.recordingId = null;
+    this.recordingAt = null;
     this.windowChannel = null;
     this.pendingChannel = null;
     this.lateChannel = null;
@@ -462,6 +468,10 @@ class AudioCapture {
     this.liveState = null;
     this.liveUnavailable = false;
     client.on('recording-started', (e) => {
+      if (this.client === client && !this.recordingId && e && typeof e.recordingId === 'string') {
+        this.recordingId = e.recordingId;
+        this.recordingAt = Date.now();
+      }
       if (this.client !== client || this.closed || this.liveState === 'live') return;
       if (e && e.live === 'connecting') this.liveState = 'connecting';
     });
@@ -525,6 +535,8 @@ class AudioCapture {
     }
     // A second start after the microphone could not start (MicUnavailable): without it, said as a device, not a permission.
     if (noMic) this.absent = { ...this.absent, me: true, device: true };
+    // A side muted when the capture has to start again is left out: it can't start paused, and would be heard for a moment.
+    if (without) this.absent = { ...this.absent, me: this.absent.me || Boolean(without.me), them: this.absent.them || Boolean(without.them) };
     const noScreen = this.absent.them;
 
     let mic = null;
@@ -953,7 +965,13 @@ class AudioCapture {
     this.client = null;
     if (old) await this.quietShutdown(old);
     // A recording started without its microphone (it could not start) goes on without it.
-    return this.start(this.token, this.sessionId, { isCancelled, chooseWindow, windows, noMic: Boolean(this.absent && this.absent.device) });
+    return this.start(this.token, this.sessionId, { isCancelled, chooseWindow, windows, noMic: Boolean(this.absent && this.absent.device), without: this.without });
+  }
+
+  /** Ends this capture for good without keeping its process for a file: it recorded nothing worth sending. */
+  end() {
+    this.closed = true;
+    return this.shutdown();
   }
 
   /** One capture command, given up after a while so a hung capture cannot hang a pause, resume or mute. */

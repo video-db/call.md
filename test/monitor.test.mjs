@@ -453,6 +453,24 @@ test('lines filled in after the live transcript reconnects arrive once, in spoke
   assert.ok(mon.out().indexOf('Then we talk about Friday.') < mon.out().indexOf('filled in after'), 'the filled-in batch comes after what was already sent');
 });
 
+test('a recording that kept nothing any more ends without a word about being saved', async () => {
+  const data = tmp();
+  const work = tmp();
+  const m = recording(data);
+  follow(data, [{ dir: work, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000 }]);
+  const mon = monitor(data, work);
+  try {
+    assert.ok(await until(() => /following the meeting/.test(mon.out())));
+    m.add({ t: 'unrecorded', from: m.startedAt, to: m.startedAt + 8000, reason: 'screen' });
+    m.add({ t: 'ended', reason: 'failed', duration_sec: 20, recorded: false });
+    assert.ok(await until(() => /meeting ended/.test(mon.out())), mon.out());
+  } finally {
+    mon.stop();
+  }
+  assert.match(mon.out(), /Nothing more was being recorded; only the transcript is kept\./);
+  assert.doesNotMatch(mon.out(), /saved|asleep/);
+});
+
 test('a pause, resume or mute that did not take, a sleep, an automatic stop and a failed export are told plainly', async () => {
   const data = tmp();
   const work = tmp();

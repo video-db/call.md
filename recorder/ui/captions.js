@@ -428,7 +428,8 @@
   const COPIED_MS = 1500; // "Copied" after the Copy button
   const MAX_WAITING = 6;
   const HELD_RANK = 3.5; // over the notices, cards and hints; an alert or a pin covers it for a moment
-  const rankOf = (m) => (m.stays ? HELD_RANK : RANK[m.kind] === undefined ? RANK.hint : RANK[m.kind]);
+  const WARN_RANK = 3.6; // while a message lasts, so does something to fix: behind it, it would never be seen
+  const rankOf = (q, m) => (m.stays ? HELD_RANK : q.held && m.kind === 'hint' && m.warn ? WARN_RANK : RANK[m.kind] === undefined ? RANK.hint : RANK[m.kind]);
   const stale = (m, now) => !m.stays && now - m.at >= STALE_MS[m.kind];
 
   function createMessages() {
@@ -479,16 +480,16 @@
       q.current = msg;
       return true;
     }
-    const preempts = !held && !WAITS.has(kind) && rankOf(msg) > rankOf(q.current);
+    const preempts = !held && !WAITS.has(kind) && rankOf(q, msg) > rankOf(q, q.current);
     if (preempts && q.current.kind !== 'tip' && !q.current.done) q.waiting.unshift(q.current); // what it covers waits (a tip, or a "Copied", just goes)
     if (preempts) q.current = null;
     q.waiting.push(msg);
-    q.waiting.sort((a, b) => rankOf(b) - rankOf(a)); // stable: the same rank keeps arrival order
+    q.waiting.sort((a, b) => rankOf(q, b) - rankOf(q, a)); // stable: the same rank keeps arrival order
     // More important: it goes first, unless something more important still waits (the recording notice).
     if (!q.current) q.current = q.waiting.shift();
     while (q.waiting.length > MAX_WAITING) {
       let low = 0;
-      for (let i = 1; i < q.waiting.length; i += 1) if (rankOf(q.waiting[i]) <= rankOf(q.waiting[low])) low = i;
+      for (let i = 1; i < q.waiting.length; i += 1) if (rankOf(q, q.waiting[i]) <= rankOf(q, q.waiting[low])) low = i;
       q.waiting.splice(low, 1);
     }
     return true;
@@ -503,6 +504,13 @@
     const dt = q.lastTick == null ? 0 : Math.max(0, now - q.lastTick);
     q.lastTick = now;
     q.waiting = q.waiting.filter((m) => !stale(m, now));
+    // A message that lasts never ends by itself: what came before it while the pointer was over it shows now.
+    if (q.current && q.current.stays && !held && q.waiting.length && rankOf(q, q.waiting[0]) > HELD_RANK) {
+      const lasting = q.current;
+      q.current = q.waiting.shift();
+      q.waiting.push(lasting);
+      q.waiting.sort((a, b) => rankOf(q, b) - rankOf(q, a));
+    }
     if (q.current) {
       if (covered) {
         if (q.current.kind === 'tip' || stale(q.current, now)) q.current = null;

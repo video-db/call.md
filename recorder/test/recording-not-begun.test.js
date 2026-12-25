@@ -58,7 +58,12 @@ function setup(t, { platform = 'win32', blankDisplay = true, timing, deps } = {}
       },
       pill: () => {}, flash: (f) => flashes.push(f), caption: () => {},
     },
-    notify: (n) => notes.push(n), openExternal: () => {}, openReview: () => {},
+    notify: (n) => {
+      const shown = { ...n, up: true };
+      notes.push(shown);
+      return () => { shown.up = false; };
+    },
+    openExternal: () => {}, openReview: () => {},
     fetch: async () => ({ ok: true, json: async () => ({}) }),
     platform, arch: 'x64', windowRecording: true, screenDefault: 'display',
     recordingsRoot: path.join(dataDir, 'rooms'),
@@ -75,7 +80,12 @@ const clients = () => FakeCaptureClient.instances.filter((c) => c.calls.some((x)
 const infoOf = (m) => store.readJson(path.join(m.dir, 'info.json'));
 const eventsOf = (m) => store.readJsonLines(path.join(m.dir, 'events.jsonl'));
 const logged = (ctx, msg) => ctx.logs.filter((l) => l.msg === msg);
-const told = (ctx) => ctx.notes.filter((n) => n.body === `${NOT_RECORDED} The transcript so far is kept.`).length;
+const told = (ctx) => ctx.notes.filter((n) => n.body.startsWith(NOT_RECORDED)).length;
+const FAILED = "Couldn't process the recording.";
+const KEPT = `${FAILED} The transcript is kept.`;
+const stopped = (ctx) => ctx.flashes.filter((f) => f && f.tag === 'Recording stopped').map((f) => f.text);
+/** One line of their side in the live transcript. */
+const say = (ctx, m, text = 'Shall we start?') => ctx.rec.addLine(m, { t: 'transcript', ts: Date.now(), src: 'them', text, start: m.startedAt, end: m.startedAt + 20 });
 const saved = (ctx) => ctx.flashes.filter((f) => f && f.tag === 'Saved').length;
 const card = (ctx) => ctx.flashes.filter((f) => f && f.slot === 'saved').pop();
 
@@ -209,14 +219,116 @@ test('Stop before the message: "Saved" is never left standing when the recorder 
   }
 });
 
-test('a recording that stops by itself after the message is not called saved either', async (t) => {
-  const ctx = setup(t);
+test('a recording that stops by itself after the message says why it stopped, and is not called saved', async (t) => {
+  const notice = (code) => (ctx, m) => { ctx.rec.onCaptureNotice(m, { code, active: true }); return ctx.rec.stopPromise; };
+  const idle = (m, paused) => { m.paused = paused; m.ends.idleSince = Date.now() - 30 * 60_000; };
+  const stops = [
+    [/^Stopped at the 90-minute limit\.$/, (ctx) => ctx.rec.stop('limit', { auto: true })],
+    [/^Stopped because the meeting went quiet\.$/, (ctx) => ctx.rec.stop('ended', { auto: true })],
+    [/^Recording stopped: the disk is full\.$/, notice('STORAGE_STOPPED')],
+    [/^Recording stopped: battery low\.$/, notice('BATTERY_STOPPED')],
+    [/^Stopped after 30 minutes paused\.$/, (ctx, m) => { idle(m, true); return ctx.rec.stop('idle', { auto: true, text: ctx.rec.idleStopText(m, Date.now()) }); }],
+    [/^Stopped after 30 minutes with both sides muted\.$/, (ctx, m) => { idle(m, false); return ctx.rec.stop('idle', { auto: true, text: ctx.rec.idleStopText(m, Date.now()) }); }],
+    [/^Stopped because the computer was asleep for 16 minutes\.$/, (ctx, m) => { ctx.rec.onSleep(); m.sleptAt = Date.now() - 16 * 60_000; return ctx.rec.onWake(); }],
+    [/^VideoDB stopped the recording\. Storage error\.$/, (ctx) => ctx.rec.stop('failed', { auto: true, message: 'VideoDB stopped the recording. Storage error.' })],
+    [/^The recording stopped\.$/, (ctx) => ctx.rec.stop('failed', { auto: true })],
+  ];
+  for (const [i, [why, stop]] of stops.entries()) {
+    const ctx = setup(t);
+    const m = await start(ctx);
+    await missing(m);
+    const lines = i % 2 === 0;
+    if (lines) say(ctx, m);
+    await stop(ctx, m);
+    const end = lines ? KEPT : FAILED;
+    const [said, ...more] = stopped(ctx);
+    assert.deepEqual(more, []);
+    assert.ok(said.endsWith(` ${end}`), said);
+    assert.match(said.slice(0, -end.length - 1), why);
+    assert.ok(ctx.notes.some((n) => n.body.startsWith(`"Weekly sync": ${said}`)), JSON.stringify(ctx.notes));
+    assert.ok(![...ctx.flashes.map((f) => `${f.tag} ${f.text}`), ...ctx.notes.map((n) => n.body)].some((s) => /saved|what was recorded/i.test(s)), String(why));
+  }
+});
+
+test('a call that stopped by itself was said to be saved, and its file fails after that: a true notification takes its place', async (t) => {
+  for (const lines of [true, false]) {
+    const ctx = setup(t, { timing: { fileBeginMs: 5000 } });
+    FakeCaptureClient.failsAfterMs = 200;
+    const m = await start(ctx);
+    if (lines) say(ctx, m);
+    await ctx.rec.stop('limit', { auto: true });
+    const first = ctx.notes.find((n) => /is saved/.test(n.body));
+    assert.equal(first.up, true);
+    await until(() => infoOf(m).export.status === 'failed', 1000, 'the failure');
+    await tick(30);
+    assert.equal(first.up, false, 'taken away');
+    const after = ctx.notes.slice(ctx.notes.indexOf(first) + 1).filter((n) => n.body.includes(FAILED));
+    assert.deepEqual(after.map((n) => n.body), [`"Weekly sync": ${lines ? KEPT : FAILED}`], 'once');
+    assert.equal(typeof after[0].onClick, 'function');
+    assert.equal(card(ctx).failed, true);
+  }
+  // A Stop the person made was never in a notification: the card is enough.
+  const ctx = setup(t, { timing: { fileBeginMs: 5000 } });
+  FakeCaptureClient.failsAfterMs = 60;
+  const m = await start(ctx);
+  await ctx.rec.stop('user');
+  await until(() => infoOf(m).export.status === 'failed', 1000, 'the failure');
+  await tick(30);
+  assert.deepEqual(ctx.notes.filter((n) => n.body.includes(FAILED)), []);
+});
+
+test('the file begins just before Stop, after the last regular look: a good recording, and called saved', async (t) => {
+  for (const auto of [false, true]) {
+    const ctx = setup(t, { timing: { fileMissingLookMs: 60_000 } });
+    const m = await start(ctx);
+    await missing(m);
+    clients()[0].firstPicture();
+    await ctx.rec.stop(auto ? 'limit' : 'user', { auto });
+    assert.equal(infoOf(m).screen.recorded, true);
+    if (auto) assert.match(stopped(ctx)[0], /Everything up to now is saved\.$/);
+    else assert.deepEqual([card(ctx).tag, card(ctx).failed], ['Saved', undefined]);
+  }
+});
+
+test('a look at the folder that never answers does not hold up Stop', async (t) => {
+  const ctx = setup(t, { timing: { fileLastLookMs: 50 } });
   const m = await start(ctx);
   await missing(m);
-  await ctx.rec.stop('limit', { auto: true });
-  assert.ok(ctx.flashes.some((f) => f && f.text === 'Recording stopped. The transcript so far is kept.'));
-  assert.ok(ctx.notes.some((n) => n.body.startsWith('"Weekly sync" stopped recording. The transcript so far is kept.')));
-  assert.ok(![...ctx.flashes.map((f) => `${f.tag} ${f.text}`), ...ctx.notes.map((n) => n.body)].some((s) => /saved/i.test(s)));
+  const real = fs.promises.readdir;
+  t.after(() => { fs.promises.readdir = real; });
+  fs.promises.readdir = (dir, ...rest) => (String(dir).startsWith(ctx.rec.recordingsRoot) ? new Promise(() => {}) : real(dir, ...rest));
+  const from = Date.now();
+  await ctx.rec.stop('user');
+  assert.ok(Date.now() - from < 1500);
+  assert.equal(card(ctx).failed, true, 'not known to have begun');
+});
+
+test('a call whose file never began does not name the screen; one whose file began and then failed does', async (t) => {
+  for (const [platform, wait] of [['win32', true], ['win32', false], ['darwin', false]]) {
+    const ctx = setup(t, { platform, timing: { fileBeginMs: wait ? 120 : 5000 } });
+    const m = await start(ctx);
+    assert.deepEqual(infoOf(m).screen, { app: 'Display 1', recorded: true, apps: ['Display 1'] });
+    if (wait) await missing(m);
+    await ctx.rec.stop('user');
+    await until(() => infoOf(m).export.status === 'failed', 1000, 'the failure');
+    assert.deepEqual(infoOf(m).screen, { app: null, recorded: false, apps: [] }, `${platform} ${wait}`);
+  }
+  const ctx = setup(t, { blankDisplay: false });
+  const m = await start(ctx);
+  await ctx.rec.stop('user');
+  clients()[0].fileFailed();
+  await until(() => infoOf(m).export.status === 'failed', 1000, 'the failure');
+  assert.equal(infoOf(m).screen.app, 'Display 1');
+});
+
+test('the notification says the transcript is kept only when there is a line', async (t) => {
+  for (const lines of [true, false]) {
+    const ctx = setup(t);
+    const m = await start(ctx);
+    if (lines) say(ctx, m);
+    await missing(m);
+    assert.deepEqual(ctx.notes.map((n) => n.body), [lines ? `${NOT_RECORDED} The transcript so far is kept.` : NOT_RECORDED]);
+  }
 });
 
 test('recording again after it: the next call is a good one, and nothing is said about it', async (t) => {

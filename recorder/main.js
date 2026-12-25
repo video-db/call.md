@@ -439,10 +439,11 @@ function nativeIcon(pngs, template = false) {
 
 /**
  * A notification click can show the controls or open a call. It never starts or stops a recording.
+ * Returns what takes it away again, or null when none was shown.
  */
 function notify({ body, onClick, actions, onAction, row, silent = false, openControls = !row }) {
   try {
-    if (!Notification.isSupported()) return;
+    if (!Notification.isSupported()) return null;
     const n = new Notification({
       title: NAME,
       body,
@@ -459,8 +460,16 @@ function notify({ body, onClick, actions, onAction, row, silent = false, openCon
     n.on('close', () => notifications.delete(n));
     notifications.add(n);
     n.show();
+    return () => {
+      try {
+        n.close();
+      } catch (error) {
+        log('warn', 'notification not removed', { error: String(error) });
+      }
+    };
   } catch (error) {
     log('warn', 'notification failed', { error: String(error) });
+    return null;
   }
 }
 
@@ -471,7 +480,7 @@ function notify({ body, onClick, actions, onAction, row, silent = false, openCon
  */
 function recorderNotify(n) {
   const aboutQuestion = Date.now() - lastRecorderPillAt < 1000;
-  notify({ ...n, onClick: aboutQuestion ? null : n.onClick });
+  return notify({ ...n, onClick: aboutQuestion ? null : n.onClick });
 }
 
 /** "⌥⇧C (Option+Shift+C)": the symbols and the keys spelled out, for people who do not read the symbols. */

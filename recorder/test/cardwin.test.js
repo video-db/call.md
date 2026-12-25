@@ -276,6 +276,26 @@ test('Ignore this app confirms once where visible, only after settings accept it
   }
 });
 
+test('a notification can be taken away again, and one that cannot be shown or removed harms nothing', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const make = (Notification) => vm.runInNewContext(
+    [source.match(/^function notify\([^]*?^}/m)[0], source.match(/^function recorderNotify\([^]*?^}/m)[0], 'recorderNotify'].join('\n'),
+    { Notification, notifications: new Set(), NAME: 'Call.md', PageNotice: { options: () => ({}) }, process, IS_MAC: false, trayImages: null, lastRecorderPillAt: 0, log() {} },
+  );
+  let closed = 0;
+  class Notification extends EventEmitter {
+    static isSupported() { return true; }
+    show() {}
+    close() { closed += 1; if (closed > 1) throw new Error('gone'); }
+  }
+  const close = make(Notification)({ body: 'Saved' });
+  close();
+  close();
+  assert.equal(closed, 2);
+  assert.equal(make(class extends Notification { static isSupported() { return false; } })({ body: 'Saved' }), null);
+  assert.equal(make(class extends Notification { show() { throw new Error('no'); } })({ body: 'Saved' }), null);
+});
+
 test('detected choices must still be offered, and close uses the same Not now action', t => {
   const { controller, send, calls } = boot(t);
   const { detectedCard } = require('../lib/callcard');

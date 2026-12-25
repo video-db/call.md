@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 
 const { Recorder } = require('../lib/recorder');
-const { recordingBegan, recordingsRoot } = require('../lib/recording-file');
+const { recordingBegan, recordingBeganAt, recordingsRoot } = require('../lib/recording-file');
 const store = require('../lib/store');
 const R = require('../lib/review');
 const T = require('../lib/transcript');
@@ -74,6 +74,7 @@ const eventsOf = (m) => store.readJsonLines(path.join(m.dir, 'events.jsonl'));
 const said = (ctx, text) => ctx.flashes.filter((f) => f && f.text === text).length;
 const logged = (ctx, msg) => ctx.logs.filter((l) => l.msg === msg);
 const SOUND_ONLY = "Couldn't record the screen. Audio only.";
+const STAYS_OFF = 'Your microphone stays off. Stop and record again to use it.';
 const KEPT = 'Recording stopped. The transcript so far is kept.';
 const running = () => FakeCaptureClient.instances.filter((c) => c.recording && !c.ended);
 
@@ -341,10 +342,9 @@ test('Stop right after it: the new file is the call\'s recording', async (t) => 
 });
 
 test('when starting again fails too, the recording stops and says that only the transcript is kept', async (t) => {
-  for (const how of ['session', 'capture', 'blank']) {
+  for (const how of ['capture', 'blank']) {
     const ctx = setup(t);
     const m = await start(ctx);
-    if (how === 'session') ctx.state.createError = new Error('Server error: 503');
     if (how === 'capture') FakeCaptureClient.startFailures = 9;
     if (how === 'blank') FakeCaptureClient.blankSound = true;
     await until(() => ctx.rec.status === 'idle', 4000, `the stop (${how})`);
@@ -372,6 +372,248 @@ test('a file that begins while the new session is asked for is a good recording,
   assert.equal(clients().length, 1);
   assert.equal(m.captureSessionId, startOf(clients()[0]).sessionId);
   assert.equal(m.video, 'display');
+});
+
+test('VideoDB can\'t be reached during the switch: the first capture runs on, and its file is taken when it begins', async (t) => {
+  const ctx = setup(t);
+  const m = await start(ctx);
+  ctx.state.createError = new Error('fetch failed');
+  const tries = () => logged(ctx, 'starting again without the screen did not work').length;
+  await until(() => tries() >= 4, 4000, 'the tries');
+  assert.equal(ctx.rec.status, 'recording', 'a network fault alone stops nothing');
+  assert.equal(said(ctx, KEPT), 0);
+  assert.ok(clients()[0].recording && clients().length === 1);
+  clients()[0].firstPicture();
+  await until(() => logged(ctx, 'the recording file began').length, 2000, 'the first file');
+  ctx.state.createError = null;
+  await tick(200);
+  assert.equal(clients().length, 1);
+  assert.deepEqual([ctx.rec.m, m.video, m.captureSessionId], [m, 'display', startOf(clients()[0]).sessionId]);
+});
+
+test('VideoDB can\'t be reached for a while: the sound is recorded once it can', async (t) => {
+  const ctx = setup(t);
+  const m = await start(ctx);
+  ctx.state.createError = new Error('fetch failed');
+  await until(() => logged(ctx, 'starting again without the screen did not work').length >= 3, 4000, 'the tries');
+  assert.ok(clients()[0].recording, 'not ended before the new session is there');
+  ctx.state.createError = null;
+  await recovered(m);
+  assert.deepEqual(channels(clients()[1]), ['mic', 'system_audio']);
+});
+
+test('an outage right after a capture that could not start is not counted against it', async (t) => {
+  const ctx = setup(t);
+  const m = await start(ctx);
+  FakeCaptureClient.startFailures = 2;
+  const make = ctx.rec.startRequest;
+  let sessions = 0;
+  ctx.rec.startRequest = async function (p, what) {
+    const answer = await make.call(this, p, what);
+    if (what === 'The capture session' && (sessions += 1) === 2) throw new Error('fetch failed');
+    return answer;
+  };
+  await until(() => clients().length === 2 && !m.captureDown, 4000, 'the recording');
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(said(ctx, KEPT), 0);
+});
+
+test('a side unmuted while the capture is replaced is recorded', async (t) => {
+  for (const when of ['closing', 'starting']) {
+    const ctx = setup(t);
+    const m = await start(ctx);
+    await ctx.rec.setMuted('me', true);
+    if (when === 'closing') clients()[0].shutdown = async function () { await tick(80); this.recording = false; this.ended = true; };
+    else FakeCaptureClient.startDelayMs = 80;
+    await until(() => m.captureDown && (when === 'closing' || clients().length === 2), 2000, 'the switch');
+    assert.equal((await ctx.rec.setMuted('me', false)).ok, true);
+    await until(() => !m.captureDown, 2000, when);
+    assert.deepEqual(channels(running()[0]), ['mic', 'system_audio'], when);
+    assert.equal(running().length, 1, when);
+    assert.deepEqual([m.muted.me, m.absent.me, ctx.rec.snapshot().meeting.off.me], [false, false, false], when);
+  }
+});
+
+test('past the limit a side unmuted during the start is shown as off, never as on', async (t) => {
+  const ctx = setup(t);
+  const m = await start(ctx);
+  await ctx.rec.setMuted('me', true);
+  FakeCaptureClient.startDelayMs = 50;
+  // Unmuted during each new start, and muted again right after, but for the last one.
+  const began = new Set();
+  const poll = setInterval(() => {
+    const c = clients().slice(1).pop();
+    if (!c || began.has(c)) return;
+    began.add(c);
+    ctx.rec.setMuted('me', false);
+    if (began.size < 4) setTimeout(() => ctx.rec.setMuted('me', true), 1);
+  }, 2);
+  t.after(() => clearInterval(poll));
+  await until(() => m.leftMuted.me, 4000, 'the side given up');
+  clearInterval(poll);
+  assert.equal(clients().length, 5, 'three more starts at most');
+  assert.deepEqual(channels(running()[0]), ['system_audio']);
+  assert.deepEqual([m.muted.me, ctx.rec.snapshot().meeting.off.me], [true, true]);
+  assert.equal(said(ctx, STAYS_OFF), 1);
+  assert.equal(eventsOf(m).filter((e) => e.t === 'muted' && e.src === 'me').pop().muted, true);
+});
+
+test('muted or paused while the first capture closes: the new one never starts with that side', async (t) => {
+  for (const what of ['mute', 'pause']) {
+    const ctx = setup(t);
+    const m = await start(ctx);
+    clients()[0].shutdown = async function () { await tick(100); this.recording = false; this.ended = true; };
+    await until(() => m.captureDown, 2000, 'the switch');
+    if (what === 'mute') await ctx.rec.setMuted('me', true);
+    else {
+      await ctx.rec.pause();
+      await tick(300);
+      assert.equal(clients().length, 1, 'nothing starts while paused');
+      await ctx.rec.resume();
+    }
+    await recovered(m);
+    assert.deepEqual(clients().slice(1).map(channels), [what === 'mute' ? ['system_audio'] : ['mic', 'system_audio']], what);
+  }
+});
+
+test('a mute or a pause during the start reaches the capture program at once', async (t) => {
+  for (const what of ['mute', 'pause']) {
+    const ctx = setup(t);
+    const m = await start(ctx);
+    FakeCaptureClient.startUntilStop = true; // the start waits, and ends only with a stop (0.3.10)
+    const waiting = () => FakeCaptureClient.instances.find((c) => c.calls.some((x) => x[0] === 'start-wait'));
+    await until(waiting, 2000, 'the new start');
+    const c = waiting();
+    if (what === 'mute') ctx.rec.setMuted('me', true);
+    else ctx.rec.pause();
+    await tick(0);
+    assert.ok(c.calls.some((x) => x[0] === 'stop'), `${what}: at once`);
+    FakeCaptureClient.startUntilStop = false;
+    if (what === 'pause') {
+      await until(() => c.ended, 1000, 'its end');
+      await ctx.rec.resume();
+    }
+    await until(() => !m.captureDown, 2000, 'the recording');
+    assert.equal(channels(running()[0]).includes('mic'), what === 'pause');
+  }
+});
+
+test('the microphone can\'t start the second time: the controls show it off and say why', async (t) => {
+  const ctx = setup(t);
+  const m = await start(ctx);
+  FakeCaptureClient.micFails = true;
+  await until(() => !m.captureDown && m.video === null, 3000, 'the recording without it');
+  assert.deepEqual(channels(running()[0]), ['system_audio']);
+  assert.deepEqual([m.absent.me, m.muted.me, m.captureOn.me, m.sideDevice, m.leftMuted.me], [true, true, false, true, false]);
+  assert.equal(ctx.rec.sidePromptPill(m).text, 'The microphone couldn’t start. Only their side is recording.');
+  assert.equal(ctx.rec.status, 'recording');
+});
+
+test('nothing the left session said, or left behind, is taken for the new one', async (t) => {
+  const ctx = setup(t);
+  FakeCaptureClient.listFails = true; // nobody can say whether the first capture writes a file
+  const m = await start(ctx);
+  const first = clients()[0];
+  const kept = [];
+  const keep = ctx.rec.delivery.keep;
+  ctx.rec.delivery.keep = function (client, ...rest) { kept.push(client); return keep.call(this, client, ...rest); };
+  first.binaryManager.emit('recording-token-needed', { recordingId: first.recordingId, sessionId: m.captureSessionId, stage: 'awaiting_token' });
+  assert.equal(ctx.rec.delivery.early.size, 1);
+  assert.equal(m.capture.local, null);
+  const left = m.captureSessionId;
+  await recovered(m);
+  assert.equal(ctx.rec.delivery.early.size, 0);
+  assert.deepEqual(kept, [], 'the capture that ended is not handed over');
+  assert.ok(first.ended);
+  await ctx.rec.stop('user');
+  assert.deepEqual(kept, [clients()[1]]);
+  assert.ok(!ctx.rec.delivery.job(left));
+});
+
+test('a file that begins late and is left alone: the page\'s times and the length are the recording\'s', async (t) => {
+  for (const [late, cut] of [[1300, true], [300, false]]) {
+    const ctx = setup(t, { timing: { fileBeginMs: 5000 } });
+    const m = await start(ctx);
+    await tick(late);
+    clients()[0].firstPicture();
+    const began = Date.now();
+    await until(() => logged(ctx, 'the recording file began').length, 1000, 'the file');
+    const events = eventsOf(m);
+    const rec = recordingClock(events, m.startedAt, began + 60_000);
+    const lead = (began - m.startedAt) / 1000;
+    if (cut) {
+      assert.ok(Math.abs(rec(lead + 10) - 10) < 0.1, `ten seconds into the file: ${rec(lead + 10)}`);
+      assert.ok(Math.abs(T.recordingOffset(events, m.startedAt, lead + 10) - 10) < 0.1);
+      assert.ok(Math.abs(m.openingMs - (began - m.startedAt)) < 100);
+    } else {
+      assert.equal(events.filter((e) => e.t === 'unrecorded').length, 0);
+      assert.equal(m.openingMs, 0);
+    }
+    assert.equal(clients().length, 1);
+  }
+});
+
+test('the first seconds are not filled in from a recording that began later than the call', async (t) => {
+  // What VideoDB indexed from the sent file: its first word was said when the file began, not when the call did.
+  const words = [{ word: 'Later', start: 0.2, end: 0.5 }, { word: 'words', start: 0.6, end: 0.9 }, { word: 'here', start: 1, end: 1.2 }];
+  for (const how of ['a switch', 'a late file']) {
+    const ctx = setup(t, how === 'a switch' ? {} : { timing: { fileBeginMs: 5000 } });
+    const m = await start(ctx);
+    if (how === 'a switch') await recovered(m);
+    else {
+      await tick(1200);
+      clients()[0].firstPicture();
+      await until(() => logged(ctx, 'the recording file began').length, 1000, 'the file');
+    }
+    const line = { t: 'transcript', src: 'me', text: 'Quite another sentence', start: m.startedAt + 9000, end: m.startedAt + 11_000, ts: m.startedAt + 11_000 };
+    const events = [...eventsOf(m), line];
+    assert.ok(events.some((e) => e.t === 'unrecorded'), how);
+    assert.equal(T.headGap(events, m.startedAt), null, how);
+    assert.deepEqual(T.headLines(words, events, m.startedAt), [], how);
+    const steady = events.filter((e) => e.t !== 'unrecorded');
+    assert.ok(T.headLines(words, steady, m.startedAt).length, 'the same call with a file from its start is filled in');
+  }
+});
+
+test('when a file began is its own time, also when it was looked at late', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rooms-'));
+  const dir = path.join(root, 'aaaa', 'live-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const from = Date.now() - 500;
+  fs.writeFileSync(path.join(dir, 'recording.vdbpart'), '');
+  const made = fs.statSync(path.join(dir, 'recording.vdbpart')).birthtimeMs;
+  assert.ok(Math.abs((await recordingBeganAt(root, 'live-1', { from, to: Date.now() + 9000 })) - made) <= 1);
+  assert.equal(await recordingBeganAt(root, 'live-1', { from: Math.round(made) + 5000, to: Math.round(made) + 9000 }), Math.round(made) + 5000, 'never before the recording');
+  assert.equal(await recordingBeganAt(root, 'live-2', { from, to: 42 + from }), 42 + from);
+  // A room that can't be read hides nothing in the next one.
+  fs.writeFileSync(path.join(root, 'a-file'), '');
+  if (process.platform !== 'win32' && process.getuid() !== 0) {
+    fs.mkdirSync(path.join(root, 'Locked'));
+    fs.chmodSync(path.join(root, 'Locked'), 0);
+  }
+  assert.equal(await recordingBegan(root, 'live-1'), 'begun');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('the last look can\'t read the folder: it is followed on, and still switched when nothing begins', async (t) => {
+  const ctx = setup(t);
+  const m = await start(ctx);
+  const rooms = ctx.rec.recordingsRoot;
+  const make = ctx.rec.startRequest;
+  let hidden = 0;
+  ctx.rec.startRequest = async function (p, what) {
+    const r = await make.call(this, p, what);
+    if (what === 'The capture session' && !hidden) {
+      hidden = 1;
+      ctx.rec.recordingsRoot = path.join(rooms, 'nowhere');
+      setTimeout(() => (ctx.rec.recordingsRoot = rooms), 60);
+    }
+    return r;
+  };
+  await until(() => logged(ctx, 'the recording goes on as it is').length, 2000, 'the last look');
+  assert.equal(clients().length, 1);
+  await recovered(m);
+  assert.equal(said(ctx, SOUND_ONLY), 1);
 });
 
 test('a folder that can\'t be found is unknown: the recording is never touched', async (t) => {

@@ -7,7 +7,7 @@
  *   <local data>/videodb-recorder/recordings-v2/rooms/<room>/<recordingId>/
  * It holds relay.json from the start, and a "recording.*" file from the first picture on.
  *
- * Only names are read: nothing there is opened, changed or removed. A size says nothing (Windows can show 0 bytes
+ * Only names and times are read: nothing there is opened, changed or removed. A size says nothing (Windows can show 0 bytes
  * for a file that is open).
  */
 
@@ -44,9 +44,8 @@ async function recordingBegan(root, recordingId) {
     let names;
     try {
       names = await fs.promises.readdir(path.join(root, room, recordingId));
-    } catch (error) {
-      if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) continue; // another process's room
-      return 'unknown';
+    } catch {
+      continue; // another process's room, or one that can't be read: this recording may be in the next
     }
     if (names.some((name) => name.startsWith('recording.'))) return 'begun';
     return names.includes('relay.json') ? 'waiting' : 'unknown';
@@ -54,4 +53,24 @@ async function recordingBegan(root, recordingId) {
   return 'unknown';
 }
 
-module.exports = { recordingsRoot, recordingBegan };
+const STRAY_MS = 60_000; // a file this much older than its recording has no time to go by
+
+/**
+ * When the file of a recording that has begun was made (epoch ms), not before `from`. `to` when it can't be told: no
+ * such file, or a disk that keeps no such time.
+ */
+async function recordingBeganAt(root, recordingId, { from, to }) {
+  if (!root || typeof recordingId !== 'string' || !ID.test(recordingId)) return to;
+  let at = to;
+  for (const room of await fs.promises.readdir(root).catch(() => [])) {
+    const dir = path.join(root, room, recordingId);
+    for (const name of await fs.promises.readdir(dir).catch(() => [])) {
+      if (!name.startsWith('recording.')) continue;
+      const made = await fs.promises.stat(path.join(dir, name)).then((s) => s.birthtimeMs, () => null);
+      if (Number.isFinite(made) && made > from - STRAY_MS) at = Math.min(at, made);
+    }
+  }
+  return Math.round(Math.max(from, at));
+}
+
+module.exports = { recordingsRoot, recordingBegan, recordingBeganAt };

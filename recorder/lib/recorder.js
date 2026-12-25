@@ -49,7 +49,7 @@ const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
 const { playerPlaceholder } = require('../ui/call-rail');
-const { recordingsRoot, recordingBegan } = require('./recording-file');
+const { recordingsRoot, recordingBegan, recordingBeganAt } = require('./recording-file');
 const consent = require('./consent');
 const { nonCallApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
@@ -222,6 +222,8 @@ const LEFT_MUTED_TEXT = Object.freeze({
   me: 'Your microphone stays off. Stop and record again to use it.',
   them: 'Their side stays off. Stop and record again to include it.',
 });
+const UNMUTE_TRIES = 3; // how often a capture that starts is started once more because a side was unmuted
+const OPENING_CUT_MS = 1000; // a recording that began this much after its call has its times put right
 const SCREEN_NOT_BEGUN_TEXT = "Couldn't record the screen. Audio only.";
 const sentence = (s) => {
   const t = clean(s, 300).replace(/[.!\s]+$/, '');
@@ -2495,6 +2497,7 @@ class Recorder {
       screenTried: false, // the capture was started again without the screen, as no file had begun: once per call
       openingMs: 0, // the call's first moments that are not in the recording (cutOpening)
       noFile: false, // nothing of this call is being kept in a file
+      sidesChanged: null, // while a new capture starts: told of every mute and pause
       leftMuted: { me: false, them: false }, // muted when that happened, so the new capture does not have this side
       screen: null, // the window recorded with the audio: { app, state, note }, no title (see the window section)
       window: null, // the window the video shows, in memory only: { token, app, bundleId, title }; never written anywhere
@@ -3703,6 +3706,7 @@ class Recorder {
    * on, so a side shown as muted is never captured in between.
    */
   syncCapture(m) {
+    if (m.sidesChanged) m.sidesChanged(); // a capture that starts right now (recordSoundOnly)
     const run = async () => {
       for (let round = 0; round < 8; round += 1) {
         if (this.m !== m || m.closed || m.stopping || !m.capture || m.captureDown) return;
@@ -3934,7 +3938,11 @@ class Recorder {
       if (!mine()) return;
       const now = Date.now();
       if (state === 'begun') {
-        this.log('info', 'the recording file began', { ms: Math.max(0, now - (capture.recordingAt || since)), video: m.video || 'none' });
+        const at = await recordingBeganAt(this.recordingsRoot, capture.recordingId, { from: capture.recordingAt || since, to: now });
+        if (!mine()) return;
+        this.log('info', 'the recording file began', { ms: Math.max(0, at - (capture.recordingAt || since)), video: m.video || 'none' });
+        // No sound was kept before the first picture: a file that began late is that much shorter than the call.
+        if (screen && this.d.platform === 'win32' && this.cutOpening(m, at, OPENING_CUT_MS)) this.trySaveInfo(m);
         return;
       }
       const step = now - last;
@@ -3948,7 +3956,13 @@ class Recorder {
         // Both sides muted: there is no sound to record, so nothing is lost by waiting for one.
         if (!recover || this.soundSides(m).length) {
           this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
-          if (recover) return this.recordSoundOnly(m);
+          if (recover) {
+            if (!(await this.recordSoundOnly(m))) return;
+            m.screenTried = false; // the recording is as it was, and is followed on
+            waited = 0;
+            last = Date.now();
+            continue;
+          }
           if (lost) this.nothingRecords(m);
           return;
         }
@@ -3965,20 +3979,33 @@ class Recorder {
 
   /**
    * The capture with the screen keeps nothing: the sound is recorded by a new capture without it, in a new capture
-   * session (VideoDB starts none twice). A capture can't start with a side paused, so a muted one is left out of it,
-   * and while the call is paused, or both sides are muted, this waits. A side muted, or a pause, that comes while the
-   * new capture starts ends that one, and another is started.
+   * session (VideoDB starts none twice). The first capture runs on until that session is there, however long VideoDB
+   * can't be reached, and is left alone when its file begins meanwhile, or can't be looked for: then this answers true.
+   * A capture can't start with a side paused, so a muted one is left out of it, and while the call is paused, or both
+   * sides are muted, this waits. A side muted, or a pause, that comes while the new capture starts ends that one at
+   * once, and another is started; the same for a side unmuted, a few times.
    */
   async recordSoundOnly(m) {
     m.screenTried = true;
     const gone = () => this.m !== m || m.stopping || m.closed;
     const first = m.capture;
     const tookOver = () => m.capture === first && m.captureDown; // it ended by itself: restartCapture has it
-    let failures = 0;
-    for (let round = 0; failures < CAPTURE_RESTARTS && round < 8; round += 1) {
+    // A file that began meanwhile is a good recording.
+    const goesOn = async () => {
+      if (m.capture !== first) return false;
+      const state = await recordingBegan(this.recordingsRoot, first.recordingId);
+      if (state === 'waiting' || gone() || tookOver()) return false;
+      this.log('info', 'the recording goes on as it is', { file: state });
+      return true;
+    };
+    let failures = 0; // captures that could not record
+    let failed = false; // the last one could not: counted only when VideoDB answers right after it
+    let unmutes = 0;
+    let pace = this.t.captureRestartMs;
+    for (;;) {
       while (!this.soundSides(m).length) {
         await this.pauseFor(m, this.t.fileLookMs);
-        if (gone() || tookOver()) return;
+        if (gone() || tookOver()) return false;
       }
       let session;
       let token;
@@ -3992,25 +4019,24 @@ class Recorder {
           this.startRequest(this.vdbCall(m, () => m.vdb.clientToken()), 'The recording token'),
         ]);
       } catch (error) {
-        if (gone() || tookOver()) return;
-        failures += 1;
-        this.log('warn', 'starting again without the screen did not work', { attempt: failures, step: 'session', error: String((error && error.message) || error).slice(0, 200) });
-        await this.pauseFor(m, this.t.captureRestartMs);
-        if (gone() || tookOver()) return;
+        if (gone() || tookOver()) return false;
+        failed = false;
+        this.log('warn', 'starting again without the screen did not work', { step: 'session', error: String((error && error.message) || error).slice(0, 200) });
+        if (await goesOn()) return true;
+        if (gone() || tookOver()) return false;
+        await this.pauseFor(m, pace);
+        if (gone() || tookOver()) return false;
+        pace = Math.min(pace * 2, this.t.fileRestMs);
         continue;
       }
-      if (gone() || tookOver()) return;
-      if (m.capture === first) {
-        // The last look: a file that began meanwhile is a good recording, and is left alone.
-        const state = await recordingBegan(this.recordingsRoot, first.recordingId);
-        if (gone() || tookOver()) return;
-        if (state !== 'waiting') {
-          this.log('info', 'the recording goes on as it is', { file: state });
-          return;
-        }
-      }
-      const sides = this.soundSides(m);
-      if (!sides.length) continue; // paused or muted meanwhile
+      if (gone() || tookOver()) return false;
+      pace = this.t.captureRestartMs;
+      if (failed) failures += 1;
+      failed = false;
+      if (failures >= CAPTURE_RESTARTS) break;
+      if (await goesOn()) return true; // the last look
+      if (gone() || tookOver()) return false;
+      if (!this.soundSides(m).length) continue; // paused or muted meanwhile
 
       // From here on the call belongs to the new session. All of this happens at once, before anything can come between.
       const old = m.capture;
@@ -4027,38 +4053,64 @@ class Recorder {
       this.trySaveInfo(m); // before it starts: a crash from here on looks for the new file
       this.publish();
       await old.end();
-      if (gone()) return;
+      if (gone()) return false;
+      // Closing it can take seconds: what is wanted now counts.
+      const sides = this.soundSides(m);
+      if (!sides.length) continue;
+      let changed = null; // 'less': a side must not be heard any more; 'more': one was unmuted
+      let stopStart = null;
+      const look = () => {
+        const wanted = this.soundSides(m);
+        if (sides.some((s) => !wanted.includes(s))) changed = 'less';
+        else if (!changed && unmutes < UNMUTE_TRIES && wanted.some((s) => !sides.includes(s))) changed = 'more';
+        return Boolean(changed);
+      };
+      // Told by every mute and pause (syncCapture), so that a start that must not go on ends then, not once it runs.
+      m.sidesChanged = () => {
+        if (look() && stopStart) stopStart();
+      };
       let outcome;
+      let problem = null;
       try {
         outcome = await next.start(token, session.id, {
-          isCancelled: gone,
+          isCancelled: () => gone() || look(),
+          onCancel: (stop) => {
+            stopStart = stop;
+            return () => (stopStart = null);
+          },
           appPermissions: () => this.appPermissions(),
           noMic: Boolean(m.sideDevice),
           without: { me: !sides.includes('me'), them: !sides.includes('them') },
         });
         if (next.died) throw new Error('The capture ended as it started.');
       } catch (error) {
-        if (gone()) return;
-        failures += 1;
-        this.log('warn', 'starting again without the screen did not work', { attempt: failures, step: 'capture', error: String((error && error.message) || error).slice(0, 200) });
-        if (error instanceof MicUnavailable) m.sideDevice = true;
+        problem = error;
+      } finally {
+        m.sidesChanged = null;
+      }
+      if (gone()) return false;
+      if (look()) {
+        if (changed === 'more') unmutes += 1;
+        this.log('info', 'muted, unmuted or paused while the capture started, starting it once more', { change: changed });
         await next.end();
-        await this.pauseFor(m, this.t.captureRestartMs);
-        if (gone()) return;
+        if (gone()) return false;
         continue;
       }
-      if (gone()) return;
-      const wanted = this.soundSides(m);
-      if (sides.some((s) => !wanted.includes(s))) {
-        this.log('info', 'muted or paused while the capture started, starting it once more');
+      if (problem) {
+        this.log('warn', 'starting again without the screen did not work', { attempt: failures + 1, step: 'capture', error: String(problem.message || problem).slice(0, 200) });
+        // The microphone can't start: said now, and their side is recorded without it.
+        if (problem instanceof MicUnavailable) this.leaveOut(m, { me: true, device: true });
+        else failed = true;
         await next.end();
-        if (gone()) return;
+        await this.pauseFor(m, this.t.captureRestartMs);
+        if (gone()) return false;
         continue;
       }
       this.soundRuns(m, next, outcome, sides);
-      return;
+      return false;
     }
     if (!gone()) this.nothingRecords(m);
+    return false;
   }
 
   /** The new capture without the screen runs. */
@@ -4073,11 +4125,20 @@ class Recorder {
     delete m.info.capture_local;
     delete m.info.capture_unsure;
     if (outcome) this.fileAnswer(m, outcome.local);
+    const missing = (outcome && outcome.missing) || {};
     for (const side of SIDES) {
       m.captureOn[side] = sides.includes(side);
-      if (!sides.includes(side) && !m.absent[side]) {
+      if (sides.includes(side)) {
+        if (missing[side]) this.leaveOut(m, { [side]: true, device: missing.device });
+      } else if (!m.absent[side]) {
         m.absent[side] = true;
         m.leftMuted[side] = true;
+        if (m.muted[side]) continue;
+        // Unmuted too late to be taken in: the controls show it as it is recorded, and say so.
+        m.muted[side] = true;
+        this.append(m, { t: 'muted', src: side, muted: true, reason: 'capture' });
+        this.updateMutedSpans(m);
+        this.d.ui.flash({ kind: 'hint', tag: 'Recording', slot: 'left-muted', text: LEFT_MUTED_TEXT[side], ms: 9000 });
       }
     }
     delete m.captureOn.screen;
@@ -4115,20 +4176,26 @@ class Recorder {
     if (m.liveWait) m.liveWait('cancelled');
   }
 
-  /** The recording begins at `at`, not at the call's start: that stretch is left out of its times, as a sleep is. */
-  cutOpening(m, at) {
+  /**
+   * The recording begins at `at`, not at the call's start: that stretch is left out of its times, as a sleep is.
+   * least: a shorter one is left as it is. Answers whether anything was left out.
+   */
+  cutOpening(m, at, least = 0) {
     const events = [...store.readJsonLines(path.join(m.dir, 'events.jsonl')), ...m.unwritten.map((line) => JSON.parse(line))];
     // Time paused or asleep is out already.
     const out = mutedSpansFrom(events, m.startedAt, at).filter((s) => s.kind === 'paused' || s.kind === 'slept').map((s) => ({ from: m.startedAt + s.from * 1000, to: m.startedAt + s.to * 1000 }));
+    const cuts = [];
     let from = m.startedAt;
     for (const span of [...out, { from: at, to: at }]) {
       const to = Math.min(span.from, at);
-      if (to > from) {
-        this.append(m, { t: 'unrecorded', from, to, reason: 'screen' });
-        m.openingMs += to - from; // the bar's clock goes on; the recording's length leaves it out (runStop)
-      }
+      if (to > from) cuts.push({ from, to });
       from = Math.max(from, span.to);
     }
+    const ms = cuts.reduce((sum, c) => sum + c.to - c.from, 0);
+    if (!ms || ms < least) return false;
+    for (const cut of cuts) this.append(m, { t: 'unrecorded', ...cut, reason: 'screen' });
+    m.openingMs += ms; // the bar's clock goes on; the recording's length leaves it out (runStop)
+    return true;
   }
 
   /** Nothing of the call is kept any more: it stops, and says that only the transcript is. */

@@ -57,7 +57,7 @@ function setup(t, { platform = 'win32', blankDisplay = true, dataDir: reuse, tim
     notify: (n) => notes.push(n), openExternal: () => {}, openReview: () => {},
     fetch: async () => ({ ok: true, json: async () => ({}) }),
     platform, arch: 'x64', windowRecording: true, screenDefault: 'display',
-    recordingsRoot: path.join(dataDir, 'rooms'),
+    recordingsRoot: path.join(dataDir, 'rooms'), displayLayout: () => 'as it was',
     timing: { ...FAST, ...(timing || {}) }, deliveryTiming: SEND,
     ...(deps || {}),
   });
@@ -843,8 +843,21 @@ test('a screen turned off meanwhile is not recorded again', async (t) => {
     const starts = clients().slice(1).map(withDisplay);
     assert.deepEqual(starts, when === 'starting' ? [true, false] : [false], when);
     if (when === 'starting') assert.ok(clients()[1].ended, 'the one with the display was ended');
-    assert.equal(said(ctx, OPENING), 0, when);
+    assert.deepEqual([said(ctx, OPENING), said(ctx, SOUND_ONLY)], [0, 0], `${when}: they turned it off themselves`);
+    assert.deepEqual([m.screen.state, m.screenPaused], ['off', false], when);
   }
+});
+
+test('a screen turned off while the second try waits for its file: the button shows off, and nothing is said', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  await until(() => clients().length === 2 && !m.captureDown, 3000, 'the second try');
+  assert.equal((await ctx.rec.pauseDisplay(true)).ok, true);
+  await recovered(m, 3);
+  await tick(100);
+  assert.deepEqual([said(ctx, SOUND_ONLY), said(ctx, OPENING)], [0, 0]);
+  assert.deepEqual([ctx.rec.screenView().state, ctx.rec.screenView().on, m.captureOn.screen], ['off', false, undefined]);
+  assert.equal(withDisplay(running()[0]), false);
 });
 
 test('the second start with the display fails, whatever the cause: the sound alone, with its own tries', async (t) => {
@@ -865,6 +878,46 @@ test('the display is gone by then: the sound alone, never another display', asyn
   await tick(100);
   assert.deepEqual(clients().slice(1).map(withDisplay), [false]);
   assert.equal(said(ctx, SOUND_ONLY), 1);
+});
+
+test('surely the same display, or the sound alone: an id is only a place in the list', async (t) => {
+  const main = { id: 'display:0', name: 'Main' };
+  const twin = { id: 'display:1', name: 'Main' };
+  const changes = {
+    'another one in its place': [[main], [{ id: 'display:0', name: 'Other' }]],
+    'one of two of the same name gone': [[main, twin], [main]],
+    'one more': [[main], [main, twin]],
+    'the other one changed': [[main, twin], [main, { id: 'display:1', name: 'Other' }]],
+  };
+  for (const [what, [before, after]] of Object.entries(changes)) {
+    const ctx = setup(t, { before: () => (FakeCaptureClient.displays = before) });
+    const m = await begin(ctx);
+    FakeCaptureClient.blankDisplay = false;
+    FakeCaptureClient.displays = after;
+    await recovered(m);
+    await tick(100);
+    assert.deepEqual([clients().slice(1).map(withDisplay), said(ctx, SOUND_ONLY)], [[false], 1], what);
+  }
+  // The same list, but the system says a display moved, went or came, or can't say.
+  for (const layout of ['another', null]) {
+    const ctx = setup(t);
+    const m = await begin(ctx);
+    FakeCaptureClient.blankDisplay = false;
+    ctx.rec.d.displayLayout = () => layout;
+    await recovered(m);
+    assert.deepEqual(clients().slice(1).map(withDisplay), [false], String(layout));
+  }
+  // It changes while the second try starts: that one is ended, and nothing of it is kept.
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  FakeCaptureClient.blankDisplay = false;
+  FakeCaptureClient.startDelayMs = 80;
+  await until(() => clients().length === 2, 2000, 'the second start');
+  ctx.rec.d.displayLayout = () => 'another';
+  await recovered(m, 3);
+  assert.deepEqual(clients().map(withDisplay), [true, true, false]);
+  assert.ok(clients()[1].ended);
+  assert.equal(infoOf(m).capture_session_id, startOf(clients()[2]).sessionId);
 });
 
 test('the display is started again only once the first capture process is gone', async (t) => {
@@ -903,6 +956,14 @@ test('Mute and Pause hold through the second try', async (t) => {
   assert.equal(m.video, 'display');
   assert.equal((await ctx.rec.setMuted('me', false)).ok, false);
   assert.equal(said(ctx, STAYS_OFF), 1);
+  // The same for their side: the display is recorded without it.
+  ctx = setup(t);
+  m = await begin(ctx);
+  FakeCaptureClient.blankDisplay = false;
+  await ctx.rec.setMuted('them', true);
+  await until(() => said(ctx, OPENING), 3000, 'the recording');
+  assert.deepEqual(channels(running()[0]), ['mic', 'display']);
+  assert.deepEqual([m.video, m.leftMuted.them, m.screen.state], ['display', true, 'recording']);
   // Muted while it starts: that start ends, and the display is still tried.
   ctx = setup(t);
   m = await begin(ctx);

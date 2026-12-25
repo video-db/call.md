@@ -376,6 +376,7 @@ class AudioCapture {
     // when the live streams are there (or the LIVE_UNAVAILABLE notice that they will not be). instant: this binary does that.
     this.onLive = onLive;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off (set at each start)
+    this.displays = []; // the displays its process listed at the start (displaysOf)
     this.without = null; // sides this capture never records, as they were muted when it had to start again: { me, them }
     this.recordingId = null; // what the capture program calls the recording that runs
     this.recordingAt = null; // when it said it records (epoch ms)
@@ -535,19 +536,21 @@ class AudioCapture {
     }
     // A second start after the microphone could not start (MicUnavailable): without it, said as a device, not a permission.
     if (noMic) this.absent = { ...this.absent, me: true, device: true };
+    const noScreen = this.absent.them; // one permission for both; a side left out because it is muted (below) keeps the screen
     // A side muted when the capture has to start again is left out: it can't start paused, and would be heard for a moment.
     if (without) this.absent = { ...this.absent, me: this.absent.me || Boolean(without.me), them: this.absent.them || Boolean(without.them) };
-    const noScreen = this.absent.them;
 
     let mic = null;
     let system = null;
     let displays = [];
+    this.displays = displays;
     let channelListFailed = false;
     try {
       const channels = await withTimeout(client.listChannels(), LIST_CHANNELS_TIMEOUT_MS, 'listChannels timed out');
       mic = channels.mics && channels.mics.default;
       system = channels.systemAudio && channels.systemAudio.default;
       displays = displaysOf(channels);
+      this.displays = displays;
     } catch (e) {
       channelListFailed = true;
       this.log('warn', 'listChannels failed, using default channel ids', { error: String((e && e.message) || e) });
@@ -585,6 +588,8 @@ class AudioCapture {
       display = window.display.main ? displays[0] || null : displays.find((d) => d.id === window.display.id) || null;
       // A display remembered from an earlier choice: by its name when its id changed, else the main one.
       if (!display && window.display.remembered) display = (window.display.name && displays.find((d) => d.name === window.display.name)) || displays[0] || null;
+      // The display recorded before, once more: on Windows an id is only a place in the list, so the whole list must be as it was.
+      if (display && window.display.among && JSON.stringify(displays) !== JSON.stringify(window.display.among)) display = null;
       // A failed query says nothing about whether the display is still connected.
       if (!display) displayError = channelListFailed ? 'LIST_CHANNELS_FAILED' : 'TARGET_NOT_FOUND';
       window = null;

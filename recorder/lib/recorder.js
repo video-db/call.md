@@ -1645,6 +1645,7 @@ class Recorder {
     if (o.display) {
       m.video = 'display';
       m.displayId = o.display.id || null;
+      m.displays = { list: m.capture.displays, layout: this.displayLayout() };
       m.window = null;
       m.screen = { app: m.screen.app || `Display ${o.display.index}`, state: 'recording', note: null, display: o.display.index, name: o.display.name || null };
       m.captureOn.screen = true;
@@ -2501,6 +2502,7 @@ class Recorder {
       screenTried: false, // the capture was started again without the screen, as no file had begun: once per call
       displayTried: false, // before that, it was started again with the display: once per call
       displayId: null, // the display recorded, as the capture program names it
+      displays: null, // the displays connected then: { list: the capture program's, layout: the system's }
       openingMs: 0, // the call's first moments that are not in the recording (cutOpening)
       noFile: false, // nothing of this call is being kept in a file
       sidesChanged: null, // while a new capture starts: told of every mute and pause
@@ -3985,10 +3987,21 @@ class Recorder {
     return m.paused || m.sleptAt ? [] : SIDES.filter((s) => !m.absent[s] && !m.muted[s]);
   }
 
-  /** The display to try once more, the very one that was recorded; null once tried, or while the person has it off. */
+  /** The displays the system has now, with their places and sizes, as one text to compare; null when it can't say. */
+  displayLayout() {
+    return typeof this.d.displayLayout === 'function' ? this.d.displayLayout() : null;
+  }
+
+  /** Whether the displays are as they were when the call's display was found: only then is its id surely still that display. */
+  sameDisplays(m) {
+    const now = this.displayLayout();
+    return Boolean(now && m.displays && m.displays.layout === now);
+  }
+
+  /** The display to try once more, the very one that was recorded; null once tried, while the person has it off, or when it may be another. */
   displayAgain(m) {
-    if (m.displayTried || m.video !== 'display' || m.screenPaused || !m.displayId || !m.screen) return null;
-    return { id: m.displayId, name: m.screen.name || null, index: m.screen.display };
+    if (m.displayTried || m.video !== 'display' || m.screenPaused || !m.displayId || !m.screen || !this.sameDisplays(m)) return null;
+    return { id: m.displayId, name: m.screen.name || null, index: m.screen.display, among: m.displays.list };
   }
 
   /**
@@ -4102,6 +4115,7 @@ class Recorder {
           ...(display ? { chooseWindow: async () => ({ display }), resolution: this.d.getSettings().video_quality === '1080p' ? '1080p' : null } : {}),
         });
         if (next.died) throw new Error('The capture ended as it started.');
+        if (outcome.display && !this.sameDisplays(m)) throw new Error('The displays changed as it started.');
       } catch (error) {
         problem = error;
       } finally {
@@ -4181,13 +4195,14 @@ class Recorder {
     m.video = null;
     m.window = null;
     m.windowPrompt = null;
+    const off = m.screenPaused; // by the person: nothing to tell them
     m.screenPaused = false;
     m.windowOff = false;
-    m.screen = { app: null, state: 'audio_only', note: 'display_failed' };
+    m.screen = off ? { app: null, state: 'off', note: null } : { app: null, state: 'audio_only', note: 'display_failed' };
     if (m.info.screen) m.info.screen = { ...m.info.screen, recorded: false, apps: [] };
     this.append(m, { t: 'window', state: 'closed', reason: 'start_failed' });
     this.log('info', 'recording the sound without the screen', { sides });
-    this.warn(m, SCREEN_NOT_BEGUN_TEXT, 'Screen', 9000);
+    if (!off) this.warn(m, SCREEN_NOT_BEGUN_TEXT, 'Screen', 9000);
     this.runsAgain(m, capture);
   }
 

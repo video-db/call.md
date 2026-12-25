@@ -7325,6 +7325,15 @@ async function boot() {
         return null;
       }
     },
+    // The displays with their places and sizes, to know whether any changed; none when the system gives none.
+    displayLayout: () => {
+      try {
+        const all = screen.getAllDisplays().map((d) => [d.id, d.label, d.bounds.x, d.bounds.y, d.bounds.width, d.bounds.height, d.scaleFactor]);
+        return all.length ? JSON.stringify(all.sort((a, b) => a[0] - b[0])) : null;
+      } catch {
+        return null;
+      }
+    },
     // The main display's name for the screen button ("Built-in Retina Display"); none when the system gives none.
     mainDisplayName: () => {
       try {

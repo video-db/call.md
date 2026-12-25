@@ -786,8 +786,28 @@ class FakeCaptureClient extends EventEmitter {
     this.sessionId = cfg.sessionId;
     if (FakeCaptureClient.local) {
       FakeCaptureClient.fileCount += 1;
+      if (FakeCaptureClient.rooms) this.openRoom(`live-${cfg.sessionId}-${FakeCaptureClient.fileCount}`, video);
       FakeCaptureClient.files.push({ recordingId: `live-${cfg.sessionId}-${FakeCaptureClient.fileCount}`, sessionId: cfg.sessionId, stage: 'recording', durationSeconds: null, partial: null, partialReason: null, error: null, result: null, owner: this });
     }
+  }
+
+  /**
+   * The recorder's own folder of this recording, as 0.3.10 keeps it: relay.json at once, the file at the first picture.
+   * A display gives none while blankDisplay is true. Without a video channel a black picture starts the file at once,
+   * unless blankSound.
+   */
+  openRoom(recordingId, video) {
+    this.recordingId = recordingId;
+    this.folder = path.join(FakeCaptureClient.rooms, `00000000000${this.n % 10}`, recordingId);
+    fs.mkdirSync(this.folder, { recursive: true });
+    fs.writeFileSync(path.join(this.folder, 'relay.json'), '{}');
+    this.emit('recording-started', { sessionId: this.sessionId, recordingId });
+    if (video ? !FakeCaptureClient.blankDisplay : !FakeCaptureClient.blankSound) this.firstPicture();
+  }
+
+  firstPicture() {
+    this.picture = true;
+    for (const name of ['recording.vdbpart', 'recording.start.json']) fs.writeFileSync(path.join(this.folder, name), '');
   }
 
   async pauseTracks(tracks) {
@@ -810,6 +830,13 @@ class FakeCaptureClient extends EventEmitter {
     const f = FakeCaptureClient.local && this.sessionId ? this.fileOf() : null;
     if (f && f.stage === 'recording') f.stage = 'finalizing';
     if (f && FakeCaptureClient.readyInStop) this.fileReady(FakeCaptureClient.readyInStop);
+    if (f && this.folder && !this.picture) {
+      // As 0.3.10 says at Stop when no picture ever came.
+      Object.assign(f, { stage: 'failed', error: 'Stopped before capture began' });
+      const say = () => this.binaryManager.emit('local-recording-failed', { recordingId: f.recordingId, sessionId: f.sessionId, error: f.error, errorCode: 'CAPTURE_INTERRUPTED', retained: false });
+      if (FakeCaptureClient.failsAfterMs) setTimeout(say, FakeCaptureClient.failsAfterMs);
+      else say();
+    }
     await this.gate('stop');
   }
 
@@ -877,6 +904,10 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.local = false;
   FakeCaptureClient.files = [];
   FakeCaptureClient.fileCount = 0;
+  FakeCaptureClient.rooms = null; // where the recorder keeps its recordings' folders (openRoom); null: none are made
+  FakeCaptureClient.blankDisplay = false; // a display gives no picture, so its file never begins
+  FakeCaptureClient.blankSound = false; // nor does a recording without a video
+  FakeCaptureClient.failsAfterMs = 0; // local-recording-failed comes this long after the stop
   FakeCaptureClient.relayErrors = [];
   FakeCaptureClient.instant = false; // getCapabilities says instantStart (capture 0.3.6 on macOS)
   FakeCaptureClient.liveMode = 'live'; // instant: 'live' (recording-live), 'unavailable' (LIVE_UNAVAILABLE) or 'never'

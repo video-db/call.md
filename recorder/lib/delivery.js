@@ -353,7 +353,10 @@ class Delivery {
     this.schedule(several || unsure ? this.t.resumeMs : this.t.lookEveryMs);
     const early = [...this.early.values()];
     this.early.clear();
-    if (unsure) for (const { name, payload } of early) this.onEvent(client, name, payload);
+    for (const { from, name, payload } of early) {
+      // A file that this process lost whole is heard now, not at the next look: until then the call would be said to be saved.
+      if (unsure || (name === 'local-recording-failed' && from === client)) this.onEvent(client, name, payload);
+    }
   }
 
   /**
@@ -557,7 +560,8 @@ class Delivery {
     // The call that is recording now: its files wait until it has stopped (see the rules above).
     const names = name === 'local-recording-ready' || name === 'recording-token-needed'; // there is a file for this session
     if (id === this.live) {
-      if (names) this.early.set(`${name} ${recordingId}`, { name, payload });
+      const lost = name === 'local-recording-failed' && p.retained === false; // said as the capture stops, a moment before keep()
+      if (names || lost) this.early.set(`${name} ${recordingId}`, { from: client, name, payload });
       return;
     }
     if (names) this.found(id);

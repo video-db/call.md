@@ -439,10 +439,11 @@ function nativeIcon(pngs, template = false) {
 
 /**
  * A notification click can show the controls or open a call. It never starts or stops a recording.
+ * Returns what takes it away again, or null when none was shown.
  */
 function notify({ body, onClick, actions, onAction, row, silent = false, openControls = !row }) {
   try {
-    if (!Notification.isSupported()) return;
+    if (!Notification.isSupported()) return null;
     const n = new Notification({
       title: NAME,
       body,
@@ -459,8 +460,16 @@ function notify({ body, onClick, actions, onAction, row, silent = false, openCon
     n.on('close', () => notifications.delete(n));
     notifications.add(n);
     n.show();
+    return () => {
+      try {
+        n.close();
+      } catch (error) {
+        log('warn', 'notification not removed', { error: String(error) });
+      }
+    };
   } catch (error) {
     log('warn', 'notification failed', { error: String(error) });
+    return null;
   }
 }
 
@@ -471,7 +480,7 @@ function notify({ body, onClick, actions, onAction, row, silent = false, openCon
  */
 function recorderNotify(n) {
   const aboutQuestion = Date.now() - lastRecorderPillAt < 1000;
-  notify({ ...n, onClick: aboutQuestion ? null : n.onClick });
+  return notify({ ...n, onClick: aboutQuestion ? null : n.onClick });
 }
 
 /** "⌥⇧C (Option+Shift+C)": the symbols and the keys spelled out, for people who do not read the symbols. */
@@ -1441,16 +1450,16 @@ function flash(f) {
   }
   if (!msg || !msg.text) return;
   if (msg.kind === 'nudge' && msg.tip && typeof msg.tip === 'object') msg = coachTip(msg);
-  if (msg.kind === 'saved') msg = savedWithAsk(msg);
+  if (msg.kind === 'saved' && !msg.failed) msg = savedWithAsk(msg);
   const route = Q.routeFlash(msg.kind || 'alert', widgetShown());
   if (route === 'drop') return;
   // Signed out, setup's card stays on the controls and a message would wait behind it unseen: it goes to a notification.
   if (auth && !auth.status().signedIn && setupShowing()) {
-    notify({ body: msg.tag ? `${msg.tag}: ${msg.text}` : msg.text });
+    notify({ body: msg.tag && msg.tag !== msg.text ? `${msg.tag}: ${msg.text}` : msg.text });
     return;
   }
   if (route === 'notify') {
-    notify({ body: msg.tag ? `${msg.tag}: ${msg.text}` : msg.text });
+    notify({ body: msg.tag && msg.tag !== msg.text ? `${msg.tag}: ${msg.text}` : msg.text });
     return;
   }
   sendWidget({ type: 'flash', flash: msg });
@@ -1734,6 +1743,7 @@ function pushState(popOutAt) {
     // The recording's longest length (Settings plus every Keep going): the timer says how much is left near the end.
     limitMs: m && m.limit ? recorder.limitMs(m) : null,
     running: recorder.status === 'recording',
+    held: recorder.heldMessage(), // a message that stays for as long as it is so
     blocked: Boolean(recorder.account),
     signedIn: auth.status().signedIn,
     captions: getSettings().captions !== false,

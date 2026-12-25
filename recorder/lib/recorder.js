@@ -151,6 +151,8 @@ const TIMING = Object.freeze({
   pingDeadMs: 45000,
   captureRestartMs: 1000,
   fileBeginMs: 6000, // a recording whose file has not begun by then will not begin by itself (recording-file.js)
+  fileSecondMs: 2000, // the same for the second try with the display: a good one begins within a moment
+  captureGoneMs: 1000, // how long a capture process that was killed may take to be gone
   fileLookMs: 250, // how often its folder is looked at until it has begun
   fileRestMs: 10_000, // and how often once a minute has passed with nothing to go by (paused, or a folder that can't be read)
   captureCommandMs: 10000,
@@ -225,6 +227,7 @@ const LEFT_MUTED_TEXT = Object.freeze({
 const UNMUTE_TRIES = 3; // how often a capture that starts is started once more because a side was unmuted
 const OPENING_CUT_MS = 1000; // a recording that began this much after its call has its times put right
 const SCREEN_NOT_BEGUN_TEXT = "Couldn't record the screen. Audio only.";
+const OPENING_LOST_TEXT = "The first seconds aren't in the recording.";
 const sentence = (s) => {
   const t = clean(s, 300).replace(/[.!\s]+$/, '');
   return t ? `${t}.` : '';
@@ -596,7 +599,7 @@ class Recorder {
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
-    this.leftSessions = new Set(); // capture sessions a call moved on from (recordSoundOnly): nothing they say counts
+    this.leftSessions = new Set(); // capture sessions a call moved on from (recordAgain): nothing they say counts
     this.toldSaved = new Set(); // calls this launch said were saved: taken back when their file turns out to have failed
     this.recordingsRoot = deps.recordingsRoot === undefined ? recordingsRoot({ platform: this.d.platform }) : deps.recordingsRoot;
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
@@ -1641,6 +1644,7 @@ class Recorder {
     if (!m.screen) return;
     if (o.display) {
       m.video = 'display';
+      m.displayId = o.display.id || null;
       m.window = null;
       m.screen = { app: m.screen.app || `Display ${o.display.index}`, state: 'recording', note: null, display: o.display.index, name: o.display.name || null };
       m.captureOn.screen = true;
@@ -2495,6 +2499,8 @@ class Recorder {
       captureRestarts: 0,
       captureRun: 0, // goes up when the call moves to another capture session: what waits on the earlier one's streams ends
       screenTried: false, // the capture was started again without the screen, as no file had begun: once per call
+      displayTried: false, // before that, it was started again with the display: once per call
+      displayId: null, // the display recorded, as the capture program names it
       openingMs: 0, // the call's first moments that are not in the recording (cutOpening)
       noFile: false, // nothing of this call is being kept in a file
       sidesChanged: null, // while a new capture starts: told of every mute and pause
@@ -3706,7 +3712,7 @@ class Recorder {
    * on, so a side shown as muted is never captured in between.
    */
   syncCapture(m) {
-    if (m.sidesChanged) m.sidesChanged(); // a capture that starts right now (recordSoundOnly)
+    if (m.sidesChanged) m.sidesChanged(); // a capture that starts right now (recordAgain)
     const run = async () => {
       for (let round = 0; round < 8; round += 1) {
         if (this.m !== m || m.closed || m.stopping || !m.capture || m.captureDown) return;
@@ -3917,8 +3923,9 @@ class Recorder {
   /**
    * Follows a capture until its file has begun (recording-file.js) and logs how long that took. On Windows a display can
    * give no picture at all: the capture then says it records while neither picture nor sound is kept, for the whole
-   * call. There the sound is recorded without the screen instead, once per call. A sign that can't be read is no
-   * reason to do anything. On a Mac the same is only logged: it has not been seen there.
+   * call. There it is started once more with the display, and when that gives none either, the sound is recorded
+   * without the screen: each at most once per call. A sign that can't be read is no reason to do anything. On a Mac the
+   * same is only logged: it has not been seen there.
    */
   watchFile(m) {
     this.followFile(m).catch((error) => this.log('warn', 'following the recording file failed', { error: String(error) }));
@@ -3929,6 +3936,7 @@ class Recorder {
     const mine = () => this.m === m && m.live && !m.stopping && !m.closed && m.capture === capture && !m.captureDown;
     const look = () => recordingBegan(this.recordingsRoot, capture.recordingId);
     const screen = m.video === 'display' || m.video === 'window';
+    const second = m.video === 'display' && m.displayTried; // the second try with the display
     const since = Date.now();
     let waited = 0; // how long the capture ran with nothing begun, without a break
     let last = Date.now();
@@ -3943,6 +3951,7 @@ class Recorder {
         this.log('info', 'the recording file began', { ms: Math.max(0, at - (capture.recordingAt || since)), video: m.video || 'none' });
         // No sound was kept before the first picture: a file that began late is that much shorter than the call.
         if (screen && this.d.platform === 'win32' && this.cutOpening(m, at, OPENING_CUT_MS)) this.trySaveInfo(m);
+        if (second) this.d.ui.flash({ kind: 'hint', tag: 'Recording', text: OPENING_LOST_TEXT, ms: 9000, warn: false });
         return;
       }
       const step = now - last;
@@ -3950,16 +3959,15 @@ class Recorder {
       // Nothing has to begin while paused, and a computer that slept starts the count again.
       if (state !== 'waiting' || m.paused || m.sleptAt || step < 0 || step > pace + 3000) waited = 0;
       else waited += step;
-      if (waited >= this.t.fileBeginMs) {
+      if (waited >= (second ? this.t.fileSecondMs : this.t.fileBeginMs)) {
         const recover = this.d.platform === 'win32' && screen && !m.screenTried;
         const lost = this.d.platform === 'win32' && !screen && m.screenTried;
         // Both sides muted: there is no sound to record, so nothing is lost by waiting for one.
         if (!recover || this.soundSides(m).length) {
           this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
           if (recover) {
-            if (!(await this.recordSoundOnly(m))) return;
-            m.screenTried = false; // the recording is as it was, and is followed on
-            waited = 0;
+            if (!(await this.recordAgain(m))) return;
+            waited = 0; // the recording is as it was, and is followed on
             last = Date.now();
             continue;
           }
@@ -3977,16 +3985,23 @@ class Recorder {
     return m.paused || m.sleptAt ? [] : SIDES.filter((s) => !m.absent[s] && !m.muted[s]);
   }
 
+  /** The display to try once more, the very one that was recorded; null once tried, or while the person has it off. */
+  displayAgain(m) {
+    if (m.displayTried || m.video !== 'display' || m.screenPaused || !m.displayId || !m.screen) return null;
+    return { id: m.displayId, name: m.screen.name || null, index: m.screen.display };
+  }
+
   /**
-   * The capture with the screen keeps nothing: the sound is recorded by a new capture without it, in a new capture
-   * session (VideoDB starts none twice). The first capture runs on until that session is there, however long VideoDB
+   * The capture with the screen keeps nothing: a new one takes its place, in a new capture session (VideoDB starts none
+   * twice). It records the display once more, and the next time, or when the display is off or can't be started, the
+   * sound alone. The first capture runs on until that session is there, however long VideoDB
    * can't be reached, and is left alone when its file begins meanwhile, or can't be looked for: then this answers true.
    * A capture can't start with a side paused, so a muted one is left out of it, and while the call is paused, or both
    * sides are muted, this waits. A side muted, or a pause, that comes while the new capture starts ends that one at
-   * once, and another is started; the same for a side unmuted, a few times.
+   * once, and another is started; the same for a side unmuted, a few times. The display turned off then is not
+   * recorded by any.
    */
-  async recordSoundOnly(m) {
-    m.screenTried = true;
+  async recordAgain(m) {
     const gone = () => this.m !== m || m.stopping || m.closed;
     const first = m.capture;
     const tookOver = () => m.capture === first && m.captureDown; // it ended by itself: restartCapture has it
@@ -4053,15 +4068,18 @@ class Recorder {
       this.trySaveInfo(m); // before it starts: a crash from here on looks for the new file
       this.publish();
       await old.end();
+      // Two captures of one display at a time are never risked: when the old one may still run, only the sound is recorded.
+      if (!gone() && !m.displayTried && !(await old.isGone(this.t.captureGoneMs))) m.displayTried = true;
       if (gone()) return false;
       // Closing it can take seconds: what is wanted now counts.
       const sides = this.soundSides(m);
       if (!sides.length) continue;
-      let changed = null; // 'less': a side must not be heard any more; 'more': one was unmuted
+      const display = this.displayAgain(m);
+      let changed = null; // 'less': a side must not be heard, or the display seen, any more; 'more': one was unmuted
       let stopStart = null;
       const look = () => {
         const wanted = this.soundSides(m);
-        if (sides.some((s) => !wanted.includes(s))) changed = 'less';
+        if (sides.some((s) => !wanted.includes(s)) || (display && m.screenPaused)) changed = 'less';
         else if (!changed && unmutes < UNMUTE_TRIES && wanted.some((s) => !sides.includes(s))) changed = 'more';
         return Boolean(changed);
       };
@@ -4081,6 +4099,7 @@ class Recorder {
           appPermissions: () => this.appPermissions(),
           noMic: Boolean(m.sideDevice),
           without: { me: !sides.includes('me'), them: !sides.includes('them') },
+          ...(display ? { chooseWindow: async () => ({ display }), resolution: this.d.getSettings().video_quality === '1080p' ? '1080p' : null } : {}),
         });
         if (next.died) throw new Error('The capture ended as it started.');
       } catch (error) {
@@ -4097,24 +4116,27 @@ class Recorder {
         continue;
       }
       if (problem) {
-        this.log('warn', 'starting again without the screen did not work', { attempt: failures + 1, step: 'capture', error: String(problem.message || problem).slice(0, 200) });
+        this.log('warn', display ? 'starting again with the display did not work' : 'starting again without the screen did not work', { attempt: failures + 1, step: 'capture', error: String(problem.message || problem).slice(0, 200) });
         // The microphone can't start: said now, and their side is recorded without it.
         if (problem instanceof MicUnavailable) this.leaveOut(m, { me: true, device: true });
+        else if (display) m.displayTried = true;
         else failed = true;
         await next.end();
         await this.pauseFor(m, this.t.captureRestartMs);
         if (gone()) return false;
         continue;
       }
-      this.soundRuns(m, next, outcome, sides);
+      if (display) m.displayTried = true;
+      if (outcome.display) this.displayRuns(m, next, outcome, sides);
+      else this.soundRuns(m, next, outcome, sides);
       return false;
     }
     if (!gone()) this.nothingRecords(m);
     return false;
   }
 
-  /** The new capture without the screen runs. */
-  soundRuns(m, capture, outcome, sides) {
+  /** The new capture runs: what it says about a file, and which sides it has. */
+  captureRuns(m, outcome, sides) {
     m.captureDown = false;
     m.noFile = false;
     m.instant = Boolean(outcome && outcome.instant);
@@ -4141,6 +4163,20 @@ class Recorder {
         this.d.ui.flash({ kind: 'hint', tag: 'Recording', slot: 'left-muted', text: LEFT_MUTED_TEXT[side], ms: 9000 });
       }
     }
+  }
+
+  /** The new capture records the display again. Whether its file begins is seen next (followFile). */
+  displayRuns(m, capture, outcome, sides) {
+    this.captureRuns(m, outcome, sides);
+    this.settleWindow(m, outcome);
+    this.log('info', 'recording again with the display', { sides });
+    this.runsAgain(m, capture);
+  }
+
+  /** The new capture without the screen runs. */
+  soundRuns(m, capture, outcome, sides) {
+    this.captureRuns(m, outcome, sides);
+    m.screenTried = true;
     delete m.captureOn.screen;
     m.video = null;
     m.window = null;
@@ -4150,10 +4186,14 @@ class Recorder {
     m.screen = { app: null, state: 'audio_only', note: 'display_failed' };
     if (m.info.screen) m.info.screen = { ...m.info.screen, recorded: false, apps: [] };
     this.append(m, { t: 'window', state: 'closed', reason: 'start_failed' });
-    this.cutOpening(m, capture.recordingAt || Date.now());
-    this.trySaveInfo(m);
     this.log('info', 'recording the sound without the screen', { sides });
     this.warn(m, SCREEN_NOT_BEGUN_TEXT, 'Screen', 9000);
+    this.runsAgain(m, capture);
+  }
+
+  runsAgain(m, capture) {
+    this.cutOpening(m, capture.recordingAt || Date.now());
+    this.trySaveInfo(m);
     this.noteListening(m);
     m.shownAsk = undefined;
     this.renderAsk(m);
@@ -4178,12 +4218,13 @@ class Recorder {
 
   /**
    * The recording begins at `at`, not at the call's start: that stretch is left out of its times, as a sleep is.
-   * least: a shorter one is left as it is. Answers whether anything was left out.
+   * What an earlier capture's opening left out already stays out once. least: a shorter one is left as it is.
+   * Answers whether anything was left out.
    */
   cutOpening(m, at, least = 0) {
     const events = [...store.readJsonLines(path.join(m.dir, 'events.jsonl')), ...m.unwritten.map((line) => JSON.parse(line))];
-    // Time paused or asleep is out already.
-    const out = mutedSpansFrom(events, m.startedAt, at).filter((s) => s.kind === 'paused' || s.kind === 'slept').map((s) => ({ from: m.startedAt + s.from * 1000, to: m.startedAt + s.to * 1000 }));
+    // Time paused, asleep or cut before (a kind of sleep there) is out already.
+    const out = mutedSpansFrom(events, m.startedAt, at).filter((s) => s.kind === 'paused' || s.kind === 'slept').map((s) => ({ from: Math.round(m.startedAt + s.from * 1000), to: Math.round(m.startedAt + s.to * 1000) }));
     const cuts = [];
     let from = m.startedAt;
     for (const span of [...out, { from: at, to: at }]) {

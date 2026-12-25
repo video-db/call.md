@@ -418,6 +418,7 @@ test('how long a message stays: a confirmation 4 s, a tip 10 s, a coach tip 12 s
   assert.deepEqual(life({ kind: 'hint', text: 'Recording did not start.', ms: 12000 }), [10000, true]);
   assert.deepEqual(life({ kind: 'hint', text: 'Both sides are muted', ms: 8000 }), [8000, true]);
   assert.deepEqual(life({ kind: 'hint', text: 'Check this', warn: true }), [8000, true]);
+  assert.deepEqual(life({ kind: 'hint', text: 'Good to know', ms: 9000, warn: false }), [9000, false], 'long, with nothing to fix');
   assert.deepEqual(life({ kind: 'alert', text: 'Budget mentioned', ms: 7000 }), [8000, true]);
   assert.deepEqual(life({ kind: 'hint', text: 'Sign-in was cancelled.', ms: 5000, actions: [{ id: 'signin', label: 'Sign in' }] }), [8000, false]);
 });

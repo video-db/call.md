@@ -2,7 +2,7 @@
 
 /**
  * A recording whose file never begins: a display that gives no picture. The capture program says it records and the
- * live transcript runs, but nothing is kept, not even sound (recorder.js followFile, recordSoundOnly). The fake
+ * live transcript runs, but nothing is kept, not even sound (recorder.js followFile, recordAgain). The fake
  * capture keeps the recorder's own folders (helpers.js openRoom), in a temp folder.
  */
 
@@ -27,7 +27,7 @@ const FAST = {
   reconnectMs: [10, 20, 40], reconnectEveryMs: 50, captureRestartMs: 20, captureCommandMs: 300, captureStopWaitMs: 50, captureStopCapMs: 300,
   recoveredFlashMs: 10, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 200, livePollMs: 5, lateStreamPollMs: 10, lateStreamWaitMs: 400,
   pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, eventStopMs: [10, 20], indexReadMs: [10, 20],
-  fileBeginMs: 120, fileLookMs: 10, fileRestMs: 20,
+  fileBeginMs: 120, fileSecondMs: 80, captureGoneMs: 60, fileLookMs: 10, fileRestMs: 20,
 };
 const SEND = { commandMs: 150, finishWaitMs: 400, lookEveryMs: 25, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20 };
 
@@ -75,13 +75,16 @@ const said = (ctx, text) => ctx.flashes.filter((f) => f && f.text === text).leng
 const logged = (ctx, msg) => ctx.logs.filter((l) => l.msg === msg);
 const SOUND_ONLY = "Couldn't record the screen. Audio only.";
 const STAYS_OFF = 'Your microphone stays off. Stop and record again to use it.';
+const OPENING = "The first seconds aren't in the recording.";
 const KEPT = 'Recording stopped. The transcript so far is kept.';
 const running = () => FakeCaptureClient.instances.filter((c) => c.recording && !c.ended);
 
-async function start(ctx, title = 'Weekly sync') {
+/** second: the display is still to be tried once more; else that is behind it, and the sound alone comes next. */
+async function start(ctx, title = 'Weekly sync', { second = false } = {}) {
   ctx.rec.start({ title });
   await ctx.rec.startPromise;
   assert.equal(ctx.rec.status, 'recording');
+  ctx.rec.m.displayTried = !second;
   return ctx.rec.m;
 }
 const recovered = (m, n = 2) => until(() => clients().length >= n && !m.captureDown && m.video === null, 3000, 'the recording without the screen');
@@ -759,4 +762,210 @@ test('the live transcript follows to the new session', async (t) => {
   assert.equal(m.captureRun, run + 1);
   await until(() => m.transcribing.me && m.transcribing.them, 2000, 'both sides again');
   assert.deepEqual(infoOf(m).rtstreams, { me: m.streams.me.id, them: m.streams.them.id });
+});
+
+// ---------------------------------------------------------------- the second try with the display
+
+const withDisplay = (c) => channels(c).includes('display');
+const begin = (ctx) => start(ctx, 'Weekly sync', { second: true });
+const cutsOf = (m) => eventsOf(m).filter((e) => e.t === 'unrecorded');
+/** The opening is one stretch without a gap or an overlap, from the call's start to `to`. */
+function cutOnce(m, to) {
+  const cuts = cutsOf(m);
+  assert.equal(cuts[0].from, m.startedAt);
+  for (let i = 1; i < cuts.length; i += 1) assert.equal(cuts[i].from, cuts[i - 1].to, 'no second is left out twice');
+  assert.equal(cuts[cuts.length - 1].to, to);
+  assert.equal(m.openingMs, to - m.startedAt);
+}
+
+test('the display works the second time: picture and sound are recorded, and the person is told once', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  const left = m.captureSessionId;
+  FakeCaptureClient.blankDisplay = false;
+  await until(() => said(ctx, OPENING), 3000, 'the line');
+  await tick(200);
+  assert.equal(clients().length, 2);
+  assert.deepEqual(startOf(clients()[1]).channels, startOf(clients()[0]).channels, 'the same display and both sides');
+  assert.equal(running().length, 1);
+  assert.notEqual(m.captureSessionId, left);
+  assert.equal(infoOf(m).capture_session_id, startOf(clients()[1]).sessionId);
+  assert.deepEqual([m.video, m.screen.state, m.captureOn.screen, m.noFile], ['display', 'recording', true, false]);
+  assert.deepEqual([said(ctx, OPENING), said(ctx, SOUND_ONLY)], [1, 0]);
+  const line = ctx.flashes.find((f) => f.text === OPENING);
+  assert.deepEqual([line.kind, line.tag, line.warn], ['hint', 'Recording', false]);
+  assert.equal(eventsOf(m).filter((e) => e.t === 'window' && e.state === 'closed').length, 0);
+  cutOnce(m, m.capture.recordingAt);
+  await ctx.rec.stop('user');
+  const fresh = clients()[1];
+  fresh.fileReady({ durationSeconds: 1 });
+  await until(() => fresh.calls.some((c) => c[1] === 'relayRecording'), 1000, 'the token');
+  fresh.delivered();
+  await until(() => infoOf(m).export.status === 'ready', 1000, 'the recording');
+});
+
+test('the display gives nothing the second time either: the sound alone, the opening left out once, and no third try', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  await recovered(m, 3);
+  await tick(300);
+  assert.deepEqual(clients().map(withDisplay), [true, true, false]);
+  assert.equal(running().length, 1);
+  assert.deepEqual([said(ctx, SOUND_ONLY), said(ctx, OPENING)], [1, 0]);
+  cutOnce(m, m.capture.recordingAt);
+  assert.equal(new Set(clients().map((c) => startOf(c).sessionId)).size, 3, 'a session of its own each');
+});
+
+test('one try with the display and one with the sound alone, never more', async (t) => {
+  const ctx = setup(t);
+  await begin(ctx);
+  FakeCaptureClient.blankSound = true;
+  await until(() => ctx.rec.status === 'idle', 4000, 'the stop');
+  await tick(200);
+  assert.deepEqual(clients().map(withDisplay), [true, true, false]);
+  assert.equal(said(ctx, KEPT), 1);
+  assert.equal(running().length, 0);
+});
+
+test('a screen turned off meanwhile is not recorded again', async (t) => {
+  for (const when of ['before', 'closing', 'starting']) {
+    const ctx = setup(t);
+    const m = await begin(ctx);
+    FakeCaptureClient.blankDisplay = false;
+    if (when === 'closing') clients()[0].shutdown = async function () { await tick(80); this.recording = false; this.ended = true; };
+    if (when === 'starting') FakeCaptureClient.startDelayMs = 80;
+    if (when !== 'before') await until(() => m.captureDown && (when === 'closing' || clients().length === 2), 2000, when);
+    assert.equal((await ctx.rec.pauseDisplay(true)).ok, true, when);
+    FakeCaptureClient.startDelayMs = 0;
+    await until(() => !m.captureDown && m.video === null, 3000, `${when}: the sound alone`);
+    assert.equal(withDisplay(running()[0]), false, when);
+    assert.equal(running().length, 1, when);
+    const starts = clients().slice(1).map(withDisplay);
+    assert.deepEqual(starts, when === 'starting' ? [true, false] : [false], when);
+    if (when === 'starting') assert.ok(clients()[1].ended, 'the one with the display was ended');
+    assert.equal(said(ctx, OPENING), 0, when);
+  }
+});
+
+test('the second start with the display fails, whatever the cause: the sound alone, with its own tries', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  FakeCaptureClient.startFailures = 2; // the display's, and the first one of the sound
+  await until(() => !m.captureDown && m.video === null, 4000, 'the sound');
+  assert.equal(withDisplay(running()[0]), false);
+  assert.deepEqual([ctx.rec.status, said(ctx, SOUND_ONLY), said(ctx, KEPT)], ['recording', 1, 0]);
+});
+
+test('the display is gone by then: the sound alone, never another display', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  FakeCaptureClient.blankDisplay = false;
+  FakeCaptureClient.displays = [{ id: 'display:7', name: 'Other' }];
+  await recovered(m);
+  await tick(100);
+  assert.deepEqual(clients().slice(1).map(withDisplay), [false]);
+  assert.equal(said(ctx, SOUND_ONLY), 1);
+});
+
+test('the display is started again only once the first capture process is gone', async (t) => {
+  for (const goes of [true, false]) {
+    const ctx = setup(t);
+    const m = await begin(ctx);
+    FakeCaptureClient.blankDisplay = false;
+    const first = clients()[0];
+    let gone;
+    first.shutdown = () => new Promise((resolve) => (gone = resolve)); // it hangs, and is killed after 3 s
+    let killed = 0;
+    first.binaryManager.kill = () => {
+      killed += 1;
+      first.recording = false;
+      if (goes) setTimeout(() => { first.ended = true; gone(); }, 20);
+    };
+    const early = [];
+    const watch = setInterval(() => { if (!first.ended && clients().some((c, i) => i && withDisplay(c))) early.push(1); }, 2);
+    t.after(() => clearInterval(watch));
+    await until(() => clients().length === 2 && !m.captureDown, 6000, 'the next capture');
+    clearInterval(watch);
+    assert.equal(killed, 1);
+    assert.equal(withDisplay(clients()[1]), goes);
+    assert.deepEqual(early, []);
+  }
+});
+
+test('Mute and Pause hold through the second try', async (t) => {
+  // Muted before: left out, and off for the call, with the display recorded.
+  let ctx = setup(t);
+  let m = await begin(ctx);
+  FakeCaptureClient.blankDisplay = false;
+  await ctx.rec.setMuted('me', true);
+  await until(() => said(ctx, OPENING), 3000, 'the recording');
+  assert.deepEqual(channels(running()[0]).includes('mic'), false);
+  assert.equal(m.video, 'display');
+  assert.equal((await ctx.rec.setMuted('me', false)).ok, false);
+  assert.equal(said(ctx, STAYS_OFF), 1);
+  // Muted while it starts: that start ends, and the display is still tried.
+  ctx = setup(t);
+  m = await begin(ctx);
+  FakeCaptureClient.blankDisplay = false;
+  FakeCaptureClient.startDelayMs = 60;
+  await until(() => clients().length === 2, 2000, 'the second start');
+  await ctx.rec.setMuted('me', true);
+  await until(() => said(ctx, OPENING), 3000, 'the recording');
+  assert.deepEqual([channels(running()[0]).includes('mic'), withDisplay(running()[0]), running().length], [false, true, 1]);
+  assert.ok(clients()[1].ended);
+  // Paused while its file is waited for: that time does not count.
+  ctx = setup(t);
+  m = await begin(ctx);
+  await until(() => clients().length === 2 && !m.captureDown, 3000, 'the second try');
+  await ctx.rec.pause();
+  await tick(300);
+  assert.equal(clients().length, 2, 'nothing starts while paused');
+  await ctx.rec.resume();
+  await recovered(m, 3);
+});
+
+test('the microphone can\'t start the second time: the display is still tried, without it', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  FakeCaptureClient.blankDisplay = false;
+  FakeCaptureClient.micFails = true;
+  await until(() => said(ctx, OPENING), 3000, 'the recording');
+  assert.deepEqual([channels(running()[0]).includes('mic'), withDisplay(running()[0])], [false, true]);
+  assert.deepEqual([m.absent.me, m.muted.me, m.leftMuted.me], [true, true, false]);
+});
+
+test('the second try\'s file begins during the last look: it is the recording', async (t) => {
+  const ctx = setup(t);
+  const m = await begin(ctx);
+  const make = ctx.rec.startRequest;
+  let sessions = 0;
+  ctx.rec.startRequest = async function (p, what) {
+    const r = await make.call(this, p, what);
+    if (what === 'The capture session' && (sessions += 1) === 2) clients()[1].firstPicture();
+    return r;
+  };
+  await until(() => said(ctx, OPENING), 3000, 'the line');
+  await tick(200);
+  assert.equal(clients().length, 2);
+  assert.deepEqual([m.video, said(ctx, SOUND_ONLY)], ['display', 0]);
+});
+
+test('Stop and Quit during the second try: nothing runs on, and never "Saved"', async (t) => {
+  for (const what of ['stop', 'quit']) {
+    for (const when of ['starting', 'waiting']) {
+      const ctx = setup(t, { timing: { fileSecondMs: 5000 } });
+      const m = await begin(ctx);
+      if (when === 'starting') FakeCaptureClient.startDelayMs = 100;
+      await until(() => clients().length === 2 && (when === 'starting' || !m.captureDown), 2000, 'the second try');
+      if (what === 'stop') await ctx.rec.stop('user');
+      else await ctx.rec.shutdown();
+      await tick(250);
+      assert.equal(running().length, 0, `${what}, ${when}`);
+      assert.equal(clients().length, 2, `${what}, ${when}`);
+      if (what === 'stop') {
+        await until(() => infoOf(m).export.status === 'failed', 1000, `${what}, ${when}: the failure`);
+        assert.equal(ctx.flashes.filter((f) => f && f.tag === 'Saved').length, 0, when);
+      }
+    }
+  }
 });

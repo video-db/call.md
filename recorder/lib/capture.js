@@ -974,6 +974,11 @@ class AudioCapture {
     return this.shutdown();
   }
 
+  /** After end(): whether its process is gone. One that had to be killed gets ms for it (the SDK answers once it is). */
+  isGone(ms) {
+    return withTimeout(Promise.resolve(this.down).catch(() => {}), ms, 'still there').then(() => true, () => false);
+  }
+
   /** One capture command, given up after a while so a hung capture cannot hang a pause, resume or mute. */
   command(name, run) {
     const client = this.client;
@@ -1087,7 +1092,8 @@ class AudioCapture {
     try {
       // SDK 0.4.3's shutdown waits for every recording it knows of to finish processing unless told not to;
       // Call.md follows the processing itself (delivery.js), so the process only closes what it has and stops.
-      await withTimeout(Promise.resolve().then(() => client.shutdown({ waitForProcessing: false })), SHUTDOWN_TIMEOUT_MS, 'shutdown timed out');
+      this.down = Promise.resolve().then(() => client.shutdown({ waitForProcessing: false }));
+      await withTimeout(this.down, SHUTDOWN_TIMEOUT_MS, 'shutdown timed out');
     } catch (e) {
       this.log('warn', 'capture shutdown failed', { error: String((e && e.message) || e) });
       try {

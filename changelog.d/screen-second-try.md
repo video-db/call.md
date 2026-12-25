@@ -1,0 +1,1 @@
+- **Windows:** A screen recording that doesn't start is tried once more

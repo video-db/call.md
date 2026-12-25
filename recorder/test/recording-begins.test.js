@@ -418,6 +418,50 @@ test('an outage right after a capture that could not start is not counted agains
   assert.equal(said(ctx, KEPT), 0);
 });
 
+test('the network goes once the first capture has ended: Stop, Pause and Quit work at once while it keeps trying', async (t) => {
+  for (const network of ['fails', 'hangs']) {
+    for (const what of ['stop', 'pause', 'quit']) {
+      const name = `${what}, the network ${network}`;
+      const ctx = setup(t, { timing: { requestMs: 20_000, fileRestMs: 10_000 } });
+      const m = await start(ctx);
+      FakeCaptureClient.startFailures = 1;
+      const make = ctx.rec.startRequest;
+      let asked = 0;
+      let back = false;
+      ctx.rec.startRequest = function (p, of) {
+        if (of !== 'The capture session' || (asked += 1) === 1 || back) return make.call(this, p, of);
+        Promise.resolve(p).catch(() => {});
+        return network === 'hangs' ? new Promise(() => {}) : Promise.reject(new Error('fetch failed'));
+      };
+      await until(() => asked >= (network === 'hangs' ? 2 : 5), 4000, `${name}: the tries`);
+      assert.deepEqual([running().length, ctx.rec.status, m.captureDown], [0, 'recording', true], name);
+      const since = Date.now();
+      if (what === 'pause') {
+        assert.equal((await ctx.rec.pause()).ok, true, name);
+        assert.equal(ctx.rec.status, 'paused');
+        assert.ok(Date.now() - since < 1000, `${name}: ${Date.now() - since} ms`);
+        const tries = asked;
+        await tick(400);
+        assert.ok(asked <= tries + 1 && !running().length, `${name}: nothing starts while paused`);
+        if (network === 'fails') {
+          back = true;
+          await ctx.rec.resume();
+          await until(() => !m.captureDown && running().length === 1, 2000, `${name}: the recording`);
+        }
+        continue;
+      }
+      if (what === 'stop') assert.equal((await ctx.rec.stop('user')).saved, true, name);
+      else await ctx.rec.shutdown();
+      assert.ok(Date.now() - since < 1000, `${name}: ${Date.now() - since} ms`);
+      const tries = asked;
+      await tick(400);
+      assert.equal(asked, tries, `${name}: it stopped trying`);
+      assert.deepEqual([infoOf(m).status, infoOf(m).export.status, ctx.flashes.filter((f) => f && f.tag === 'Saved').length], ['complete', 'failed', 0], name);
+      assert.equal(running().length, 0, name);
+    }
+  }
+});
+
 test('a side unmuted while the capture is replaced is recorded', async (t) => {
   for (const when of ['closing', 'starting']) {
     const ctx = setup(t);

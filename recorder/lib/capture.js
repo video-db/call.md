@@ -49,18 +49,75 @@ const { WINDOW_RECORDING, captureConfig, capturePin, pinFor } = require('./relea
 // The name the capture program sends VideoDB with every request (x-videodb-client), so VideoDB can tell
 // which app recorded: capture 0.3.7 and later, SDK 0.4.3 with clientName. One place for every client Call.md makes.
 const CLIENT_NAME = 'call-md';
-function withCapturePin(client) {
+function withCapturePin(client, platform = process.platform) {
   const installer = client && client.binaryManager && client.binaryManager.installer;
   if (installer && installer.binaryConfig && typeof installer.binaryConfig === 'object') installer.binaryConfig = captureConfig(installer.binaryConfig);
-  if (client && client.binaryManager) followProcesses(client.binaryManager);
+  if (client && client.binaryManager) followProcesses(client.binaryManager, platform === 'win32' ? realPixels(client.binaryManager) : undefined);
   return client;
+}
+
+const COMPAT_LAYER = '__COMPAT_LAYER'; // Windows gives a program it starts the compatibility settings named here
+
+/**
+ * Windows: the first time the capture program runs from a folder, Windows tells it a scaled display's size in scaled
+ * pixels (1280 x 800 for 1920 x 1200 at 150%). Without hardware video encoding that size is used, and a recording of
+ * the display never begins. HighDpiAware makes the program see the real size. The SDK gives it Call.md's own
+ * environment, so the setting is in there only while the SDK starts it: no other program Call.md starts gets it.
+ * An SDK that starts it in another way only leaves a line in the log. Returns what to call right after each start.
+ */
+function realPixels(binary) {
+  const { getBinaryCommand, start } = binary;
+  if (typeof getBinaryCommand !== 'function' || typeof start !== 'function') {
+    queueMicrotask(noRealPixels); // the log hears a client only once it is made
+    return undefined;
+  }
+  let back = null;
+  const restore = () => {
+    if (back) back();
+    back = null;
+  };
+  // The program should have started by now: it did not, or this SDK starts it later.
+  const missed = () => {
+    if (back) noRealPixels();
+    restore();
+  };
+  // The SDK asks for the command right before it starts the program, with nothing in between.
+  binary.getBinaryCommand = function command(...args) {
+    const found = getBinaryCommand.apply(this, args);
+    const old = process.env[COMPAT_LAYER];
+    if (!back && !/(^|\s)HighDpiAware(\s|$)/i.test(old || '')) {
+      back = () => {
+        if (old === undefined) delete process.env[COMPAT_LAYER];
+        else process.env[COMPAT_LAYER] = old;
+      };
+      process.env[COMPAT_LAYER] = old ? `${old} HighDpiAware` : 'HighDpiAware';
+      queueMicrotask(missed); // for a start that first had to install the program
+    }
+    return found;
+  };
+  binary.start = function begin(...args) {
+    try {
+      return start.apply(this, args);
+    } finally {
+      missed();
+    }
+  };
+  return restore;
+}
+
+let saidNoRealPixels = false;
+/** One line a launch. recorder.log copies what the console says in the SDK's name (capture-log.js). */
+function noRealPixels() {
+  if (saidNoRealPixels) return;
+  saidNoRealPixels = true;
+  console.warn('VideoDB Capture: the program did not get the setting for scaled displays');
 }
 
 // The capture programs this launch started that still run. They are inside the app, so an update waits for them.
 const running = new Set();
 
-/** Keeps each process the SDK starts: the SDK forgets its own as soon as it is told to end it. */
-function followProcesses(binary) {
+/** Keeps each process the SDK starts: the SDK forgets its own as soon as it is told to end it. started: called right after each start. */
+function followProcesses(binary, started = () => {}) {
   let current = binary.process;
   const follow = (child) => {
     if (!child || !child.pid || typeof child.once !== 'function') return;
@@ -73,6 +130,7 @@ function followProcesses(binary) {
     enumerable: true,
     get: () => current,
     set(child) {
+      started();
       current = child;
       follow(child);
     },

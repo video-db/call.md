@@ -257,7 +257,7 @@ function silentSpans(events, endMs = Infinity) {
   let from = null;
   for (const e of events) {
     if (!e || !Number.isFinite(e.ts)) continue;
-    if (e.t === 'slept' && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from) {
+    if ((e.t === 'slept' || e.t === 'unrecorded') && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from) {
       slept.push({ from: e.from, to: Math.min(e.to, endMs) });
       continue;
     }
@@ -323,7 +323,7 @@ function headGap(events, startedAtMs) {
   const first = Math.min(...live.map((x) => x.start));
   if (!(first >= HEAD_MIN_SEC)) return null;
   const firstMs = startedAtMs + first * 1000;
-  const unsteady = events.some((e) => e && ((e.t === 'paused' && e.ts < firstMs) || (e.t === 'slept' && e.from < firstMs)));
+  const unsteady = events.some((e) => e && ((e.t === 'paused' && e.ts < firstMs) || ((e.t === 'slept' || e.t === 'unrecorded') && e.from < firstMs)));
   return unsteady || bothMutedBefore(events, firstMs) ? null : first;
 }
 

@@ -183,7 +183,8 @@ function audibleParts(segments, spans) {
  * Muted, paused and asleep stretches from events.jsonl, in seconds since the
  * start: [{from, to, kind: 'muted' | 'paused' | 'slept', src}]. A stretch
  * still going runs to endMs, or stays open (to: null) when endMs is not
- * given. Nothing is captured while the computer sleeps, as in a pause.
+ * given. Nothing is captured while the computer sleeps, as in a pause; the
+ * same goes for a stretch the recording turned out not to have ("unrecorded").
  */
 function mutedSpansFrom(events, startedAtMs, endMs = null) {
   const sec = (ts) => Math.max(0, (ts - startedAtMs) / 1000);
@@ -202,7 +203,7 @@ function mutedSpansFrom(events, startedAtMs, endMs = null) {
     else if (e.t === 'muted' && (e.src === 'me' || e.src === 'them')) {
       if (e.muted === true && !open.has(e.src)) open.set(e.src, sec(e.ts));
       else if (e.muted === false) close(e.src, e.ts);
-    } else if (e.t === 'slept' && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from) {
+    } else if ((e.t === 'slept' || e.t === 'unrecorded') && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from) {
       out.push({ from: sec(e.from), to: sec(e.to), kind: 'slept', src: null });
     } else if (e.t === 'ended') {
       for (const key of [...open.keys()]) close(key, e.ts);

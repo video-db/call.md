@@ -48,6 +48,8 @@ const { CallDeletes, unknownMedia } = require('./call-delete');
 const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
+const { playerPlaceholder } = require('../ui/call-rail');
+const { recordingsRoot, recordingBegan } = require('./recording-file');
 const consent = require('./consent');
 const { nonCallApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
@@ -148,6 +150,9 @@ const TIMING = Object.freeze({
   pingEveryMs: 15000,
   pingDeadMs: 45000,
   captureRestartMs: 1000,
+  fileBeginMs: 6000, // a recording whose file has not begun by then will not begin by itself (recording-file.js)
+  fileLookMs: 250, // how often its folder is looked at until it has begun
+  fileRestMs: 10_000, // and how often once a minute has passed with nothing to go by (paused, or a folder that can't be read)
   captureCommandMs: 10000,
   listerKeepMs: 90_000, // the capture process that listed windows and displays stays this long for the next click (as Record.md keeps one)
   captureStopWaitMs: 1500, // at stop, the transcript is finished once the capture stopped, or after this
@@ -212,6 +217,12 @@ const SIDE_MISSING_TEXT = Object.freeze({
   me: 'Only their side is recording.',
   them: 'Only your side is recording.',
 });
+/** A side that was muted when the capture had to start again: the new one runs without it. */
+const LEFT_MUTED_TEXT = Object.freeze({
+  me: 'Your microphone stays off. Stop and record again to use it.',
+  them: 'Their side stays off. Stop and record again to include it.',
+});
+const SCREEN_NOT_BEGUN_TEXT = "Couldn't record the screen. Audio only.";
 const sentence = (s) => {
   const t = clean(s, 300).replace(/[.!\s]+$/, '');
   return t ? `${t}.` : '';
@@ -583,6 +594,9 @@ class Recorder {
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
+    this.leftSessions = new Set(); // capture sessions a call moved on from (recordSoundOnly): nothing they say counts
+    this.toldSaved = new Set(); // calls this launch said were saved: taken back when their file turns out to have failed
+    this.recordingsRoot = deps.recordingsRoot === undefined ? recordingsRoot({ platform: this.d.platform }) : deps.recordingsRoot;
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
     this.delivery = new Delivery({
       log: deps.log,
@@ -771,6 +785,7 @@ class Recorder {
             paused: m.paused,
             stopping: Boolean(m.stopping), // being saved: not live any more
             muted: { ...m.muted },
+            off: { ...m.leftMuted }, // a side that can't be turned on again in this call
             scheduled_end: m.scheduledEnd ? new Date(m.scheduledEnd).toISOString() : null,
             // The longest length (Settings plus every Keep going) and, once warned, when it stops, in recording seconds.
             limit_sec: Math.round(this.limitMs(m) / 1000),
@@ -963,6 +978,27 @@ class Recorder {
     return withTimeout(promise, this.t.requestMs, what);
   }
 
+  captureFor(m) {
+    const capture = new AudioCapture({
+      CaptureClient: this.d.CaptureClient,
+      apiUrl: this.apiBase(),
+      log: this.d.log,
+      platform: this.d.platform,
+      onExit: (info) => {
+        capture.died = true;
+        this.onCaptureExit(m, info);
+      },
+      onWindow: (event, info) => this.onWindowEvent(m, event, info),
+      onNotice: (notice) => this.onCaptureNotice(m, notice),
+      onMeeting: (signal) => this.onMeetingSignal(m, signal),
+      onLive: (e) => this.onLiveReady(m, e),
+      commandTimeoutMs: this.t.captureCommandMs,
+      startTimeoutMs: this.t.captureStartMs,
+      delivery: this.delivery,
+    });
+    return capture;
+  }
+
   /** One try at a start, once signed in. Whatever it opened is closed again when it fails. */
   async startOnce(opts, pending, key, run) {
     const warm = run.warm;
@@ -1146,20 +1182,7 @@ class Recorder {
         const token = await pending.race(tokenAsked);
         await pending.race(cleared);
         const sessionId = deferSession ? null : await sessionAsked;
-        m.capture = new AudioCapture({
-          CaptureClient: this.d.CaptureClient,
-          apiUrl: this.apiBase(),
-          log: this.d.log,
-          platform: this.d.platform,
-          onExit: (info) => this.onCaptureExit(m, info),
-          onWindow: (event, info) => this.onWindowEvent(m, event, info),
-          onNotice: (notice) => this.onCaptureNotice(m, notice),
-          onMeeting: (signal) => this.onMeetingSignal(m, signal),
-          onLive: (e) => this.onLiveReady(m, e),
-          commandTimeoutMs: this.t.captureCommandMs,
-          startTimeoutMs: this.t.captureStartMs,
-          delivery: this.delivery,
-        });
+        m.capture = this.captureFor(m);
         return pending.race(
           lap(
             noMic ? 'capture_again' : 'capture',
@@ -1239,6 +1262,7 @@ class Recorder {
     }
     if (m.sidePrompt) this.renderAsk(m);
     this.startTranscripts(m).catch((e) => this.log('error', 'transcript start failed', { error: String(e) }));
+    this.watchFile(m);
     return { ok: true, status: 'recording' };
   }
 
@@ -2467,6 +2491,11 @@ class Recorder {
       captureFailures: 0,
       captureDown: false, // the capture process ended; a restart is under way
       captureRestarts: 0,
+      captureRun: 0, // goes up when the call moves to another capture session: what waits on the earlier one's streams ends
+      screenTried: false, // the capture was started again without the screen, as no file had begun: once per call
+      openingMs: 0, // the call's first moments that are not in the recording (cutOpening)
+      noFile: false, // nothing of this call is being kept in a file
+      leftMuted: { me: false, them: false }, // muted when that happened, so the new capture does not have this side
       screen: null, // the window recorded with the audio: { app, state, note }, no title (see the window section)
       window: null, // the window the video shows, in memory only: { token, app, bundleId, title }; never written anywhere
       wanted: null, // a window picked before the recording, to find again in its capture process (memory only)
@@ -2852,7 +2881,7 @@ class Recorder {
     this.setStatus('stopping');
     this.d.ui.pill(null);
     const endedAt = Date.now();
-    const durationSec = Math.round(m.clock.elapsedMs(endedAt) / 1000);
+    const durationSec = Math.round(Math.max(0, m.clock.elapsedMs(endedAt) - m.openingMs) / 1000);
     this.updateMutedSpans(m, endedAt, true);
     try {
       await this.teardown(m, { graceful: true });
@@ -2867,12 +2896,14 @@ class Recorder {
     }
     let saved = false;
     try {
-      this.append(m, { t: 'ended', reason, duration_sec: durationSec }, { must: true });
+      this.append(m, { t: 'ended', reason, duration_sec: durationSec, ...(m.noFile ? { recorded: false } : {}) }, { must: true });
       this.finalizeFiles(m, durationSec, endedAt);
-      m.info.status = 'processing';
+      // Nothing was kept in a file: there is none to wait for, and the call's page says so from the start.
+      if (m.noFile) this.append(m, { t: 'export_failed', reason: 'file_failed' });
+      m.info.status = m.noFile ? 'complete' : 'processing';
       m.info.ended_at = new Date(endedAt).toISOString();
       m.info.duration_sec = durationSec;
-      m.info.export = m.localFile ? this.deliveringRecord(m.captureSessionId, endedAt) : { status: 'pending' };
+      m.info.export = m.noFile ? { status: 'failed', reason: 'file_failed', at: new Date(endedAt).toISOString(), source: 'file' } : m.localFile ? this.deliveringRecord(m.captureSessionId, endedAt) : { status: 'pending' };
       m.info.page_pending = {};
       m.info.watchers = m.watchers;
       m.info.muted_spans = m.mutedSpans;
@@ -2923,7 +2954,7 @@ class Recorder {
         // A file can arrive while Stop is still saving the meeting.
         if (this.delivery.job(m.captureSessionId)?.terminal) this.delivery.save(m.captureSessionId);
         this.pages.update(m.id, { immediate: true });
-        this.pollExport(m.id);
+        if (!m.noFile) this.pollExport(m.id);
         review = this.afterMeeting(m, { open: !auto && reason !== 'quit', quit: reason === 'quit' });
         if (reason !== 'quit') this.nameMeeting(m.id).catch(() => this.log('warn', 'naming the meeting failed'));
       } catch (error) {
@@ -2935,7 +2966,13 @@ class Recorder {
       this.d.saveInterrupted?.();
       this.d.notify({ title: 'Call.md', body: lost });
     }
-    if (auto) this.announceStop(m, reason, { message, text }, review);
+    // The recorder said already that the file failed: nothing here may say the recording is saved.
+    const failed = saved && (m.noFile || this.fileFailed(m.id));
+    if (saved && reason !== 'quit') this.toldSaved.add(m.id); // one that fails later takes this back (deliveryFailed)
+    if (auto) {
+      const kept = `"${clean(m.title, 80)}" stopped recording. The transcript so far is kept.`;
+      this.announceStop(m, reason, failed ? { text: { flash: 'Recording stopped. The transcript so far is kept.', body: kept } } : { message, text }, review);
+    } else if (reason !== 'quit' && failed) this.failedCard(m.id);
     // A stop the person made (or the call ending): the Saved card, saying honestly what was heard, with Open for the call's page.
     else if (reason !== 'quit' && saved) {
       this.d.ui.flash({ kind: 'saved', slot: 'saved', tag: 'Saved', text: savedLine(m, durationSec), actions: [{ id: 'open-review', label: 'Open', primary: true }], meeting: m.id });
@@ -3055,7 +3092,7 @@ class Recorder {
     if (!msg || typeof msg !== 'object') return;
     const event = String(msg.event || '');
     if (event.startsWith('capture_session.')) {
-      if (event === 'capture_session.failed') this.captureSessionFailed(m, msg.data && msg.data.error && msg.data.error.message);
+      if (event === 'capture_session.failed') this.onSessionFailed(m, msg);
       return;
     }
     const channel = msg.channel || msg.type || msg.event_type;
@@ -3107,6 +3144,20 @@ class Recorder {
     const text = clean(data.text || data.explanation || data.summary || msg.text || '', 400);
     this.append(m, { t: 'alert', label, text, src: kind, watcher_id: watcher ? watcher.id : null });
     this.d.ui.flash({ kind: 'alert', tag: label, text: text || `${kind === 'me' ? 'You' : 'They'} triggered it.` });
+  }
+
+  /** A failed capture session, by name when VideoDB gives one: one this call has left says nothing about the call. */
+  onSessionFailed(m, msg) {
+    const data = msg.data && typeof msg.data === 'object' ? msg.data : {};
+    const reason = data.error && data.error.message;
+    const id = msg.capture_session_id || data.capture_session_id || data.id || null;
+    if (id ? this.leftSessions.has(id) : m.captureRun > 0) {
+      this.log('info', 'an earlier capture session ended', { named: Boolean(id) });
+      // Not named: this call's own session is asked about instead (watchConnections).
+      if (!id) Object.assign(m.sessionWatch, { dropped: true, lastCheck: 0 });
+      return;
+    }
+    this.captureSessionFailed(m, reason);
   }
 
   /** VideoDB stopped the capture session: a starting recording is called off, a running one stops and says why. */
@@ -3530,6 +3581,10 @@ class Recorder {
     const want = Boolean(muted);
     // Left out at the start (its permission is off): it cannot come on during this call. The question says why again.
     if (m.absent[side]) {
+      if (!want && m.leftMuted[side]) {
+        this.d.ui.flash({ kind: 'hint', tag: 'Recording', slot: 'left-muted', text: LEFT_MUTED_TEXT[side], ms: 9000 });
+        return { ok: false, muted: { ...m.muted }, message: LEFT_MUTED_TEXT[side] };
+      }
       if (!want) {
         m.sidePrompt = true;
         m.shownAsk = undefined;
@@ -3851,6 +3906,238 @@ class Recorder {
     this.notice(m, 'error', message);
     this.track('callmd_recording_failed', { stage: 'capture', error_code: 'capture_stopped' });
     this.stop('failed', { auto: true, message }).catch((e) => this.log('error', 'stop failed', { error: String(e) }));
+  }
+
+  // ------------------------------------------- a recording that never begins
+
+  /**
+   * Follows a capture until its file has begun (recording-file.js) and logs how long that took. On Windows a display can
+   * give no picture at all: the capture then says it records while neither picture nor sound is kept, for the whole
+   * call. There the sound is recorded without the screen instead, once per call. A sign that can't be read is no
+   * reason to do anything. On a Mac the same is only logged: it has not been seen there.
+   */
+  watchFile(m) {
+    this.followFile(m).catch((error) => this.log('warn', 'following the recording file failed', { error: String(error) }));
+  }
+
+  async followFile(m) {
+    const capture = m.capture;
+    const mine = () => this.m === m && m.live && !m.stopping && !m.closed && m.capture === capture && !m.captureDown;
+    const look = () => recordingBegan(this.recordingsRoot, capture.recordingId);
+    const screen = m.video === 'display' || m.video === 'window';
+    const since = Date.now();
+    let waited = 0; // how long the capture ran with nothing begun, without a break
+    let last = Date.now();
+    let pace = this.t.fileLookMs;
+    while (mine()) {
+      const state = await look();
+      if (!mine()) return;
+      const now = Date.now();
+      if (state === 'begun') {
+        this.log('info', 'the recording file began', { ms: Math.max(0, now - (capture.recordingAt || since)), video: m.video || 'none' });
+        return;
+      }
+      const step = now - last;
+      last = now;
+      // Nothing has to begin while paused, and a computer that slept starts the count again.
+      if (state !== 'waiting' || m.paused || m.sleptAt || step < 0 || step > pace + 3000) waited = 0;
+      else waited += step;
+      if (waited >= this.t.fileBeginMs) {
+        const recover = this.d.platform === 'win32' && screen && !m.screenTried;
+        const lost = this.d.platform === 'win32' && !screen && m.screenTried;
+        // Both sides muted: there is no sound to record, so nothing is lost by waiting for one.
+        if (!recover || this.soundSides(m).length) {
+          this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
+          if (recover) return this.recordSoundOnly(m);
+          if (lost) this.nothingRecords(m);
+          return;
+        }
+      }
+      pace = waited === 0 && now - since > 60_000 ? this.t.fileRestMs : this.t.fileLookMs;
+      await this.pauseFor(m, pace);
+    }
+  }
+
+  /** The sides whose sound is wanted right now. */
+  soundSides(m) {
+    return m.paused || m.sleptAt ? [] : SIDES.filter((s) => !m.absent[s] && !m.muted[s]);
+  }
+
+  /**
+   * The capture with the screen keeps nothing: the sound is recorded by a new capture without it, in a new capture
+   * session (VideoDB starts none twice). A capture can't start with a side paused, so a muted one is left out of it,
+   * and while the call is paused, or both sides are muted, this waits. A side muted, or a pause, that comes while the
+   * new capture starts ends that one, and another is started.
+   */
+  async recordSoundOnly(m) {
+    m.screenTried = true;
+    const gone = () => this.m !== m || m.stopping || m.closed;
+    const first = m.capture;
+    const tookOver = () => m.capture === first && m.captureDown; // it ended by itself: restartCapture has it
+    let failures = 0;
+    for (let round = 0; failures < CAPTURE_RESTARTS && round < 8; round += 1) {
+      while (!this.soundSides(m).length) {
+        await this.pauseFor(m, this.t.fileLookMs);
+        if (gone() || tookOver()) return;
+      }
+      let session;
+      let token;
+      try {
+        [session, token] = await Promise.all([
+          this.startRequest(this.vdbCall(m, () => m.vdb.createCaptureSession(m.collectionId, {
+            wsConnectionId: m.sockets.session && m.sockets.session.connectionId,
+            name: m.title,
+            metadata: { app: 'call-md', title: m.title, name: m.title, recording_started_at: m.startedAtIso },
+          })), 'The capture session'),
+          this.startRequest(this.vdbCall(m, () => m.vdb.clientToken()), 'The recording token'),
+        ]);
+      } catch (error) {
+        if (gone() || tookOver()) return;
+        failures += 1;
+        this.log('warn', 'starting again without the screen did not work', { attempt: failures, step: 'session', error: String((error && error.message) || error).slice(0, 200) });
+        await this.pauseFor(m, this.t.captureRestartMs);
+        if (gone() || tookOver()) return;
+        continue;
+      }
+      if (gone() || tookOver()) return;
+      if (m.capture === first) {
+        // The last look: a file that began meanwhile is a good recording, and is left alone.
+        const state = await recordingBegan(this.recordingsRoot, first.recordingId);
+        if (gone() || tookOver()) return;
+        if (state !== 'waiting') {
+          this.log('info', 'the recording goes on as it is', { file: state });
+          return;
+        }
+      }
+      const sides = this.soundSides(m);
+      if (!sides.length) continue; // paused or muted meanwhile
+
+      // From here on the call belongs to the new session. All of this happens at once, before anything can come between.
+      const old = m.capture;
+      this.leftSessions.add(m.captureSessionId);
+      this.sessions.delete(m.captureSessionId);
+      m.captureDown = true;
+      m.noFile = true; // until the new capture runs
+      m.captureRun += 1;
+      m.captureSessionId = session.id;
+      this.sessions.set(session.id, m.id);
+      m.info.capture_session_id = session.id;
+      const next = (m.capture = this.captureFor(m));
+      this.dropStreams(m);
+      this.trySaveInfo(m); // before it starts: a crash from here on looks for the new file
+      this.publish();
+      await old.end();
+      if (gone()) return;
+      let outcome;
+      try {
+        outcome = await next.start(token, session.id, {
+          isCancelled: gone,
+          appPermissions: () => this.appPermissions(),
+          noMic: Boolean(m.sideDevice),
+          without: { me: !sides.includes('me'), them: !sides.includes('them') },
+        });
+        if (next.died) throw new Error('The capture ended as it started.');
+      } catch (error) {
+        if (gone()) return;
+        failures += 1;
+        this.log('warn', 'starting again without the screen did not work', { attempt: failures, step: 'capture', error: String((error && error.message) || error).slice(0, 200) });
+        if (error instanceof MicUnavailable) m.sideDevice = true;
+        await next.end();
+        await this.pauseFor(m, this.t.captureRestartMs);
+        if (gone()) return;
+        continue;
+      }
+      if (gone()) return;
+      const wanted = this.soundSides(m);
+      if (sides.some((s) => !wanted.includes(s))) {
+        this.log('info', 'muted or paused while the capture started, starting it once more');
+        await next.end();
+        if (gone()) return;
+        continue;
+      }
+      this.soundRuns(m, next, outcome, sides);
+      return;
+    }
+    if (!gone()) this.nothingRecords(m);
+  }
+
+  /** The new capture without the screen runs. */
+  soundRuns(m, capture, outcome, sides) {
+    m.captureDown = false;
+    m.noFile = false;
+    m.instant = Boolean(outcome && outcome.instant);
+    m.liveGaveUp = false;
+    m.notices = {};
+    // What the first capture said about a file was about the session the call left.
+    m.localFile = false;
+    delete m.info.capture_local;
+    delete m.info.capture_unsure;
+    if (outcome) this.fileAnswer(m, outcome.local);
+    for (const side of SIDES) {
+      m.captureOn[side] = sides.includes(side);
+      if (!sides.includes(side) && !m.absent[side]) {
+        m.absent[side] = true;
+        m.leftMuted[side] = true;
+      }
+    }
+    delete m.captureOn.screen;
+    m.video = null;
+    m.window = null;
+    m.windowPrompt = null;
+    m.screenPaused = false;
+    m.windowOff = false;
+    m.screen = { app: null, state: 'audio_only', note: 'display_failed' };
+    if (m.info.screen) m.info.screen = { ...m.info.screen, recorded: false, apps: [] };
+    this.append(m, { t: 'window', state: 'closed', reason: 'start_failed' });
+    this.cutOpening(m, capture.recordingAt || Date.now());
+    this.trySaveInfo(m);
+    this.log('info', 'recording the sound without the screen', { sides });
+    this.warn(m, SCREEN_NOT_BEGUN_TEXT, 'Screen', 9000);
+    this.noteListening(m);
+    m.shownAsk = undefined;
+    this.renderAsk(m);
+    this.publish();
+    this.syncCapture(m); // a mute that came in this very moment
+    this.startTranscripts(m).catch((e) => this.log('error', 'transcript start failed', { error: String(e) }));
+    this.watchFile(m);
+  }
+
+  /** The streams belonged to the capture session the call left. */
+  dropStreams(m) {
+    for (const side of SIDES) {
+      m.transcribing[side] = false;
+      m.startWait[side] = null;
+      m.interim[side] = false;
+    }
+    m.streams = {};
+    m.liveIndexes = {};
+    m.info.rtstreams = {};
+    if (m.liveWait) m.liveWait('cancelled');
+  }
+
+  /** The recording begins at `at`, not at the call's start: that stretch is left out of its times, as a sleep is. */
+  cutOpening(m, at) {
+    const events = [...store.readJsonLines(path.join(m.dir, 'events.jsonl')), ...m.unwritten.map((line) => JSON.parse(line))];
+    // Time paused or asleep is out already.
+    const out = mutedSpansFrom(events, m.startedAt, at).filter((s) => s.kind === 'paused' || s.kind === 'slept').map((s) => ({ from: m.startedAt + s.from * 1000, to: m.startedAt + s.to * 1000 }));
+    let from = m.startedAt;
+    for (const span of [...out, { from: at, to: at }]) {
+      const to = Math.min(span.from, at);
+      if (to > from) {
+        this.append(m, { t: 'unrecorded', from, to, reason: 'screen' });
+        m.openingMs += to - from; // the bar's clock goes on; the recording's length leaves it out (runStop)
+      }
+      from = Math.max(from, span.to);
+    }
+  }
+
+  /** Nothing of the call is kept any more: it stops, and says that only the transcript is. */
+  nothingRecords(m) {
+    if (this.m !== m || m.stopping || m.closed) return;
+    m.noFile = true;
+    this.log('error', 'nothing is being recorded, stopping');
+    this.track('callmd_recording_failed', { stage: 'capture', error_code: 'capture_stopped' });
+    this.stop('failed', { auto: true }).catch((e) => this.log('error', 'stop failed', { error: String(e) }));
   }
 
   /** After a capture restart VideoDB may open new streams for the session: the live transcript follows them. */
@@ -5191,6 +5478,7 @@ class Recorder {
 
   meetingOfSession(sessionId) {
     if (!sessionId) return null;
+    if (this.leftSessions.has(sessionId)) return null; // a call moved on from it: nothing of it counts any more
     if (this.m && this.m.captureSessionId === sessionId) return this.m.id || sessionId;
     if (this.sessions.has(sessionId)) return this.sessions.get(sessionId) || sessionId;
     if (this.strangers.has(sessionId)) return null;
@@ -5320,6 +5608,20 @@ class Recorder {
     this.trySaveInfo(m);
   }
 
+  fileFailed(meetingId) {
+    const info = store.readInfo(this.pages.file(meetingId));
+    return info !== store.READ_BUSY && info?.export?.status === 'failed' && info.export.reason === 'file_failed';
+  }
+
+  /** In place of the Saved card: the same words the call's page uses. */
+  failedCard(meetingId) {
+    const dir = P.meetingDir(this.d.dataDir, meetingId);
+    const hasSpeech = store.readJsonLines(path.join(dir, 'events.jsonl')).some((e) => e && e.t === 'transcript');
+    const summary = store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null);
+    const said = playerPlaceholder({ hasSpeech, recording: { status: 'failed' } }, { summaryReady: summary?.status === 'ready' });
+    this.d.ui.flash({ kind: 'saved', slot: 'saved', failed: true, tag: said.title, text: said.note || said.title, actions: [{ id: 'open-review', label: 'Open', primary: true }], meeting: meetingId });
+  }
+
   /** The file will not come: it could not be closed, or VideoDB did not take it. The transcript and the notes stay. */
   deliveryFailed(sessionId, reason) {
     const m = this.m;
@@ -5362,6 +5664,7 @@ class Recorder {
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
+    if (!already && reason === 'file_failed' && this.toldSaved.has(meetingId) && !this.m) this.failedCard(meetingId);
     return info.export;
   }
 
@@ -6443,7 +6746,8 @@ class Recorder {
 
   /** The first live transcript of a meeting, once VideoDB opens the audio streams. */
   async startTranscripts(m) {
-    const isCancelled = () => this.m !== m || m.stopping || m.closed;
+    const run = m.captureRun;
+    const isCancelled = () => this.m !== m || m.stopping || m.closed || m.captureRun !== run;
     // The two sides' live connections, opened while the capture started.
     if (m.sidesOpen) {
       try {
@@ -6545,7 +6849,9 @@ class Recorder {
 
   /** A stream VideoDB opens late is still picked up, for up to five more minutes. */
   async awaitOtherStream(m) {
-    const done = () => this.m !== m || m.stopping || m.closed || Boolean(m.streams.me && m.streams.them);
+    const run = m.captureRun;
+    const left = () => this.m !== m || m.stopping || m.closed || m.captureRun !== run;
+    const done = () => left() || Boolean(m.streams.me && m.streams.them);
     let streams;
     try {
       streams = await this.vdbRead(m, () => m.vdb.audioStreams(m.captureSessionId, m.collectionId, {
@@ -6557,7 +6863,7 @@ class Recorder {
     } catch {
       return; // still one stream after five minutes: the warning already said so
     }
-    if (this.m !== m || m.stopping || m.closed) return;
+    if (left()) return;
     const added = SIDES.filter((side) => streams[side] && !m.streams[side]);
     if (!added.length) return;
     this.adoptStreams(m, { ...m.streams, ...Object.fromEntries(added.map((side) => [side, streams[side]])) });
@@ -6656,6 +6962,7 @@ class Recorder {
    */
   async tryTranscript(m, side, languageCode) {
     const ws = m.sockets[side];
+    const stream = m.streams[side];
     const opts = transcriptOptions(side, languageCode, { names: this.d.getSettings().speaker_names !== false, drop: m.transcriptDrop });
     // Armed before the request: VideoDB's transcript_started can arrive before its answer does.
     m.startWait[side] = Date.now();
@@ -6675,6 +6982,8 @@ class Recorder {
       }
       return 'failed';
     }
+    // The call moved to another capture while VideoDB answered: this stream is over, and the new one starts its own.
+    if (!m.streams[side] || (stream && m.streams[side].id !== stream.id)) return 'failed';
     m.transcribing[side] = true;
     m.transcriptLive = true;
     m.lastMessageAt[side] = Date.now();

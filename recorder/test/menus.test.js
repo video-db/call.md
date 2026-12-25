@@ -498,3 +498,14 @@ test('tray, controls and app menus keep action names short in every state', () =
     }
   }
 });
+
+test('a side that stays off for the call can\'t be turned on from the menu', () => {
+  const find = (s, label) => flatItems(trayMenu(s)).find((x) => x.label === label);
+  const s = { ...base, status: 'recording', muted: { me: true, them: true } };
+  assert.equal(find(s, 'Microphone').enabled, true);
+  assert.ok(find(s, 'Turn Computer Audio On'));
+  const off = { ...s, off: { me: true, them: true } };
+  assert.equal(find(off, 'Microphone').enabled, false);
+  assert.equal(find(off, 'Microphone').checked, false);
+  assert.equal(find(off, 'Turn Computer Audio On'), undefined);
+});

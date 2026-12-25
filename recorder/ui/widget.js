@@ -295,7 +295,9 @@ function renderBar(now) {
         ? 'Microphone off. Click to turn it on.'
         : 'Microphone on. Click to turn it off.'
       : muted.me
-        ? 'Microphone muted. Click to unmute.'
+        ? (state.off || {}).me
+          ? 'Microphone off for this call.'
+          : 'Microphone muted. Click to unmute.'
         : state.micSilent
           ? 'Microphone is silent: check your sound input. Click to mute.'
           : 'Microphone on. Click to mute.'
@@ -304,7 +306,7 @@ function renderBar(now) {
   const spkOff = isLive && Boolean(muted.them);
   speakerBtn.inert = !spkOff;
   if (!frozenWidths) speakerBtn.hidden = !spkOff;
-  if (spkOff) setTip(speakerBtn, speakerTip);
+  if (spkOff) setTip(speakerBtn, (state.off || {}).them ? 'Their side is off for this call.' : speakerTip);
   else {
     delete speakerBtn.dataset.tip;
     speakerBtn.removeAttribute('aria-label');

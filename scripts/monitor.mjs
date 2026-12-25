@@ -238,7 +238,7 @@ const STOPPED_BECAUSE = {
 function ended(e) {
   tail.ended = true;
   tail.endedAt = Date.now();
-  const why = Object.prototype.hasOwnProperty.call(STOPPED_BECAUSE, e.reason) ? STOPPED_BECAUSE[e.reason] : '';
+  const why = e.recorded === false ? ' Nothing more was being recorded; only the transcript is kept.' : Object.prototype.hasOwnProperty.call(STOPPED_BECAUSE, e.reason) ? STOPPED_BECAUSE[e.reason] : '';
   // One session offers the recap: the one that started the meeting from Claude; for a meeting
   // started outside Claude, the one that followed it as the only session open (or is the only one now).
   const recap =

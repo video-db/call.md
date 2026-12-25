@@ -381,7 +381,8 @@ class AudioCapture {
     this.commandTimeoutMs = commandTimeoutMs;
     this.startTimeoutMs = startTimeoutMs;
     this.delivery = delivery;
-    this.local = false; // this capture process writes the recording into a file on this computer
+    this.local = false; // this capture process writes the recording into a file on this computer (null: it could not say)
+    this.wroteFile = false; // one of this call's capture processes said it does
     this.starts = 0; // capture processes that recorded in this session: more than one leaves more than one file
     this.client = null;
     this.closed = false; // stopped for good: nothing may start again
@@ -715,6 +716,7 @@ class AudioCapture {
       await this.stopClient(client).catch(() => {});
       return bail();
     }
+    if (this.local) this.wroteFile = true;
     return { window, windowError, ...(display || displayError ? { display, displayError } : {}), placeholder: !window && !display && placeholder, caps: { ...this.caps }, local: this.local, instant: this.instant, missing: { ...this.absent } };
   }
 
@@ -739,20 +741,22 @@ class AudioCapture {
    * Whether this capture process writes the recording into a file on this
    * computer (a newer capture program on macOS): it lists one for this
    * session right after the start. One that does not know the command, or
-   * lists none, records as before.
+   * lists none, records as before. Null when it could not say (a damaged file
+   * of another call can fail the whole list): the delivery asks again after Stop.
    */
   async writesFile(client, sessionId) {
     if (!this.delivery || !client.binaryManager || typeof client.binaryManager.sendCommand !== 'function') return false;
     try {
       const answer = await withTimeout(Promise.resolve().then(() => client.binaryManager.sendCommand('listLocalRecordings', {})), LIST_FILES_TIMEOUT_MS, 'listLocalRecordings timed out');
-      const list = answer && Array.isArray(answer.recordings) ? answer.recordings : [];
-      const mine = list.some((r) => r && r.sessionId === sessionId && (r.stage === 'recording' || r.stage === 'finalizing'));
+      if (!answer || !Array.isArray(answer.recordings)) throw new Error('The answer has no list.');
+      const mine = answer.recordings.some((r) => r && r.sessionId === sessionId && (r.stage === 'recording' || r.stage === 'finalizing'));
       if (mine) this.log('info', 'the capture writes the recording into a file on this computer');
       return mine;
     } catch (error) {
       const code = binaryErrorCode(error);
-      if (code !== 'UNKNOWN_COMMAND') this.log('warn', 'asking the capture about its recording file failed', { code: code || null, timeout: Boolean(error && error.code === 'timeout') });
-      return false;
+      if (code === 'UNKNOWN_COMMAND') return false;
+      this.log('warn', 'asking the capture about its recording file failed', { code: code || null, timeout: Boolean(error && error.code === 'timeout') });
+      return null;
     }
   }
 
@@ -774,11 +778,11 @@ class AudioCapture {
     return this.client === client && !cancelled() ? found : null;
   }
 
-  /** The recording wrote a file: its process goes to the delivery, which keeps it until the file has arrived. */
+  /** The recording wrote a file, or may have: its process goes to the delivery, which keeps it until the file has arrived. */
   handOver(client) {
     if (this.client === client) this.client = null;
     const lengthSec = this.startedAt ? Math.round((Date.now() - this.startedAt) / 1000) : null;
-    this.delivery.keep(client, this.sessionId, { several: this.starts > 1, lengthSec });
+    this.delivery.keep(client, this.sessionId, { several: this.starts > 1, lengthSec, unsure: this.local === null && !this.wroteFile });
   }
 
   /**
@@ -980,7 +984,7 @@ class AudioCapture {
     this.stopping = true;
     const client = this.client;
     if (!client) return;
-    const keep = this.local && this.delivery;
+    const keep = this.local !== false && this.delivery;
     try {
       await this.stopClient(client);
     } catch (e) {
@@ -1025,7 +1029,7 @@ class AudioCapture {
    */
   kill() {
     this.closed = true;
-    if (this.local && this.delivery && this.client) {
+    if (this.local !== false && this.delivery && this.client) {
       this.handOver(this.client);
       return;
     }

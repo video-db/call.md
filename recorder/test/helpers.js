@@ -641,6 +641,8 @@ class FakeCaptureClient extends EventEmitter {
 
   listFiles() {
     this.begin();
+    if (FakeCaptureClient.listFails === 'empty') return undefined;
+    if (FakeCaptureClient.listFails) throw new Error('Local recordings could not be read');
     const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, retryable }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, ...(retryable === undefined ? {} : { retryable }) });
     return { recordings: FakeCaptureClient.files.map(host) };
   }
@@ -807,6 +809,7 @@ class FakeCaptureClient extends EventEmitter {
     this.recording = false;
     const f = FakeCaptureClient.local && this.sessionId ? this.fileOf() : null;
     if (f && f.stage === 'recording') f.stage = 'finalizing';
+    if (f && FakeCaptureClient.readyInStop) this.fileReady(FakeCaptureClient.readyInStop);
     await this.gate('stop');
   }
 
@@ -856,6 +859,8 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
   FakeCaptureClient.relayLateRefusal = null; // the late answer is this refusal code instead of an acknowledgement
   FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
+  FakeCaptureClient.listFails = false; // listLocalRecordings fails (a damaged file of another call fails the whole list)
+  FakeCaptureClient.readyInStop = null; // the file is closed before the stop answers: what fileReady says then
   FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
   FakeCaptureClient.errorBeforeStart = null; // an 'error' event the program emits as the start is sent
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long

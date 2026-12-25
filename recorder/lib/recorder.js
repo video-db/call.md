@@ -587,6 +587,8 @@ class Recorder {
     this.delivery = new Delivery({
       log: deps.log,
       canSend: sessionId => this.ownsDelivery(sessionId),
+      mayClaim: sessionId => this.mayClaimFile(sessionId),
+      claim: sessionId => this.claimFile(sessionId),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
       uploaded: (sessionId) => this.savedDeliveryUploaded(sessionId),
@@ -1186,7 +1188,9 @@ class Recorder {
       if (pending.cancelled) throw cancelledError();
       this.settleWindow(m, outcome);
       // The capture writes the call into a file on this computer and sends it afterwards: that file is the recording.
-      m.localFile = Boolean(outcome && outcome.local);
+      // Null: it could not say. The call counts as one with a file until the capture program can be asked again.
+      m.fileUnsure = Boolean(outcome && outcome.local === null);
+      m.localFile = m.fileUnsure || Boolean(outcome && outcome.local);
       // Capture 0.3.6 on macOS: it records already; the live streams (and so the transcript) come a little later.
       m.instant = Boolean(outcome && outcome.instant);
       this.goLive(m);
@@ -2580,6 +2584,7 @@ class Recorder {
     };
     // The recording is a file the capture program sends after the call; VideoDB keeps no audio during it.
     if (m.localFile) m.info.capture_local = true;
+    if (m.fileUnsure) m.info.capture_unsure = true;
     if (m.captureSessionId) this.sessions.set(m.captureSessionId, m.id);
     // The window recorded with the audio: its app's name only, never its title.
     const screen = m.screen && m.screen.app && (SCREEN_LIVE.has(m.screen.state) || m.screen.state === 'failed') ? m.screen : null;
@@ -3800,11 +3805,7 @@ class Recorder {
       await commandOut();
       if (gone() || m.captureDown) return; // ended again already: that has its own restart
       this.writeEvents(m);
-      if (outcome && outcome.local && !m.localFile) {
-        m.localFile = true;
-        m.info.capture_local = true;
-        this.trySaveInfo(m);
-      }
+      if (outcome) this.fileAnswer(m, outcome.local);
       m.video = outcome && outcome.window ? 'window' : outcome && outcome.placeholder ? 'placeholder' : null;
       let text = 'The audio capture stopped for a moment and is running again. A few seconds may be missing.';
       if (hadDisplay && m.video !== 'display') {
@@ -5131,6 +5132,7 @@ class Recorder {
   // file is the meeting's recording, with a video id from the start, so there
   // is nothing to mix and nothing to save as a video afterwards. info.json:
   //   capture_local: true                                       set at the start
+  //   capture_unsure: true                                      with it, when the capture program could not say so
   //   export: { status: 'pending', stage: 'delivering', since, delivery: { state, percent, ends_at } }
   //   export: { status: 'ready', source: 'file', video_id, stream_url, player_url, length_sec, partial? }
   //   export: { status: 'failed', source: 'file', reason }       'file_failed', 'file_missing' or 'delivery_failed'
@@ -5214,7 +5216,7 @@ class Recorder {
   delivering(meetingId) {
     const info = store.readInfo(this.pages.file(meetingId));
     if (info === store.READ_BUSY) return null;
-    if (info?.capture_session_id && this.delivery.job(info.capture_session_id)) return true;
+    if (info?.capture_session_id && this.delivery.waitsFor(info.capture_session_id)) return true;
     const exp = info?.export;
     if (!exp || exp.status !== 'pending' || exp.stage !== 'delivering') return false;
     const since = Number(exp.since) || Date.parse(info.ended_at) || 0;
@@ -5241,7 +5243,7 @@ class Recorder {
     }
     if (info.capture_session_id) {
       this.sessions.set(info.capture_session_id, meetingId);
-      this.delivery.expect(info.capture_session_id, { uploaded: exp.delivery?.uploaded === true });
+      this.delivery.expect(info.capture_session_id, { uploaded: exp.delivery?.uploaded === true, unsure: info.capture_unsure === true });
     }
     return { status: 'pending', stage: 'delivering' };
   }
@@ -5306,6 +5308,18 @@ class Recorder {
     return ready;
   }
 
+  /**
+   * A capture that began during the call says whether it writes the call into a file (AudioCapture.writesFile): yes,
+   * no, or null when it could not say. "No" and null never take back an earlier yes.
+   */
+  fileAnswer(m, local) {
+    if (local ? m.localFile && !m.info.capture_unsure : local !== null || m.localFile) return;
+    m.localFile = m.info.capture_local = true;
+    if (local) delete m.info.capture_unsure;
+    else m.info.capture_unsure = true;
+    this.trySaveInfo(m);
+  }
+
   /** The file will not come: it could not be closed, or VideoDB did not take it. The transcript and the notes stay. */
   deliveryFailed(sessionId, reason) {
     const m = this.m;
@@ -5320,6 +5334,18 @@ class Recorder {
     if (info.status === 'recording') return false;
     if (playable(info.export)) return info.export;
     if (info.export?.video_id) return info.export; // a late file failure cannot undo server acceptance
+    if (['no_file', 'file_missing'].includes(reason) && !info.capture_local) return null; // it was only asked about: its recording comes another way
+    if (reason === 'no_file') {
+      // The capture program could not say whether it wrote a file, and there is none: the recording comes from VideoDB, as without one.
+      delete info.capture_local;
+      delete info.capture_unsure;
+      info.export = { status: 'pending', since: Date.now() };
+      store.writeJson(infoFile, info, store.FILE_MODE, { tries: 1 });
+      this.indexRecording(meetingId, info);
+      this.rerenderReview(meetingId);
+      this.pollExport(meetingId);
+      return info.export;
+    }
     const already = info.export && info.export.status === 'failed';
     info.export = { status: 'failed', reason, at: new Date().toISOString(), source: 'file' };
     if (info.status === 'processing') info.status = 'complete';
@@ -5349,6 +5375,70 @@ class Recorder {
       info.export?.status === 'pending' && info.export.stage === 'delivering' && Boolean(mediaOwner(info)) && mediaOwner(info) === this.pages.owner(key);
   }
 
+  /** A call that waits for its file already. One saved without knowing whether it has a file: it has one. Null: not saved now. */
+  sureOfFile(sessionId) {
+    const id = this.folderOfSession(sessionId);
+    const file = id && this.pages.file(id);
+    const info = file && store.readInfo(file);
+    if (info === store.READ_BUSY) return null;
+    if (!info || info.capture_session_id !== sessionId || !info.capture_local) return false;
+    if (!info.capture_unsure) return true;
+    delete info.capture_unsure;
+    try {
+      store.writeJson(file, info, store.FILE_MODE, { tries: 1 });
+      return true;
+    } catch {
+      return null; // asked again with the next word about the file
+    }
+  }
+
+  /**
+   * Whether a call that waits for VideoDB's streams may wait for its file instead: the capture program has one for its
+   * session, and nothing was made from the streams yet, so the call can't get two recordings. Null: not known now.
+   */
+  mayClaimFile(sessionId, key) {
+    const id = this.folderOfSession(sessionId);
+    if (!id || this.closed || this.quitting) return null;
+    const info = store.readInfo(this.pages.file(id));
+    if (info === store.READ_BUSY || info?.status === 'recording' || info?.capture_local) return null;
+    const exp = info?.export;
+    if (info?.capture_session_id !== sessionId || exp?.status !== 'pending' || exp.video_id ||
+      (exp.stage && exp.stage !== 'exporting') || exp.render || exp.result || !mediaOwner(info) ||
+      (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')) return false;
+    // A request to VideoDB is on its way: its answer comes first.
+    return !info.media_pending && mediaOwner(info) === this.pages.owner(key) ? true : null;
+  }
+
+  /** The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile. */
+  claimFile(sessionId) {
+    const m = this.m;
+    if (m?.captureSessionId === sessionId && !m.infoSaved) {
+      if (m.info) delete m.info.capture_unsure; // Stop saves it
+      return null;
+    }
+    const sure = this.sureOfFile(sessionId);
+    if (sure !== false) return sure;
+    const may = this.mayClaimFile(sessionId);
+    if (!may) return may;
+    const id = this.folderOfSession(sessionId);
+    const file = this.pages.file(id);
+    const info = store.readInfo(file);
+    if (!info || info === store.READ_BUSY) return null;
+    info.capture_local = true;
+    info.export = this.deliveringRecord(sessionId, Number(info.export.since) || Date.parse(info.ended_at) || Date.now(), 'waiting');
+    try {
+      store.writeJson(file, info, store.FILE_MODE, { tries: 1 });
+    } catch (error) {
+      this.log('warn', 'could not take up a recording file', { meetingId: id, error: String(error.code || error) });
+      return null;
+    }
+    this.log('info', 'a recording file was found for a call that waited without one', { meetingId: id });
+    this.indexRecording(id, info);
+    this.rerenderReview(id);
+    this.pollExport(id);
+    return true;
+  }
+
   async deliveryToken(sessionId, recordingId, current) {
     const generation = this.balanceAccount;
     const valid = key => generation === this.balanceAccount && current() &&
@@ -5372,7 +5462,7 @@ class Recorder {
     const taken = () => this.closed || this.quitting || this.m || this.pending || this.startPromise || this.stopPromise || this.screenLister?.capture.client;
     const generation = this.balanceAccount;
     const allowed = key => !taken() && generation === this.balanceAccount &&
-      [...this.delivery.jobs.keys()].some(id => this.ownsDelivery(id, key));
+      [...this.delivery.jobs.keys()].some(id => this.ownsDelivery(id, key) || this.mayClaimFile(id, key));
     if (!allowed() || !this.d.CaptureClient) return null;
     await this.quietCallWatch();
     if (!allowed()) return null;
@@ -5912,7 +6002,7 @@ class Recorder {
     if (info.export?.video_id) return info.export;
     // The stale server check can also time out a call outside the regular
     // poll. Recheck the job against the very snapshot we would overwrite.
-    if (reason === 'timeout' && (this.delivery.job(info.capture_session_id) || this.mixRendering(info))) return null;
+    if (reason === 'timeout' && (this.delivery.waitsFor(info.capture_session_id) || this.mixRendering(info))) return null;
     const already = info.export && info.export.status === 'failed';
     // A recording that was to come as a file from this computer is told apart: there was never a mix to try.
     const file = Boolean(info.capture_local || (info.export && info.export.stage === 'delivering'));
@@ -6069,6 +6159,8 @@ class Recorder {
     if (retryRepair || info.export?.status === 'pending') {
       // Only the capture journal can tell us if an old local file still exists.
       if (!retryRepair && info.capture_local && info.capture_session_id && !info.export.video_id) this.deliveryStep(id, info);
+      // Its capture program may have had a file it could not list when the call began.
+      else if (!retryRepair && recent && !info.capture_local && this.mayClaimFile(info.capture_session_id) !== false) this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
       // The first poll owns every retry. A failed repair must never enable a new mix.
       this.pollExport(id, { mix });
     } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
@@ -6212,7 +6304,7 @@ class Recorder {
     this.pages.update(id, { resumed: true });
     if (info.capture_local && info.capture_session_id) {
       this.sessions.set(info.capture_session_id, id);
-      this.delivery.expect(info.capture_session_id);
+      this.delivery.expect(info.capture_session_id, { unsure: info.capture_unsure === true });
     }
     this.log('info', 'recovered an interrupted meeting', { id });
     this.writeRecovered(id, info, pinWriting(this, id, info));

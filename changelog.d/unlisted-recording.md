@@ -1,0 +1,1 @@
+- A call no longer stays processing when Call.md couldn't list its recording files

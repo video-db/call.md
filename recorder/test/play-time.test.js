@@ -67,9 +67,31 @@ test('opening lines filled in from the recording play where they are in it, and 
     const clock = fileClock(raw);
     assert.deepEqual(clipOf(clock, 7.803, 15).from, 7.803);
     assert.ok(Math.abs(clipOf(clock, 7.803, 15).to - 19.803) < 0.01, 'the end is a live line');
+    // The first live line is said at 13.089 s. A clip and a summary name it by its whole second, and mean the same line.
+    for (const sec of [13, 13.089]) {
+      assert.ok(Math.abs(clipOf(clock, sec, 15).from - (sec + 4.803)) < 0.01, `clip from ${sec}`);
+      assert.ok(Math.abs(playShown({ clock: { ...clock, skips: [] } }, sec).at - (sec + 4.803)) < 0.01, `click at ${sec}`);
+    }
     raw.info.transcript_head = { at: iso(200), lines: 0 }; // nothing was filled in: every time is the call's
     assert.ok(Math.abs(playShown({ clock: { ...fileClock(raw), skips: [] } }, 5).at - 9.803) < 0.01);
   }
+});
+
+test('an opening line in the same second as the first live line keeps its own place', () => {
+  const live = [says(13.9)];
+  const filled = { ...says(13.2, 'good morning'), filled: true };
+  const raw = call(60, [...live, filled], { length_sec: 64.8, began_at: iso(-4.8) });
+  raw.info.transcript_head = { at: iso(200), lines: 1 };
+  both(raw, [13.2, 18.7]);
+});
+
+test('no live line, a pause or a restart before the first one: no line was filled in, and every time is the call\'s', () => {
+  const at = (events, exp) => {
+    const raw = call(60, events, { length_sec: 64.8, began_at: iso(-4.8), ...exp });
+    raw.info.transcript_head = { at: iso(200), lines: 0 };
+    return playShown({ clock: { ...fileClock(raw), skips: [] } }, 5).at;
+  };
+  for (const events of [[], [{ t: 'paused', ts: ms(6) }, { t: 'resumed', ts: ms(8) }, says(13)], [...crash(6, 8), says(13)]]) assert.ok(Math.abs(at(events) - 9.8) < 0.01);
 });
 
 test('a length that does not show the pauses, and a recording that is no file: as before', () => {

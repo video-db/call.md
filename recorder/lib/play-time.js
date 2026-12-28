@@ -29,8 +29,12 @@ function fileClock(raw) {
   const clock = clockOf(raw);
   if (!clock || clock.unknown || !(raw.info.transcript_head?.lines > 0)) return clock;
   const { events, startedAt } = clockFor(raw);
-  const headTo = headGap(events, startedAt); // the first live line
-  return headTo === null ? clock : { ...clock, headTo };
+  const first = headGap(events, startedAt); // the first live line
+  if (first === null) return clock;
+  // A clip or a summary names that line by its whole second, unless an opening line begins in the same second.
+  const second = Math.floor(first);
+  const shared = events.some((e) => e?.filled && (e.start - startedAt) / 1000 >= second && (e.start - startedAt) / 1000 < first);
+  return { ...clock, headTo: shared ? first : second };
 }
 
 function clockOf(raw) {

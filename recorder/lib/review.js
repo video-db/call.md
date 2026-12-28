@@ -33,6 +33,7 @@ const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
 const ProgressDisplay = require('./progress-display');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
+const MIX = require('./mix');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
 const { SERVERS } = require('./release');
 const { safeUrl, playerHosts, playerLink, pageStream } = require('./player');
@@ -46,6 +47,7 @@ const COACH_WAIT_MS = 10 * 60 * 1000;
 const VIDEO_WAIT_MS = 15 * 60 * 1000; // the page looks this long for the mixed recording to be saved as a video (for "Ask ChatGPT")
 const DELIVERY_WAIT_MS = 26 * 60 * 60 * 1000; // a recording file sent from this computer: the capture program keeps trying for a day
 const CLOCK_SKEW_MS = 60 * 1000;
+const PART_SEC = 2; // a part of the call this short is not said to be missing
 const MUTE_SLACK_SEC = 2; // a side unmuted for no longer than this in all counts as muted throughout: a mute chosen before the call lands just after its start
 
 const SPEAKER = { me: 'You', them: 'Them' };
@@ -384,6 +386,18 @@ function missingSound(events, stretches, spanSec, platform) {
   return platform === 'win32' ? "Your microphone isn't in this recording." : "One side's sound isn't in this recording.";
 }
 
+/**
+ * Whether the recording lacks a part of the call: the capture ended during it and ran again, which leaves a file for
+ * each run, and one of them is sent (delivery.js). A run in which nothing was recorded, muted or paused, is no loss.
+ * sent: the run the recording is, null when that isn't known (calls from before 2.3.0).
+ */
+function runsOf(exp, events, startedAt, endedAt) {
+  const runs = exp.source === 'file' ? MIX.soundByRun(events, startedAt, endedAt) : [];
+  const sent = (exp.recording_id && runs.find((r) => r.recording === exp.recording_id)) || null;
+  const heard = runs.filter((r) => r.sec >= PART_SEC);
+  return { sent, partMissing: sent ? heard.some((r) => r !== sent) : heard.length > 1 };
+}
+
 function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = claudeAppHere(), platform = process.platform } = {}) {
   const info = raw.info || {};
   const events = Array.isArray(raw.events) ? raw.events : [];
@@ -465,8 +479,17 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     const endsAt = ProgressDisplay.shownEndsAt(d, typeof d.ends_at === 'string' ? Date.parse(d.ends_at) : NaN, { saved: true });
     recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(endsAt !== null ? { endsAt } : {}) };
   }
+  const { sent, partMissing } = recording.status === 'ready' ? runsOf(exp, events, startedAt, endedAt) : {};
+  if (partMissing) {
+    recording.partial = true;
+    recording.partMissing = true;
+  }
   if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) {
-    const missing = exp.partial === 'missing_audio_sources' ? missingSound(events, stretches, Math.max(0, (endedAt - startedAt) / 1000), platform) : undefined;
+    // What was muted counts for the part that was sent.
+    const from = sent ? sent.from : 0;
+    const span = Math.max(0, sent ? sent.to - from : (endedAt - startedAt) / 1000);
+    const muted = sent ? stretches.filter((s) => s.to > from).map((s) => ({ ...s, from: Math.max(0, s.from - from), to: s.to - from })).filter((s) => s.from < span) : stretches;
+    const missing = exp.partial === 'missing_audio_sources' ? missingSound(events, muted, span, platform) : undefined;
     if (missing !== null) {
       recording.partial = true;
       recording.partialReason = exp.partial;

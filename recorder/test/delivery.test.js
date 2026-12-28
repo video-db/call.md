@@ -16,7 +16,7 @@ const { FakeCaptureClient, binaryError, tick, until } = require('./helpers');
 const FAST = { commandMs: 100, finishWaitMs: 200, lookEveryMs: 20, tokenEveryMs: 40, shutdownMs: 50, resumeMs: 5, restartMs: 20 };
 
 /** A delivery with its listeners written down. ours: the capture sessions that are this app's meetings. */
-function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing, kept = null, relaunch = false, cap = true } = {}) {
+function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing, kept = null, relaunch = false, cap = true, sound = null } = {}) {
   if (!relaunch) FakeCaptureClient.reset();
   FakeCaptureClient.local = true;
   const seen = { states: [], ready: [], failed: [], logs: [], tokens: 0 };
@@ -31,6 +31,7 @@ function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing, kep
       return () => value;
     },
     knows: (sessionId) => known.has(sessionId),
+    ...(sound ? { sound } : {}),
     onState: (sessionId, job) => seen.states.push([sessionId, job.state, job.percent]),
     onReady: (sessionId, record) => seen.ready.push([sessionId, record]),
     onFailed: (sessionId, reason) => seen.failed.push([sessionId, reason]),
@@ -916,6 +917,61 @@ for (const [order, first] of [['the first', 0], ['the second', 1]]) {
     });
   }
 }
+
+// The first file is the shorter one; true: it has sound, false: nothing was recorded in it, undefined: not known.
+for (const [what, sound, expected] of [
+  ['the longest was muted or paused throughout, the shorter has sound', [true, false], 0],
+  ['both have sound', [true, true], 1],
+  ['neither has sound', [false, false], 1],
+  ['nothing is known of the longest', [true, undefined], 1],
+  ['nothing is known of the shorter one', [undefined, false], 1],
+  ['the call says nothing about its files', null, 1],
+]) {
+  test(`several files, ${what}: ${expected ? 'the longest' : 'the shorter'} is sent, and never both`, async () => {
+    let files;
+    const ctx = twoFiles({ sound: () => sound && new Map(files.map((f, i) => [f.recordingId, sound[i]]).filter(([, has]) => has !== undefined)) });
+    files = ctx.files;
+    closes(ctx.client, files[0], 3);
+    closes(ctx.client, files[1], 22);
+    await until(() => relays(ctx.client).length > 0, 1000, 'the token');
+    await tick(100);
+    assert.deepEqual([...new Set(relays(ctx.client).map((r) => r.recordingId))], [files[expected].recordingId]);
+    said(ctx.client, 'processing-complete', files[expected], { stage: 'complete', result: RESULT });
+    await until(() => ctx.seen.ready.length === 1);
+    assert.equal(ctx.seen.ready[0][1].recording_id, files[expected].recordingId, 'the call remembers which one it was');
+  });
+}
+
+test('several files: the longest is on its way before the call can say that nothing was recorded in it: it stays the one', async () => {
+  let known = null;
+  const ctx = twoFiles({ sound: () => known });
+  closes(ctx.client, ctx.files[0], 3);
+  closes(ctx.client, ctx.files[1], 22);
+  await until(() => relays(ctx.client).length > 0, 1000, 'the token');
+  known = new Map([[ctx.files[0].recordingId, true], [ctx.files[1].recordingId, false]]);
+  await tick(120);
+  assert.deepEqual([...new Set(relays(ctx.client).map((r) => r.recordingId))], [ctx.files[1].recordingId]);
+});
+
+test('several files: the one with sound can not be sent any more: the other one goes', async () => {
+  let files;
+  const ctx = twoFiles({ sound: () => new Map([[files[0].recordingId, true], [files[1].recordingId, false]]) });
+  files = ctx.files;
+  said(ctx.client, 'local-recording-failed', files[0], { stage: 'failed', durationSeconds: 3, retryable: false });
+  closes(ctx.client, files[1], 22);
+  await until(() => relays(ctx.client).length > 0, 1000, 'the token');
+  assert.equal(relays(ctx.client)[0].recordingId, files[1].recordingId);
+});
+
+test('several files: VideoDB already has the one without sound: it is the recording', async () => {
+  let files;
+  const ctx = twoFiles({ sound: () => new Map([[files[0].recordingId, true], [files[1].recordingId, false]]) });
+  files = ctx.files;
+  said(ctx.client, 'processing-complete', files[1], { stage: 'complete', durationSeconds: 22, result: RESULT });
+  await until(() => ctx.seen.ready.length === 1);
+  assert.equal(ctx.seen.ready[0][1].recording_id, files[1].recordingId);
+  assert.deepEqual(relays(ctx.client), []);
+});
 
 test('several files: one is ready before the list could be read: the time limit still ends the wait', async () => {
   const { d, client, files } = twoFiles({ timing: { finishWaitMs: 250 } });

@@ -49,11 +49,13 @@ test('finished work is asked what it made, and that goes too', async t => {
   assert.deepEqual(x.db.asked, ['a-one', 'm-late']);
 });
 
-for (const [what, answers, reason, prepare] of [
+for (const [what, answers, reason, prepare, info] of [
   ['another account is signed in', {}, 'account', x => { x.db.key = 'user-2:1'; }],
   ['nobody is signed in', {}, 'signed_out', x => { x.db.key = null; }],
   ['the collection is not found', { collection: () => { throw status(404); } }, 'failed'],
-  ['the collection is gone or not this account\'s', { collection: () => { throw status(403); } }, 'no_access'],
+  ['the call\'s own account is signed in, and its collection is gone', { collection: () => { throw status(403); } }, 'unmatched'],
+  ['the call names no account, and this one may not read the collection', { collection: () => { throw status(403); } }, 'no_access', null, { media_owner: undefined }],
+  ['VideoDB doesn\'t know the key any more', { collection: () => { throw status(401); } }, 'no_access'],
   ['VideoDB has an error', { collection: () => { throw status(500); } }, 'failed'],
   ['another collection answers', { collection: () => ({ id: 'c-2' }) }, 'unmatched'],
   ['VideoDB does not answer', { collection: () => new Promise(() => {}) }, 'failed', x => { x.rec.t.deleteRequestMs = 50; }],
@@ -63,7 +65,7 @@ for (const [what, answers, reason, prepare] of [
   ['a recording runs', {}, 'busy', x => { x.writes.recordingStarts(); }],
   ['another call names the same recording', {}, 'failed', x => { change(x.beta, { export: { ...READY } }); }],
 ]) test('refused, and nothing changes: ' + what, async t => {
-  const x = await ready(t);
+  const x = await ready(t, info && { info: { shared_page: { id: 'page-1' }, ...info } });
   Object.assign(x.db.answers, answers);
   prepare?.(x);
   assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason });

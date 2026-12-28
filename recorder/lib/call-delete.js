@@ -31,10 +31,12 @@ const PAGE = 'page';
 
 const failed = (code, message = 'The call was not deleted') => Object.assign(new Error(message), { code });
 
+const statusOf = error => Number(error?.response?.status || error?.status || error?.statusCode);
+
 /** A fixed category for the log. An error's own words and codes can hold private data, so neither is ever logged. */
 function failureClass(error) {
   const code = error?.cause?.code || error?.code;
-  const status = Number(error?.response?.status || error?.status || error?.statusCode);
+  const status = statusOf(error);
   if (code === 'EREFUSED') return 'changed';
   if (['auth', 'busy', 'network', 'unknown_media', 'unavailable', 'damaged'].includes(code)) return code;
   if (['timeout', 'ETIMEDOUT', 'ECONNABORTED'].includes(code) || error?.name === 'TimeoutError' || status === 408 || status === 504 ||
@@ -371,7 +373,13 @@ class CallDeletes {
       guard(client.apiKey);
       return answer;
     };
-    if (collection) await ask(() => client.ownCollection(collection));
+    try {
+      if (collection) await ask(() => client.ownCollection(collection));
+    } catch (error) {
+      // The call's own account is signed in, so a "forbidden" says that the collection is gone. Signing in can't help.
+      if (statusOf(error) === 403 && !looked.confirm) throw failed('unknown_media');
+      throw error;
+    }
     // The record names no account. VideoDB doesn't say whose a session is, so what counts is that this account can read
     // the collection and the session, and that the session names the recording that this call names too. It never names
     // one that was mixed from sound files.

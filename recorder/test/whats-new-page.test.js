@@ -446,7 +446,7 @@ test('app.js Help menu, Replay guide, dot clearing, empty page, shared #edu-spot
   assert.ok(app.invoked.some(([, m]) => m.type === 'education-replay'));
   assert.equal(app.byId.get('get-started').hidden, false, 'checklist reopens after replay');
 
-  // What's new clears dot, renders highlights, All changes, and zero <a> elements.
+  // What's new clears dot, renders highlights, the notes, the release notes, and zero <a> elements.
   await app.byId.get('nav-help').click();
   await app.byId.get('help-whats-new').click();
   await new Promise((r) => setImmediate(r));
@@ -455,7 +455,8 @@ test('app.js Help menu, Replay guide, dot clearing, empty page, shared #edu-spot
   assert.equal(app.byId.get('back').hidden, false, 'back arrow shown on What’s new');
   assert.equal(app.byId.get('wn-heading').textContent, 'What’s new in 2.3.0');
   assert.equal(app.byId.get('content').querySelectorAll('a').length, 0, 'no underlined link tags');
-  assert.match(app.byId.get('content').textContent, /All changes in 2\.3\.0/);
+  assert.match(app.byId.get('content').textContent, /Also in 2\.3\.0.*Faster startup after sleep\..*Release notes/s);
+  assert.doesNotMatch(app.byId.get('content').textContent, /All changes in/, 'the notes are only a few of the changes');
   assert.match(app.byId.get('content').textContent, /Link stripped\. See Call\.md\./);
 
   // Missing target on Calls shows one-line note with #edu-spot hidden.

@@ -174,6 +174,23 @@ test('a runner rejects non-temp paths, including links and missing descendants',
   }
 });
 
+test('a file another process makes during the check is not taken for a dangling link', (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'made-')), 'app.lock');
+  const real = fs.realpathSync;
+  let made = false;
+  t.mock.method(fs, 'realpathSync', (target, ...rest) => {
+    try {
+      return real(target, ...rest);
+    } catch (error) {
+      if (target === file && !made) fs.writeFileSync(file, '');
+      made ||= target === file;
+      throw error;
+    }
+  });
+  assert.equal(P.userPath(file), file);
+  assert.ok(made);
+});
+
 test('a logs link cannot take a fixture outside its data tree into the parent of temp', () => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'app-'));
   fs.symlinkSync(path.dirname(os.tmpdir()), path.join(data, 'logs'), 'junction');

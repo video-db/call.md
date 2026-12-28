@@ -261,7 +261,9 @@ test('a loss is noted with when the other side was surely transcribed: not befor
   await until(() => c.m.transcribing.them && c.m.heard.them.length === 2, 500, 'on again');
   assert.ok(c.m.heard.them[0].to <= off && c.m.heard.them[1].from >= off + 5);
   // Both are lost, the other side a moment later.
-  const at = Date.now();
+  // Counted from when it was heard again, and surely past: taken from the clock, it could be the same moment.
+  const at = c.m.heard.them[1].from + 5;
+  await until(() => Date.now() > at, 500, 'a later moment');
   c.rec.liveAway(c.m, 'me', at);
   c.m.away.me.from -= 8000;
   c.rec.liveAway(c.m, 'them', at - 1);

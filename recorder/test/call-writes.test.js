@@ -402,11 +402,15 @@ test('Action items ticked while the thread works on their call are all saved, in
   assert.deepEqual(await tick('four', true), { ok: false, message: 'This action item is no longer in the summary.' });
 });
 
-test('An update waits for this launch\'s own call that cannot be saved, not for an old one that the disk or its record refuses', async t => {
-  const { writes, flags } = await app(t, { fakes: { hold: ['info.json'] } });
+test('An update waits for this launch\'s own call that cannot be saved, not for an old one that the disk or its record refuses: that one stays as it is, and the next launch tries it again', async t => {
+  const { writes, flags, data } = await app(t, { fakes: { hold: ['info.json'] } });
   const old = record(A), own = record(B), broken = record(C);
   const refuse = () => { Atomics.store(flags, 2, 1e6); Atomics.store(flags, 1, 1); };
   const page = { exported: { status: 'pending' }, page: true };
+  const onDisk = call => fs.readdirSync(call.dir).sort().map(name => [name, fs.readFileSync(call.file(name), 'utf8')]);
+  abandon(old);
+  abandon(broken);
+  const before = onDisk(old);
   refuse();
   await assert.rejects(writes.run('recover', { ...old.job, ...page }, { waitMs: 60 }), { code: 'EBUSY' });
   assert.deepEqual(writes.stuckCalls(), []);
@@ -417,7 +421,8 @@ test('An update waits for this launch\'s own call that cannot be saved, not for 
   assert.deepEqual(writes.stuckCalls(), []);
   const { capture_session_id, started_at, ...rest } = broken.read();
   fs.writeFileSync(broken.file('info.json'), JSON.stringify(rest));
-  await assert.rejects(writes.run('recover', { ...broken.job, session: null, started: null, ...page }), { code: 'EDAMAGED' });
+  const damaged = { ...broken.job, session: null, started: null, ...page }, brokenBefore = onDisk(broken);
+  await assert.rejects(writes.run('recover', damaged), { code: 'EDAMAGED' });
   assert.deepEqual(writes.stuckCalls(), []);
   // Still trying when Call.md quits: also not held.
   refuse();
@@ -426,6 +431,15 @@ test('An update waits for this launch\'s own call that cannot be saved, not for 
   await writes.close();
   await trying;
   assert.deepEqual(writes.stuckCalls(), []);
+  assert.deepEqual(onDisk(old), before);
+
+  const next = new CallWrites({ dataDir: data, log() {}, timing: FAST });
+  t.after(() => next.close(5000));
+  await next.start();
+  assert.equal((await next.run('recover', { ...old.job, ...page })).info.status, 'processing');
+  await assert.rejects(next.run('recover', damaged), { code: 'EDAMAGED' });
+  assert.deepEqual(onDisk(broken), brokenBefore);
+  assert.deepEqual(next.stuckCalls(), []);
 });
 
 test('An update waits for an old call whose recovery a thread got stuck in, after a try that was refused too', async t => {

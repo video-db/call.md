@@ -155,7 +155,7 @@ for (const [platform, name] of [['win32', 'auth.enc'], ['darwin', 'auth.enc'], [
     assert.equal(hold.refused(), 3);
     assert.deepEqual(lines, []);
     // Held longer: nobody is signed in for now, and it isn't remembered. Later looks don't wait, and it is logged once.
-    hold = holdReads(t, file);
+    hold = holdReads(t, file, { code: { win32: 'UNKNOWN', darwin: 'EIO', linux: 'EBUSY' }[platform] });
     c = make();
     assert.equal(c.load(), null);
     assert.equal(c.unreadable(), true);

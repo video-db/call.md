@@ -80,7 +80,7 @@ function savedValue({ file, box, memory, log, what }) {
         unreadable = !cache;
       } catch (error) {
         const missing = error?.code === 'ENOENT';
-        const again = store.TRANSIENT_IO.has(error?.code);
+        const again = store.refusedRead(error);
         unreadable = !missing;
         if (!missing && !held) log('warn', `the saved ${what} could not be read`, { error: String((error && error.message) || error).slice(0, 200) });
         held = again;

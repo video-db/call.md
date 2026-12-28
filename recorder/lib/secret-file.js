@@ -71,7 +71,7 @@ function loadKey(file) {
     const key = fs.readFileSync(userPath(file));
     return isKey(key) ? key : null;
   } catch (error) {
-    if (store.TRANSIENT_IO.has(error.code)) throw error;
+    if (store.refusedRead(error)) throw error;
     return null;
   }
 }

@@ -82,7 +82,7 @@ function harness({ saves = true, configured = false, agent = 'claude', sync = {}
     store: {
       readJson: (file, fallback) => (file in files ? JSON.parse(files[file]) : fallback),
       READ_BUSY,
-      readJsonHeld: (file) => (fake.held === file ? READ_BUSY : file in files ? JSON.parse(files[file]) : null),
+      readJsonHeld: (file, { tries } = {}) => ((fake.tries ||= []).push(tries), fake.held === file ? READ_BUSY : file in files ? JSON.parse(files[file]) : null),
       writeJson: (file, doc) => { if (fake.saveFails) throw new Error('disk full'); files[file] = JSON.stringify(doc); },
     },
     L: { upcoming: 'upcoming.json' },
@@ -791,10 +791,12 @@ test('while another program holds reminders.json, handled reminders are kept and
   const before = doc();
   assert.deepEqual(before.skipped, ['r1']);
   fake.held = file;
+  fake.tries = [];
   h.context.markHandled('other', true);
   assert.deepEqual(doc(), before, 'nothing is written over it');
   h.context.checkReminders();
   assert.equal(h.context.questions.get('reminder'), undefined);
+  assert.deepEqual(fake.tries, [5, 1], 'the regular check, which also runs during a call, never waits');
   fake.held = null;
   h.context.checkReminders();
   assert.equal(h.context.questions.get('reminder'), undefined, 'still handled');

@@ -6557,9 +6557,10 @@ function stopAgentRuns(why) {
 }
 
 // A reminder is handled per occurrence (id@start) as soon as it appears. Explicit skips stay keyed by event id.
-function loadReminders(events) {
+function loadReminders(events, { tries = 1 } = {}) {
   const file = path.join(DATA, 'reminders.json');
-  const raw = store.readJsonHeld(file);
+  // One look only: this runs every few seconds, also during a call, and must not keep Mute, Pause or Stop waiting.
+  const raw = store.readJsonHeld(file, { tries });
   // held: another program has the file just now. Nothing may be written over it, and no reminder shows on a guess.
   if (!raw || typeof raw !== 'object') return { handled: {}, skipped: [], skippedAt: {}, held: raw === store.READ_BUSY };
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
@@ -6638,7 +6639,7 @@ function markHandled(target, skip = false) {
   const hasUpcoming = Boolean(doc && (Array.isArray(doc) || Array.isArray(doc.events)));
   const known = hasUpcoming ? S.normalizeUpcoming(doc, 0) : [];
   const byId = new Map(known.map((e) => [e.id, e]));
-  const { handled, skippedAt, held } = loadReminders(hasUpcoming ? known : undefined);
+  const { handled, skippedAt, held } = loadReminders(hasUpcoming ? known : undefined, { tries: 5 }); // a click or a shown reminder: worth a moment
   if (held) return; // it may show once more; the ones handled before stay handled
   let id = null;
   let occ = null;

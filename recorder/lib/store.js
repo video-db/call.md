@@ -214,15 +214,19 @@ function readJson(file, fallback = null, busy = fallback) {
   }
 }
 
+/** The file is there but the system refuses to read it, for whatever reason (Windows gives some holds the code UNKNOWN). */
+const refusedRead = (error) => Boolean(error?.syscall) && error.code !== 'ENOENT';
+
 /**
  * A file that decides a later write: read again for a moment while another program holds it. READ_BUSY when it is still
- * held then, so the caller doesn't take it for an empty one; null when it is missing or damaged.
+ * held then, or can't be read for any other reason, so the caller doesn't take it for an empty one; null when it is
+ * missing or damaged.
  */
 function readJsonHeld(file, { tries } = {}) {
   try {
     return retrying(() => readJsonStrict(file), { tries });
   } catch (error) {
-    return TRANSIENT_IO.has(error?.code) ? READ_BUSY : null;
+    return refusedRead(error) ? READ_BUSY : null;
   }
 }
 
@@ -345,6 +349,7 @@ module.exports = {
   NOT_OURS,
   ensureDir,
   retrying,
+  refusedRead,
   readJsonHeld,
   renameRetrying,
   sleepSync,

@@ -15,7 +15,7 @@ function holdReads(t, file, { times = Infinity, code = 'EBUSY' } = {}) {
     if (left > 0 && String(target) === String(file)) {
       left -= 1;
       refused += 1;
-      throw Object.assign(new Error(`${code}: resource busy or locked`), { code });
+      throw Object.assign(new Error(`${code}: resource busy or locked`), { code, syscall: 'open' });
     }
     return read(target, ...rest);
   };

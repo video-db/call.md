@@ -102,6 +102,10 @@ test('a tick never erases the others while another program holds the file', (t) 
   assert.deepEqual(saved(), ['one', 'two', 'three']);
   // Held longer: not saved, said so, and the file is as it was. Unticking too.
   const before = read(file, 'utf8');
+  hold = holdReads(t, file, { code: 'UNKNOWN' }); // as Windows says at times
+  assert.deepEqual(D.setTick('', id, 'three', false), { ok: false });
+  assert.equal(hold.refused(), 1, 'an error that repeating rarely mends: said at once');
+  hold.release();
   hold = holdReads(t, file);
   assert.deepEqual(D.setTick('', id, 'three', false), { ok: false });
   assert.equal(read(file, 'utf8'), before);

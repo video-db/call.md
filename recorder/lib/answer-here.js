@@ -98,7 +98,7 @@ function consentText(id = 'codex', { ownSettings = false, platform = process.pla
     const where = ownSettings ? `Your Claude Code settings for a provider, proxy or key helper aren't used here, so w${goes}` : `W${goes}`;
     return `Claude Code can read only this call's folder on your computer. ${where} It can't change anything.`;
   }
-  const reads = AGENTS.codex.folderOnlyOn.includes(platform) ? `${w.program} can read this call's folder and none of your other files.` : `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes.`;
+  const reads = AGENTS.codex.folderOnlyOn.includes(platform) ? `${w.program} can read this call's folder and none of your other files, except your own instructions for Codex (AGENTS.md).` : `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes.`;
   return `${reads} What it reads goes to ${w.company} under your ${w.account} account. It can't change anything.`;
 }
 

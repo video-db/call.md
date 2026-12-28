@@ -26,6 +26,7 @@ const { EventEmitter } = require('events');
 const { spawn: spawnProcess, execFile } = require('child_process');
 const { findProgram, searchFolders } = require('./agent-programs');
 const localAgents = require('./local-agents');
+const { parseToml } = require('./codex-mcp');
 
 const CLAUDE_ALLOWED = false;
 const CODEX_ADAPTER = path.join(__dirname, '..', 'vendor', 'codex-acp', 'codex-acp.mjs');
@@ -84,32 +85,46 @@ function lookUpShortPath(file, run = execFile) {
  * config.toml (mail, chat, calendars), so a crafted transcript can't steer it into one. Each server is named: Codex
  * keeps a table it is given to replace, and fails on a name it doesn't define.
  */
-function quietCodexConfig({ env = process.env, home = P.userHome(env), read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
-  let text = '';
+const quietCodexConfig = (servers = []) => ({ features: { apps: false, plugins: false }, mcp_servers: Object.fromEntries(servers.map((n) => [n, { enabled: false }])) });
+
+/**
+ * The MCP servers the person's config.toml defines: { names, clear }. clear: false when the file can't be read or
+ * understood, so a server may be missing: with the folder limit on, ask() then sends nothing (a server left on works
+ * outside the limit).
+ */
+function codexServers({ env = process.env, home = P.userHome(env), read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
+  let text;
   try {
     text = read(P.userPath(path.join((env && env.CODEX_HOME) || path.join(home, '.codex'), 'config.toml'), env));
-  } catch {
-    // no config: nothing of the person's to turn off
+  } catch (error) {
+    return { names: [], clear: !(error && error.code && error.code !== 'ENOENT') }; // no config: nothing to turn off
   }
-  return { features: { apps: false, plugins: false }, mcp_servers: Object.fromEntries(mcpServerNames(text).map((n) => [n, { enabled: false }])) };
+  return mcpServerNames(text);
 }
-/** The MCP servers a config.toml defines: [mcp_servers.<name>] tables, and keys of an [mcp_servers] table. */
+let lastConfig = null; // { text, names }: Settings asks often, and the file seldom changes
 function mcpServerNames(text) {
+  const toml = String(text || '').replace(/^\ufeff/, '');
+  if (!/mcp_servers|\\/.test(toml)) return { names: [], clear: true }; // (a backslash: the key may be written with escapes)
+  if (lastConfig && lastConfig.text === toml) return { names: lastConfig.names, clear: true };
+  try {
+    const servers = parseToml(toml).mcp_servers;
+    if (servers !== undefined && (!servers || typeof servers !== 'object' || Array.isArray(servers))) return { names: [], clear: false };
+    lastConfig = { text: toml, names: Object.keys(servers || {}) };
+    return { names: lastConfig.names, clear: true };
+  } catch {
+    return { names: serverHeaders(toml), clear: false };
+  }
+}
+/** The same from the lines alone, for a file the parser refuses: [mcp_servers.<name>] tables, and keys of [mcp_servers]. */
+function serverHeaders(text) {
   const names = new Set();
   const key = String.raw`(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))`;
   let inTable = false;
-  for (const line of String(text || '').split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     const header = line.match(/^\s*\[\s*([^\]]*?)\s*\]\s*(#.*)?$/);
-    if (header) {
-      inTable = /^mcp_servers$/.test(header[1]);
-      const m = header[1].match(new RegExp(`^mcp_servers\\s*\\.\\s*${key}`));
-      if (m) names.add(m[1] ?? m[2] ?? m[3]);
-      continue;
-    }
-    if (inTable) {
-      const m = line.match(new RegExp(`^\\s*${key}\\s*=`));
-      if (m) names.add(m[1] ?? m[2] ?? m[3]);
-    }
+    if (header) inTable = /^mcp_servers$/.test(header[1]);
+    const m = header ? header[1].match(new RegExp(`^mcp_servers\\s*\\.\\s*${key}`)) : inTable && line.match(new RegExp(`^\\s*${key}\\s*=`));
+    if (m) names.add(m[1] ?? m[2] ?? m[3]);
   }
   return [...names];
 }
@@ -118,21 +133,27 @@ function mcpServerNames(text) {
  * What Codex is started with so that it can read only its working folder (a call's, or a summary's empty one): a
  * permissions profile of Call.md's own as the mode it starts in. Only start arguments give one: Codex ignores a profile
  * that comes with the session (CODEX_CONFIG). lib/acp-host.js adds them; ask() sends nothing unless the mode is on.
- *   deny          the system's temporary folders, open to Codex otherwise. With a refused path in the profile, Codex also
+ *   deny          the folders for temporary files, open to Codex otherwise. With a refused path in the profile, Codex also
  *                 keeps a command inside the limit that the person's own rules (~/.codex/rules) allow anywhere.
  *   never         no way out by asking: otherwise a reviewer set in the person's config could approve one.
  *   its own file  Codex starts itself again inside the limit on Linux.
  *   profile       a new name at each start (adapterFor): Codex would add what the person's config has under the same one.
+ *   the rest      what else of the person's would run beside the limit (servers, hooks, the notify program) or go along with
+ *                 the question (memories, instructions, skill names, AGENTS.md on the way to the folder, the environment).
+ *                 ~/.codex/AGENTS.md still goes along: Codex has no setting for it.
+ * Hooks, memories and skills have to be off in the session too (FOLDER_SESSION).
  */
 const folderMode = (profile) => `permission-profile:${profile}`;
-function folderOnlyArgs(file, profile, { realpath = fs.realpathSync } = {}) {
+const FOLDER_SESSION = Object.freeze({ features: Object.freeze({ hooks: false, memories: false }), skills: Object.freeze({ include_instructions: false }) });
+const VAR_TMP = Object.freeze({ darwin: '/private/var/tmp', linux: '/var/tmp' });
+function folderOnlyArgs(file, profile, { servers = [], platform = process.platform, realpath = fs.realpathSync } = {}) {
   let own = file;
   try {
     own = realpath(file);
   } catch {
     // as found
   }
-  const rules = [[':minimal', 'read'], [own, 'read'], [':tmpdir', 'deny'], [':slash_tmp', 'deny']].map(([where, access]) => `${JSON.stringify(where)}="${access}"`);
+  const rules = [[':minimal', 'read'], [own, 'read'], [':tmpdir', 'deny'], [':slash_tmp', 'deny'], ...(VAR_TMP[platform] ? [[VAR_TMP[platform], 'deny']] : [])].map(([where, access]) => `${JSON.stringify(where)}="${access}"`);
   return [
     `default_permissions="${profile}"`,
     `permissions.${profile}.filesystem={${rules.join(',')},":workspace_roots"={"."="read"}}`,
@@ -140,12 +161,21 @@ function folderOnlyArgs(file, profile, { realpath = fs.realpathSync } = {}) {
     'approval_policy="never"',
     'approvals_reviewer="user"',
     'web_search="disabled"',
+    ...(servers.length ? [`mcp_servers={${servers.map((n) => `${JSON.stringify(n)}={enabled=false}`).join(',')}}`] : []),
+    'features.hooks=false',
+    'features.memories=false',
+    'notify=[]',
+    'skills.include_instructions=false',
+    'developer_instructions=""',
+    'project_doc_max_bytes=0',
+    'shell_environment_policy.inherit="core"',
   ].flatMap((setting) => ['-c', setting]);
 }
 
 /**
- * How to start an agent's adapter: { id, name, module, env, mode } (a Node module, run by lib/acp-host.js; mode: the one
- * the agent has to start in) or { id, reason } when it can't be used here.
+ * How to start an agent's adapter: { id, name, module, env, mode, unclear } (a Node module, run by lib/acp-host.js; mode:
+ * the one the agent has to start in; unclear: the person's config.toml can't be read or understood) or { id, reason }
+ * when it can't be used here.
  */
 function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig, realpath, folderOnly = localAgents.AGENTS.codex.folderOnlyOn.includes(platform) } = {}) {
   const a = AGENTS.find((x) => x.id === id);
@@ -171,13 +201,15 @@ function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome
   // ownTools: the person's own connectors stay on (the meetings job reads their calendar through one); an answer
   // about a call has them off.
   if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file } };
-  const config = quietCodexConfig({ env, home, ...(readConfig ? { read: readConfig } : {}) });
-  const base = { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config) };
-  if (!folderOnly) return { id, name: a.name, namesMessages: true, module: adapter, env: base };
+  const { names, clear } = codexServers({ env, home, ...(readConfig ? { read: readConfig } : {}) });
+  const agent = { id, name: a.name, namesMessages: true, module: adapter };
+  const config = quietCodexConfig(names);
+  if (!folderOnly) return { ...agent, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config) } };
   const profile = `callmd-${crypto.randomBytes(6).toString('hex')}`;
-  const start = JSON.stringify(folderOnlyArgs(file, profile, { realpath }));
+  const start = JSON.stringify(folderOnlyArgs(file, profile, { servers: names, platform, realpath }));
+  const session = JSON.stringify({ ...config, ...FOLDER_SESSION, features: { ...config.features, ...FOLDER_SESSION.features } });
   // INITIAL_AGENT_MODE empty: one in the person's environment would start the adapter in another mode.
-  return { id, name: a.name, namesMessages: true, module: adapter, mode: folderMode(profile), env: { ...base, CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
+  return { ...agent, ...(clear ? {} : { unclear: true }), mode: folderMode(profile), env: { CODEX_PATH: file, CODEX_CONFIG: session, CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
 }
 
 /**
@@ -333,6 +365,19 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
   if (running) return Promise.resolve({ ok: false, reason: 'busy' });
   if (recording()) return Promise.resolve({ ok: false, reason: 'recording' }); // never during a call
   if (typeof folder !== 'string' || !path.isAbsolute(folder)) return Promise.resolve({ ok: false, reason: 'failed' });
+  if (agent.unclear) {
+    log('warn', "Codex's config.toml could not be read or understood: nothing was sent");
+    return Promise.resolve({ ok: false, reason: 'failed' });
+  }
+  if (agent.mode) {
+    // The folder's real path: reached through a link (the calls folder on another drive), Codex would refuse itself its own
+    // way there.
+    try {
+      folder = fs.realpathSync(P.userPath(folder, env));
+    } catch {
+      return Promise.resolve({ ok: false, reason: 'failed' });
+    }
+  }
   running = true;
   return new Promise((resolve) => {
     let child;
@@ -563,4 +608,4 @@ function agents(opts = {}) {
   });
 }
 
-module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, folderOnlyArgs, folderMode, mcpServerNames, lookUpShortPath, onPathChecked, hostError };
+module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, codexServers, folderOnlyArgs, folderMode, mcpServerNames, lookUpShortPath, onPathChecked, hostError };

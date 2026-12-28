@@ -63,15 +63,13 @@ test('every reason the checks can give has a line, and none shows the reason its
   const source = fs.readFileSync(path.join(__dirname, '../lib/delete-checks.js'), 'utf8');
   const reasons = [...source.slice(0, source.indexOf('*/')).matchAll(/^ \*   (\w+) {2,}\S/gm)].map(found => found[1]);
   assert.deepEqual(reasons, ['busy', 'other', 'waiting', 'drive', 'unmatched', 'signed_out', 'account', 'no_access', 'unavailable', 'files', 'gone', 'failed']);
-  for (const reason of [...reasons, 'restart', undefined, 'constructor', '/Users/name']) {
+  for (const reason of [...reasons, undefined, 'constructor', '/Users/name']) {
     const line = Words.refused(reason, 'darwin');
     assert.match(line, /^[A-Z].*\.$/);
     assert.ok(!line.includes('/Users'));
   }
   assert.deepEqual(reasons.filter(reason => Words.refused(reason) === Words.FAILED), ['gone', 'failed']);
   assert.equal(Words.refused('waiting', 'linux'), 'Part of this call’s recording is still on this computer and not in VideoDB, so it can’t be deleted.');
-  assert.equal(Words.refused('restart', 'darwin'), 'Delete isn’t available. Restart your Mac.');
-  assert.equal(Words.refused('restart', 'win32'), 'Delete isn’t available. Restart your computer.');
 });
 
 test('nothing says that everything is gone', () => {

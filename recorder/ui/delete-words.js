@@ -45,7 +45,6 @@
 
   /** The notice for a Delete that was refused. A reason nobody has words for gets the general line. */
   function refused(reason, platform) {
-    if (reason === 'restart') return `Delete isn’t available. Restart your ${platform === 'darwin' ? 'Mac' : 'computer'}.`;
     const line = Object.hasOwn(REFUSED, reason) ? REFUSED[reason] : FAILED;
     return typeof line === 'function' ? line(platform) : line;
   }

@@ -1646,7 +1646,8 @@ test('a stop that cannot write its files still ends idle, and the next launch fi
   assert.equal(ctx.rec.m, null);
   assert.deepEqual(store.readJson(path.join(ctx.dataDir, 'current.json')), {});
   assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'recording', 'left for the next launch to finish');
-  assert.equal(flashed(ctx, /could not be saved/).length, 1);
+  await until(() => flashed(ctx, /couldn't be saved/).length, 20_000, 'the message'); // Windows calls a folder in the way held, so it is tried longer
+  assert.equal(flashed(ctx, /couldn't be saved/).length, 1);
   assert.equal(ctx.rec.start({}).ok, true, 'a new recording can start');
   await ctx.rec.startPromise;
   await ctx.rec.shutdown();
@@ -1984,7 +1985,7 @@ test('Stop and Quit leave in time while a disk operation never returns, and noth
   await until(() => writes.stuckCalls().length, 3000, 'given up');
   assert.deepEqual(ctx.rec.stuckCalls(), [m.id], 'an update waits for it');
   assert.ok(!ctx.rec.notReady().includes(m.id), 'waiting for it would never end');
-  await until(() => flashed(ctx, /could not be saved/).length, 1000, 'the person is told');
+  await until(() => flashed(ctx, /couldn't be saved/).length, 1000, 'the person is told');
   const quitting = performance.now();
   await ctx.rec.shutdown({ deadline: quitting + 4000 });
   assert.ok(performance.now() - quitting < 4500);

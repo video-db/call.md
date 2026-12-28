@@ -751,7 +751,7 @@ for (const later of ['in the same session', 'in the same session, with its video
       const tries = held.mock.callCount();
       const closing = performance.now();
       await first.rec.shutdown();
-      assert.ok(performance.now() - closing < 1000, 'Quit is not held up');
+      assert.ok(performance.now() - closing < (atQuit ? 1000 : 2500), 'Quit tries it until its own time is up, and not longer');
       if (!atQuit) assert.ok(held.mock.callCount() > tries, 'one more try');
       held.mock.restore();
       const kept = eventsIn(m.dir).filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t);
@@ -794,7 +794,7 @@ for (const later of ['in the same session', 'in the same session, with its video
     assert.equal(infoOf(m.dir).export.video_id, 'm-held');
     await tick(50);
     const order = eventsIn(m.dir).map((e) => e.t).filter((kind) => ['muted', 'ended', 'exported'].includes(kind));
-    assert.deepEqual(order, [...(later === 'at the next launch' ? [] : ['muted']), 'ended', 'exported'], 'the recording comes last, each once');
+    assert.deepEqual(order, ['muted', 'ended', 'exported'], 'the recording comes last, each once');
   });
 }
 

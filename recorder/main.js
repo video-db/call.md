@@ -5709,14 +5709,23 @@ function guideSignIn(reason = null) {
   showSetup();
 }
 
-/** The saved sign-in was only held by another program at launch: once it can be read, setup's card moves on by itself. */
+/**
+ * The saved sign-in was only held by another program at launch: once it can be read, everything follows as after signing
+ * in (what waited for it is sent, the menu, the window, Settings and setup's card), but it is no new sign-in to report.
+ */
 function watchHeldSignIn() {
   if (!credentials.held()) return;
   const timer = setInterval(() => {
     const { signedIn } = auth.status(); // looks at the file again
     if (credentials.held()) return;
     clearInterval(timer);
-    if (signedIn) refreshSetup();
+    if (!signedIn) return;
+    recorder.signedIn();
+    recorder.publish();
+    refreshTray(true);
+    settingsChanged(); // the window, Settings and setup's card
+    connectAfterSignIn();
+    setUserProperties();
   }, 2000);
   timer.unref();
 }

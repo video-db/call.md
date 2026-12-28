@@ -170,16 +170,18 @@ for (const [platform, name] of [['win32', 'auth.enc'], ['darwin', 'auth.enc'], [
   });
 }
 
-test('a sign-in held at launch: the "Sign in again" card moves on by itself once the file is free', (t) => {
+test('a sign-in held at launch: once the file is free, all that follows a sign-in happens by itself', (t) => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const dir = tmp();
   const make = () => savedSignIns({ platform: 'win32', safeStorage: windowsStorage(), dataDir: dir }).credentials;
   make().save(SIGN_IN);
   const watch = (credentials) => {
-    const seen = { timers: [], cleared: [], refreshed: 0 };
+    const seen = { timers: [], cleared: [], did: [] };
+    const did = (name) => () => { seen.did.push(name); };
     const context = vm.createContext({
       credentials, auth: { status: () => ({ signedIn: Boolean(credentials.load()) }) },
-      refreshSetup: () => { seen.refreshed += 1; },
+      recorder: { signedIn: did('waiting pages and recordings'), publish: did('controls') }, refreshTray: did('menu'),
+      settingsChanged: did('window, Settings, setup'), connectAfterSignIn: did('library'), setUserProperties: did('properties'),
       setInterval: (fn) => { seen.timers.push(fn); return { unref() {} }; }, clearInterval: (timer) => seen.cleared.push(timer),
     });
     vm.runInContext(`${main.match(/function watchHeldSignIn\(\) \{[\s\S]*?\n\}/)[0]}\nwatchHeldSignIn();`, context);
@@ -190,10 +192,10 @@ test('a sign-in held at launch: the "Sign in again" card moves on by itself once
   assert.equal(c.unreadable(), true);
   const seen = watch(c);
   seen.timers[0]();
-  assert.deepEqual([seen.refreshed, seen.cleared.length], [0, 0], 'still held: it looks again');
+  assert.deepEqual([seen.did, seen.cleared.length], [[], 0], 'still held: it looks again');
   hold.release();
   seen.timers[0]();
-  assert.deepEqual([seen.refreshed, seen.cleared.length], [1, 1]);
+  assert.deepEqual([seen.did, seen.cleared.length], [['waiting pages and recordings', 'controls', 'menu', 'window, Settings, setup', 'library', 'properties'], 1]);
   // Damaged for good: the person signs in again, and nothing is watched.
   fs.writeFileSync(path.join(dir, 'auth.enc'), 'damaged');
   const damaged = make();

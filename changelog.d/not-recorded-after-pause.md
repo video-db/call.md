@@ -1,0 +1,1 @@
+- **Windows:** No false “not being recorded” message after a long pause

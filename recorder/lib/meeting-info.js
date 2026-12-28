@@ -50,11 +50,11 @@ function patch(current, before, after, top = true) {
   return out;
 }
 
-function publish(c, file, raw, next, intent) {
+function publish(c, file, raw, next, intent, soon) {
   const data = JSON.stringify(next, null, 2) + '\n';
   const unchanged = () => { if (raw === null ? stat(file) : fs.readFileSync(file, 'utf8') !== raw) fail(); };
   unchanged();
-  if (data !== raw) gate.replace(c, file, data, unchanged, intent);
+  if (data !== raw) gate.replace(c, file, data, unchanged, intent, soon);
   return remember(file, next, data);
 }
 
@@ -72,7 +72,8 @@ function commit(file, value, { base = value, requires = [], strict = false, cont
     if (!raw || (strict && raw !== saved.raw)) fail();
     for (const key of [...captureKeys, ...requires]) if (!equal(before[key], current[key])) fail();
     const merged = patch(current, before, after);
-    publish(c, file, raw, merged, intent);
+    // Without a context this is a save on the main thread. One made before a request goes out waits for the drive there too.
+    publish(c, file, raw, merged, intent, !context && !intent);
     for (const key of Object.keys(value)) if (!Object.hasOwn(merged, key)) delete value[key];
     Object.assign(value, merged);
     reads.set(value, reads.get(merged));

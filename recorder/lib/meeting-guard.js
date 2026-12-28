@@ -243,12 +243,12 @@ function flush(dir) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-function move(dir, to, expected) {
+function move(dir, to, expected, soon) {
   if (stat(to) || fingerprint(dir) !== expected) fail();
   try { fs.renameSync(dir, to); }
   catch (error) { if (stat(dir) || !stat(to)) throw error; }
   if (stat(dir) || fingerprint(to) !== expected) fail();
-  flush(path.dirname(to));
+  if (!soon) flush(path.dirname(to));
 }
 
 function stages(c) {
@@ -266,14 +266,14 @@ function leftovers(ids) {
 const finished = new Set();
 const files = names => withoutCompanions(names).filter(name => name !== 'payload' && name !== 'control');
 /** Removes a save's folder. folder, control: their identities a moment ago, so one that was swapped in is left alone. */
-function retire(c, dir, { owner, nonce }, folder, control) {
+function retire(c, dir, { owner, nonce }, folder, control, soon) {
   if (fingerprint(dir) !== folder || identify(stat(path.join(dir, 'control'))) !== control || files(fs.readdirSync(dir)).length) fail();
   const payload = path.join(dir, 'payload'), saved = stat(payload);
   if (saved && !isOrdinary(saved)) fail();
   if (saved) fs.unlinkSync(payload);
   const retired = path.join(path.dirname(dir), '.callmd-retired-' + c.key + '-' + nonce);
   unremoved.add(retired); // also when the move reports an error it didn't have
-  move(dir, retired, folder);
+  move(dir, retired, folder, soon);
   clear(retired);
   finished.delete(owner);
 }
@@ -336,14 +336,14 @@ function landed(error, intent, through) {
   if (intent) throw Object.assign(new Error('Not sure that it was saved', { cause: error }), { code: 'EUNSURE' });
 }
 
-function replacePlainly(c, file, data, before, intent) {
+function replacePlainly(c, file, data, before, intent, soon) {
   const temp = tempName(c, path.dirname(file));
   try {
     // Nothing of the call is written before the folder is checked once more with the file open in it.
     const fd = fs.openSync(temp, 'wx', 0o600);
     try {
       standing(c);
-      fs.writeFileSync(fd, data, { flush: true });
+      fs.writeFileSync(fd, data, { flush: !soon });
     } finally { fs.closeSync(fd); }
     before();
     standing(c);
@@ -374,12 +374,14 @@ function standing(c) {
 // Never admit an unbound directory to the sweep. No private payload bytes
 // exist until both the record and the directory move have been verified.
 // before: what else has to hold right before the move.
+// soon: it doesn't wait until the drive has the save, about 5 ms each of five times. Only for a record saved on the main
+// thread, where Mute, Pause and Stop would wait too: a power cut can lose the last one, as up to 2.2.0.
 function replace(c, ...save) {
   if (active.get(c.key) !== c) fail();
   store.freshFiles(() => replaceOnce(c, ...save));
 }
-function replaceOnce(c, file, data, before = () => {}, intent = false) {
-  if (!c.steady) return replacePlainly(c, file, data, before, intent);
+function replaceOnce(c, file, data, before = () => {}, intent = false, soon = false) {
+  if (!c.steady) return replacePlainly(c, file, data, before, intent, soon);
   // Skip only byte-identical private Markdown. On Windows, rewrite to
   // establish the owner-only ACL through the private staging directory.
   const view = !intent && markdownViews.has(path.basename(file)) && fingerprint(path.dirname(file)) === c.source;
@@ -407,10 +409,10 @@ function replaceOnce(c, file, data, before = () => {}, intent = false) {
     try { saved = stamp(fs.fstatSync(empty, { bigint: true })); }
     finally { fs.closeSync(empty); }
     own(payload, saved);
-    fs.writeFileSync(record, JSON.stringify({ owner, nonce, key: c.key }), { mode: 0o600, flag: 'wx', flush: true });
+    fs.writeFileSync(record, JSON.stringify({ owner, nonce, key: c.key }), { mode: 0o600, flag: 'wx', flush: !soon });
     control = privateStat(record, false);
-    flush(temp);
-    move(temp, dir, folder);
+    if (!soon) flush(temp);
+    move(temp, dir, folder, soon);
     const bound = path.join(dir, 'payload');
     own(bound, saved);
     if (privateStat(path.join(dir, 'control'), false) !== control) fail();
@@ -420,7 +422,7 @@ function replaceOnce(c, file, data, before = () => {}, intent = false) {
       const current = fs.fstatSync(fd, { bigint: true });
       if (stamp(current) !== saved || current.nlink !== 1n || current.size !== 0n) fail();
       fs.writeFileSync(fd, data);
-      fs.fsyncSync(fd);
+      if (!soon) fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     before();
     own(bound, saved);
@@ -435,7 +437,7 @@ function replaceOnce(c, file, data, before = () => {}, intent = false) {
     unremoved.add(temp);
     try {
       if (stat(temp)) clear(temp);
-      else if (control) retire(c, dir, { owner, nonce }, folder, control);
+      else if (control) retire(c, dir, { owner, nonce }, folder, control, soon);
       unremoved.delete(temp);
       finished.delete(owner);
     } catch { /* swept later */ }

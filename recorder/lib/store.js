@@ -258,7 +258,7 @@ function tryWriteCall(file, value, { writer, base, requires, strict, intent, cap
     if (path.basename(file) === 'info.json') Info.commit(userPath(file), value, { base, requires, strict, intent });
     else {
       const Gate = require('./meeting-guard');
-      Gate.withMutation(path.basename(path.dirname(file)), c => Gate.replace(c, userPath(file), `${JSON.stringify(value, null, 2)}\n`, undefined, intent),
+      Gate.withMutation(path.basename(path.dirname(file)), c => Gate.replace(c, userPath(file), `${JSON.stringify(value, null, 2)}\n`, undefined, intent, !intent),
         { ...Gate.whoIs(info), source: Info.witness(info), reply });
     }
   } catch (error) {

@@ -246,6 +246,23 @@ test('identical private Markdown can skip replacement and every changed file is 
   }
 });
 
+test('a record saved on the main thread never waits for the drive, except before a request goes out', t => {
+  const { a } = setup();
+  const Info = require('../lib/meeting-info'), file = path.join(a.dir, 'info.json');
+  const sync = t.mock.method(fs, 'fsyncSync');
+  const flushed = [], write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (to, data, options) => { if (options?.flush) flushed.push(to); return write(to, data, options); });
+  const save = options => {
+    const info = Info.read(file), before = sync.mock.callCount() + flushed.length;
+    Info.commit(file, { ...info, n: (info.n || 0) + 1 }, { base: info, ...options });
+    return sync.mock.callCount() + flushed.length - before;
+  };
+  assert.equal(save(), 0);
+  assert.ok(save({ intent: true }) > 0);
+  assert.equal(Info.read(file).n, 2);
+  assert.deepEqual(fs.readdirSync(a.stageRoot).filter(name => name.startsWith('.callmd-')), []);
+});
+
 test('a second cleaner publishing a successor cannot lose its lock to the first', t => {
   const { root } = setup();
   const dir = path.join(root, 'contended');

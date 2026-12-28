@@ -285,6 +285,26 @@ test('a call that stopped by itself was said to be saved, and its file fails aft
   assert.deepEqual(ctx.notes.filter((n) => n.body.includes(FAILED)), []);
 });
 
+test('the failure of a file is saved, and the work after it breaks off: the next try still takes back what was said', async (t) => {
+  const ctx = setup(t, { timing: { fileBeginMs: 5000 } });
+  FakeCaptureClient.failsAfterMs = 200;
+  const m = await start(ctx);
+  say(ctx, m);
+  await ctx.rec.stop('limit', { auto: true });
+  const first = ctx.notes.find((n) => /is saved/.test(n.body));
+  const index = ctx.rec.indexRecording;
+  let broke = 0;
+  ctx.rec.indexRecording = function (id, info) {
+    if (info.export?.status === 'failed' && !broke++) throw new Error('broken off');
+    return index.call(this, id, info);
+  };
+  await until(() => infoOf(m).export.status === 'failed' && !first.up, 1000, 'the correction');
+  await tick(60);
+  assert.ok(broke > 0);
+  assert.equal(ctx.notes.filter((n) => n.body.includes(KEPT)).length, 1);
+  assert.equal(store.readJsonLines(path.join(m.dir, 'events.jsonl')).filter((e) => e.t === 'export_failed').length, 1);
+});
+
 test('the file begins just before Stop, after the last regular look: a good recording, and called saved', async (t) => {
   for (const auto of [false, true]) {
     const ctx = setup(t, { timing: { fileMissingLookMs: 60_000 } });

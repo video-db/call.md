@@ -6172,11 +6172,12 @@ class Recorder {
     store.writeJson(infoFile, info, undefined, FILE_CLAIM);
     this.indexRecording(meetingId, info);
     // Not when the recording came after all, while the file was held.
-    if (!already) this.followUp('event', meetingId, info, { event: { ts: Date.now(), t: 'export_failed', reason }, onlyIf: 'failed' });
+    this.followUp('event', meetingId, info, { event: { ts: Date.now(), t: 'export_failed', reason }, onlyIf: 'failed', once: already });
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
-    if (!already && reason === 'file_failed' && this.toldSaved.has(meetingId)) {
+    // Also when an earlier try saved the failure and got no further: what was said is still to be taken back.
+    if (reason === 'file_failed' && (already ? this.toldSaved.get(meetingId) : this.toldSaved.has(meetingId))) {
       if (!this.m) this.failedCard(meetingId);
       this.correctNotice(meetingId);
     }

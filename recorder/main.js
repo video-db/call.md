@@ -4137,6 +4137,16 @@ function meetingsAbleIds() {
   const list = meetingsJob.assistants();
   return localIds().filter((id) => list.some((a) => a.id === id && a.found && a.allowed) && localCard(id).state === 'ready');
 }
+
+// The strip above a free account's summary on the call's page (lib/upgrade.js).
+const upgrade = createUpgrade({
+  settings: getSettings,
+  save: (upgrade_prompt) => setSettings({ upgrade_prompt }),
+  user: () => { const s = auth ? auth.status() : {}; return s.signedIn ? s.userId || '' : null; },
+  readPlan: () => recorder.readPlan(),
+  track,
+});
+
 /**
  * One question about one call, answered by the person's Codex in that call's folder, read only (lib/acp.js). The
  * answer streams to the page as { type: 'ask-here', token, phase: 'start' | 'text' | 'reset' | 'end', text?, meta?, state? }
@@ -4461,15 +4471,6 @@ function educationRecorded() {
     }
   });
 }
-
-// The strip above a free account's summary on the call's page (lib/upgrade.js).
-const upgrade = createUpgrade({
-  settings: getSettings,
-  save: (upgrade_prompt) => setSettings({ upgrade_prompt }),
-  user: () => { const s = auth ? auth.status() : {}; return s.signedIn ? s.userId || '' : null; },
-  readPlan: () => recorder.readPlan(),
-  track,
-});
 
 // One switch for the Calls menu, IPC and automatic deletion recovery.
 const DELETE_ENABLED = false;

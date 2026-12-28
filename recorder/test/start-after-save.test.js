@@ -62,7 +62,7 @@ async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, fr
   };
   const context = vm.createContext({
     setTimeout, clearTimeout, setImmediate, clearInterval, setInterval: () => ({ unref() {} }),
-    CC, IS_MAC: true, counting: false, log, report(error) { throw error; }, track: noop,
+    CC, IS_MAC: true, counting: false, log, report(error) { throw error; }, track: noop, isBlocked: require('../lib/credits').isBlocked,
     getSettings: () => loadSettings(settingsFile), callCards: seen.cards, notNow: new Map(), dndActive: () => false, upcomingMeetings: () => [],
     heldCall: null, waitingCall: null, waitingStart: null, idleWaiters: [], CARD_WAIT_MS: 150, showControls: noop, stopping: null, meetingsJobTick: noop,
     putCard: (card) => seen.cards.push(card), showDetected: (card) => seen.cards.push(card), dropCard: (which) => { if (typeof which === 'function') seen.cards.splice(0, seen.cards.length, ...seen.cards.filter((c) => !which(c))); },

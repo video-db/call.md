@@ -505,6 +505,9 @@ function without(spans, cuts) {
  * muted. A loss of the other side counts from its last line or 20 s before, since a line it was in the middle of
  * never came; and where the two losses overlap, from the earlier one's beginning. One too short to be noted shows as an end
  * of other_on, and counts the same.
+ *
+ * VideoDB can stop sending a side's lines without a sign, so being heard is certain only up to that side's last line in the
+ * same run of its transcript (a mute, a pause or a loss ends a run): what is said after it could be theirs, and lost too.
  */
 function missedSpans(events, startedAtMs) {
   const spans = { me: [], them: [], both: [] };
@@ -521,6 +524,7 @@ function missedSpans(events, startedAtMs) {
   const lost = { me: [], them: [] };
   const heard = { me: [], them: [] };
   const short = { me: [], them: [] };
+  const halts = events.filter((e) => e && (e.t === 'paused' || e.t === 'resumed') && Number.isFinite(e.ts)).map((e) => sec(e.ts));
   for (const side of ['me', 'them']) {
     const lastLine = (from) => lines[side].filter(([a]) => a < from).reduce((t, [, b]) => Math.max(t, b), -Infinity);
     let since = null;
@@ -533,6 +537,9 @@ function missedSpans(events, startedAtMs) {
       }
     }
     if (since !== null) muted[side].push([since, Infinity]);
+    const ends = [...halts, ...silent.map(([a]) => a), ...muted[side].map(([a]) => a), ...gaps.filter((g) => g.src === side).map((g) => sec(g.from))];
+    /** The end of the last line this side said in the run that goes on at a time. */
+    const lastOfRun = (t, over) => lastLine(over ? t : Math.min(...ends.filter((x) => x >= t), Infinity));
     for (const g of gaps) {
       if (g.src !== side) {
         for (const x of Array.isArray(g.other_on) ? g.other_on : []) {
@@ -540,7 +547,8 @@ function missedSpans(events, startedAtMs) {
           const end = sec(x[1]);
           // Heard again in the middle of a word or two: live does not have them.
           const start = sec(x[0]) + (x[0] > g.from - GAP_TURN_SEC * 1000 ? GAP_EDGE_SEC : 0);
-          if (end > start) heard[side].push([start, end]);
+          const sure = g.other_absent === true ? end : Math.min(end, lastOfRun(end, x[1] < g.to)); // not recorded: it says nothing
+          if (sure > start) heard[side].push([start, sure]);
           if (x[1] < g.to && !muted[side].some(([a, b]) => a <= end && end <= b)) short[side].push({ from: end, to: end, last: lastLine(end) });
         }
         continue;

@@ -3311,7 +3311,9 @@ class Recorder {
     if (!away) return;
     m.away[side] = null;
     this.log('info', 'live lines come again', { side, away_ms: to - away.from });
-    if (to - away.from >= LIVE_GAP_MIN_MS) this.append(m, { t: 'live_gap', src: side, from: away.from, to, other_on: this.heardFrom(m, side === 'me' ? 'them' : 'me', away.from - T.GAP_TURN_SEC * 1000, to) });
+    if (to - away.from < LIVE_GAP_MIN_MS) return;
+    const other = side === 'me' ? 'them' : 'me';
+    this.append(m, { t: 'live_gap', src: side, from: away.from, to, other_on: this.heardFrom(m, other, away.from - T.GAP_TURN_SEC * 1000, to), ...(m.absent[other] ? { other_absent: true } : {}) });
   }
 
   /** A side is certainly transcribed from now on: VideoDB said it began, or sent a line, which is proof from the line's own start. */

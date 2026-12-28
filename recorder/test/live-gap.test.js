@@ -191,6 +191,15 @@ test('a loss is noted with when the other side was surely transcribed: not befor
   assert.equal(c.gaps()[1].other_on.at(-1)[1], at - 1);
 });
 
+test('a side that isn\'t recorded at all is noted as that with the other side\'s loss', async (t) => {
+  const c = await call(t);
+  c.lost(true);
+  c.age(10_000);
+  c.m.absent.them = true;
+  await c.rec.stop();
+  assert.deepEqual(c.gaps().map((g) => [g.src, g.other_absent]).filter(([src]) => src === 'me'), [['me', true]]);
+});
+
 test('the other side\'s transcript never began: a loss of mine says that nothing is known of it', async (t) => {
   const c = await call(t, { sides: ['me'], prepare: (state) => {
     const start = state.startTranscriptOn;
@@ -506,7 +515,7 @@ test('both lost in the middle of an answer: their words are never given to me', 
 test('the other side lost for a moment in the middle of its answer, too short to be noted: the answer is not given to me', () => {
   // They answer from 39 s; live goes for both at 45 s and comes back for them at 47.5 s, for me only at 80 s.
   const turns = [['me', 1, 5, TURNS[0][3]], ['them', 6, 11, TURNS[1][3]], ['me', 30, 38, 'So could you do it for half the price we said before'], ['them', 39, 44, 'I cannot agree to that price'], ['me', 62, 66, TURNS[6][3]], ['me', 84, 88, TURNS[2][3]]];
-  const live = turns.filter(([, a]) => a !== 39 && a !== 62).map((x) => line(...x));
+  const live = [...turns.filter(([, a]) => a !== 39 && a !== 62).map((x) => line(...x)), line('them', 90, 95, TURNS[7][3])]; // heard to the end
   const fill = (on, extra = [], said = turns, voices = false) => T.gapLines(indexOf(said, { voices }), [...live, gap('me', 45, 80, on), ...extra].sort((a, b) => a.ts - b.ts), START).lines.map((l) => [l.src ?? null, l.text]);
   for (const voices of [false, true]) {
     for (const end of [45, 44.5, 46]) assert.deepEqual(fill([[25, end], [47.5, 80]], [], turns, voices), [[null, turns[3][3]], ['me', turns[4][3]]], `voices ${voices}, theirs lost at ${end}`);
@@ -517,12 +526,12 @@ test('the other side lost for a moment in the middle of its answer, too short to
   // Muted at 45 s, not lost: what they said before it came live, so what is missing is mine.
   const mute = [{ t: 'muted', ts: at(45), src: 'them', muted: true }, { t: 'muted', ts: at(47), src: 'them', muted: false }];
   const mine = [...turns.slice(0, 3), ['me', 39, 44, turns[3][3]], ...turns.slice(4)];
-  assert.deepEqual(fill([[25, 45.2], [47.5, 80]], mute, mine), [['me', turns[3][3]], ['me', turns[4][3]]]);
+  assert.deepEqual(fill([[25, 45.2], [47.5, 80]], [...mute, line('them', 44.2, 45, 'Right')], mine), [['me', turns[3][3]], ['me', turns[4][3]]]);
 });
 
 test('two stretches side by side with slightly different clocks: the word at their edge is filled in once', () => {
   const turns = [['me', 1, 5, TURNS[0][3]], ['them', 6, 11, TURNS[1][3]], ['me', 30, 38, 'So could you do it for half the price we said before'], ['them', 39, 49.4, 'I cannot agree to that price'], ['them', 52, 57, TURNS[7][3]], ['me', 62, 66, TURNS[6][3]], ['me', 84, 88, TURNS[2][3]]];
-  const live = turns.filter(([, a]) => a !== 39 && a !== 62).map((x) => line(...x));
+  const live = [...turns.filter(([, a]) => a !== 39 && a !== 62).map((x) => line(...x)), line('them', 90, 95, TURNS[1][3])];
   const words = indexOf(turns, { voices: false, shift: (a) => (a === 52 ? 0.8 : 0) });
   const lines = T.gapLines(words, [...live, gap('me', 45, 80, [[25, 45], [47, 80]])], START).lines.map((l) => [l.src ?? null, l.text]);
   assert.deepEqual(lines, [[null, turns[3][3]], ['me', turns[5][3]]]);
@@ -549,6 +558,28 @@ test('a word gets a side only where the other side is known to have been transcr
   // Muted, nothing of it is in the recording.
   const muted = [...events([]).filter((e) => e.src !== 'them' || e.end <= at(12)), { t: 'muted', ts: at(18), src: 'them', muted: true }].sort((a, b) => a.ts - b.ts);
   assert.deepEqual(T.gapLines(indexOf([...TURNS.slice(0, 3), TURNS[4], TURNS[6]], { voices: false }), muted, START).lines.map((l) => [l.src, l.text]), [['me', mine]]);
+});
+
+test('my lines stopped coming without a sign while the other side was lost: from my last line on, no word is given to a side', () => {
+  // Live has my lines up to 17 s only. The other side's loss from 20 to 50 s says that I was heard all the time.
+  const live = liveOf(TURNS, [['me', 20, 100], ['them', 20, 50]]);
+  const fill = (more, note = gap('them', 20, 50), voices = false) => T.gapLines(indexOf(TURNS, { voices }), [...live, note, ...more].sort((a, b) => a.ts - b.ts), START).lines.map((l) => [l.src ?? null, l.text]);
+  const nobody = (lines) => {
+    assert.ok(lines.length && lines.every(([src]) => src === null), JSON.stringify(lines));
+    assert.equal(lines.map(([, text]) => text).join(' '), [3, 4, 5].map((i) => TURNS[i][3]).join(' '));
+  };
+  for (const voices of [false, true]) nobody(fill([], undefined, voices));
+  // Heard again only after a mute, a pause or a loss of my own: that says nothing about the time before it.
+  const later = line('me', 70, 74, TURNS[6][3]);
+  const mute = [{ t: 'muted', ts: at(60), src: 'me', muted: true }, { t: 'muted', ts: at(65), src: 'me', muted: false }];
+  for (const halt of [mute, [{ t: 'paused', ts: at(60) }, { t: 'resumed', ts: at(65) }], [gap('me', 60, 65)]]) nobody(fill([...halt, later]).slice(0, 3));
+  // A line of mine later in the same run shows that mine came all the time.
+  const theirs = [['them', TURNS[3][3]], ['them', TURNS[5][3]]];
+  assert.deepEqual(fill([line(...TURNS[4]), line(...TURNS[6])]), theirs);
+  // So does one read from VideoDB afterwards, up to its end: what comes after it is not certain.
+  assert.deepEqual(fill([{ ...line(...TURNS[4]), backfill: true }]), [theirs[0], [null, TURNS[5][3]]]);
+  // A side that isn't recorded says nothing, and never has a line.
+  assert.deepEqual(T.gapLines(indexOf(TURNS.filter(([src]) => src === 'them')), [...live.filter((e) => e.src === 'them'), { ...gap('them', 20, 50), other_absent: true }], START).lines.map((l) => [l.src, l.text]), theirs);
 });
 
 test('no live line is found in the index: the clocks are not taken to agree, and nothing is filled in', () => {

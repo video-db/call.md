@@ -3501,7 +3501,7 @@ async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
   // Logged first, so the report carries its own line.
   log('info', 'exporting diagnostics', { reportId, asked: Boolean(parent) });
   try {
-    const files = Diagnostics.collectReport(reportId, { facts: diagnosticFacts(), logDir: L.logs, extraLogs: [path.join(L.logs, 'boot.log'), path.join(L.logs, 'install.log'), path.join(L.logs, 'install.log.1')] });
+    const files = Diagnostics.collectReport(reportId, { facts: diagnosticFacts(), callIds: P.listMeetingIds(DATA), logDir: L.logs, extraLogs: [path.join(L.logs, 'boot.log'), path.join(L.logs, 'install.log'), path.join(L.logs, 'install.log.1')] });
     const data = Diagnostics.zip(files);
     if (filePath) fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600 });
     else {

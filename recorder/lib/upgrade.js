@@ -16,7 +16,7 @@ const mark = (id) => crypto.createHash('sha256').update(String(id)).digest('hex'
 
 /**
  * settings: () => { upgrade_prompt, share_usage }. save: (upgrade_prompt) keeps it. user: () => the signed-in user's ID, ''
- * when signed in without one, or null. readPlan: () => { limited } from VideoDB. track: (event).
+ * when signed in without one, or null. readPlan: () => { limited } from VideoDB. track: (event, properties).
  */
 function createUpgrade({ settings, save, user, readPlan, track, now = Date.now }) {
   let who = null; // whose plan `live` is
@@ -78,7 +78,7 @@ function createUpgrade({ settings, save, user, readPlan, track, now = Date.now }
         const first = (kind) => !s.counted[kind].includes(key) && Boolean((s.counted[kind] = [...s.counted[kind], key].slice(-COUNTED_MAX)));
         const basic = first('basic'), strip = prompt && free && first('prompt');
         if (basic) track('callmd_summary_basic_shown');
-        if (strip) track('callmd_upgrade_prompt_shown');
+        if (strip) track('callmd_upgrade_prompt_shown', { place: 'summary' });
         if (basic || strip) save(s);
       }
       const wanted = free && !watching;
@@ -86,7 +86,8 @@ function createUpgrade({ settings, save, user, readPlan, track, now = Date.now }
       return wanted;
     },
     hide() { save({ ...saved(), hidden_until: now() + HIDE_MS }); },
-    clicked() { tried = 0; track('callmd_upgrade_clicked'); },
+    /** place: 'summary' (the strip), or 'recordings' (the card, its notification, the bar and the menus once those are used up). */
+    clicked(place) { tried = 0; track('callmd_upgrade_clicked', { place }); },
   };
 }
 

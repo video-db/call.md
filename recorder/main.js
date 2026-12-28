@@ -2404,7 +2404,7 @@ function startWaiting() {
  * Out of credits: the balance is checked again first (credits may have been
  * added since); the billing page opens only if it is still empty.
  */
-async function creditsBack() {
+async function creditsBack(source) {
   let r = null;
   if (typeof recorder.recheckCredits === 'function') {
     try {
@@ -2418,6 +2418,8 @@ async function creditsBack() {
     return true;
   }
   const url = (r && r.console_url) || (recorder.account && recorder.account.console_url) || BILLING_URL;
+  recorder.billingOpened();
+  if (r?.plan && source === 'widget') upgrade.clicked('recordings'); // the bar's own button says Upgrade then
   openWeb(url, BILLING_URL);
   const text = r?.plan ? 'Still on a free account. Upgrade on the billing page, then record.' : 'Still out of credits. Add them on the billing page, then record.';
   flash({ kind: 'hint', tag: r?.plan ? 'Upgrade' : 'Credits', text, ms: 10000 });
@@ -2468,7 +2470,7 @@ async function recordActionNow(source, extra = {}) {
     startSignIn({ from: 'record_button' });
     return 'signin';
   }
-  if (recorder.account && !recorder.m && !(await creditsBack())) return 'billing';
+  if (recorder.account && !recorder.m && !(await creditsBack(source))) return 'billing';
   trackPermissions();
   // Recording while a reminder asks: it is that meeting.
   const reminder = questions.get('reminder');
@@ -2702,6 +2704,7 @@ function onPillAction(id, slot, intent) {
     else flash({ kind: 'hint', text: result.message });
   } else if (id === 'billing') {
     recorder.billingOpened();
+    if (recorder.account?.plan) upgrade.clicked('recordings');
     openWeb((recorder.account && recorder.account.console_url) || BILLING_URL, BILLING_URL);
     setPill('credits', null);
   } else if (id === 'signin-reopen') {
@@ -3054,6 +3057,7 @@ const menuAction = (source) => ({
   updates: () => { openSettings({ tab: 'account' }); return checkForUpdates(); },
   diagnostics: () => exportDiagnostics({ from: 'menu' }),
   credits: () => { recorder.billingOpened(); openWeb(menuState().creditsUrl, BILLING_URL); },
+  upgrade: () => { upgrade.clicked('recordings'); menuAction(source).credits(); },
   signin: () => startSignIn({ from: 'menu' }),
   'signin-reopen': () => startSignIn({ from: 'menu' }),
   'signin-cancel': () => cancelSignIn(),
@@ -4706,7 +4710,7 @@ async function appAction(msg) {
       if (dir && upgrade.shown(msg.id, store.readJson(path.join(dir, 'summary.json'), null), msg.prompt === true)) appWindow?.refresh();
       return { ok: true };
     }
-    case 'upgrade': upgrade.clicked(); menuAction('app').credits(); break;
+    case 'upgrade': upgrade.clicked('summary'); menuAction('app').credits(); break;
     case 'upgrade-hide': upgrade.hide(); break;
     case 'retry-summary': {
       // Try again on a failed summary: the one place in the window that may spend credit, and only when asked.
@@ -7763,6 +7767,7 @@ async function boot() {
     },
     notify: recorderNotify,
     track: trackFromRecorder,
+    upgradeClicked: () => upgrade.clicked('recordings'), // in the notification
     openExternal: (url) => openWeb(url, BILLING_URL),
     openReview: openCall,
     openNativeCall: (id, opts) => appWindow?.open(id, opts),

@@ -252,13 +252,20 @@ const recordingsUsed = (limit = 4) => new InvalidRequestError({ status: 429, sta
 } });
 
 test('a free account with its recordings used up: the reason is the plan, never the credit', async () => {
+  const sent = [];
   const ctx = setup({ sdkOverrides: { createError: recordingsUsed() } });
+  ctx.rec.d.track = (...e) => sent.push(e);
   ctx.rec.start({});
   await ctx.rec.startPromise;
   const { status, plan, action_required, console_url } = ctx.rec.account;
   assert.deepEqual({ status, plan, action_required, console_url }, { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 }, action_required: 'upgrade', console_url: BILLING_URL });
   assert.deepEqual(ctx.notes.map((n) => n.body), ['Free accounts include 4 recordings. Upgrade to record more.']);
   assert.doesNotMatch(JSON.stringify(ctx.rec.account.message), /out of|credit/i);
+  assert.deepEqual(sent.filter(([e]) => /upgrade|start_failed/.test(e)), [['callmd_recording_start_failed', { error_code: 'free_limit' }], ['callmd_upgrade_prompt_shown', { place: 'recordings' }]]);
+  let clicks = 0;
+  ctx.rec.d.upgradeClicked = () => { clicks++; };
+  ctx.notes[0].onClick();
+  assert.deepEqual([clicks, ctx.opened], [1, [BILLING_URL]]);
 
   // Pressed again: still on the free plan opens billing, though there is credit; upgraded, or a plan that can't be read, records.
   const plan2 = async () => ctx.rec.recheckCredits();

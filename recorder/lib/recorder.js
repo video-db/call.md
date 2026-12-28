@@ -2824,6 +2824,7 @@ class Recorder {
     this.account = { ...info, at: new Date().toISOString() };
     const m = this.m;
     if (!m) this.track('callmd_recording_start_failed', { error_code: plan ? 'free_limit' : 'insufficient_credit' });
+    if (plan) this.track('callmd_upgrade_prompt_shown', { place: 'recordings' }); // the card, the notification and the bar: one refused start
     if (m && m.dir) this.append(m, { t: 'account', status: info.status, console_url: info.console_url, message: info.message });
     if (!m) this.status = 'idle';
     this.publish();
@@ -2834,7 +2835,10 @@ class Recorder {
     this.d.notify({
       title: 'Call.md',
       body: plan ? credits.planLimitText(plan) : 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.',
-      onClick: () => this.d.openExternal(info.console_url),
+      onClick: () => {
+        if (plan) this.d.upgradeClicked?.();
+        this.d.openExternal(info.console_url);
+      },
     });
     return { ok: false, ...this.account };
   }

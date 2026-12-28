@@ -22,9 +22,9 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(plans = [], start = {}) {
   const s = { share_usage: true, upgrade_prompt: structuredClone(DEFAULT), ...start };
-  const c = { s, now: Date.parse('2026-12-28T10:00:00Z'), user: 'u-1', reads: 0, events: [], drawn: 0 };
+  const c = { s, now: Date.parse('2026-12-28T10:00:00Z'), user: 'u-1', reads: 0, events: [], props: [], drawn: 0 };
   c.make = () => createUpgrade({
-    settings: () => s, save: (v) => { s.upgrade_prompt = v; }, user: () => c.user, now: () => c.now, track: (e) => c.events.push(e),
+    settings: () => s, save: (v) => { s.upgrade_prompt = v; }, user: () => c.user, now: () => c.now, track: (e, props) => { c.events.push(e); c.props.push(props); },
     readPlan: async () => { c.reads++; const p = plans.length > 1 ? plans.shift() : plans[0]; if (p instanceof Error) throw p; return p; },
   });
   c.up = c.make();
@@ -82,7 +82,7 @@ test('each event once per call, also after a restart and after Upgrade without p
   c.up.shown('one', FREE); c.up.shown('one', FREE);
   assert.deepEqual(c.events, ['callmd_summary_basic_shown']);
   c.up.shown('one', FREE, true);
-  c.up.clicked();
+  c.up.clicked('summary');
   c.up.shown('one', FREE, true);
   c.up = c.make();
   c.up.shown('one', FREE, true);
@@ -92,7 +92,8 @@ test('each event once per call, also after a restart and after Upgrade without p
   for (const other of [{ ...FREE, model: 'pro' }, { ...FREE, model: 'codex' }, { status: 'failed', model: 'basic' }, null]) c.up.shown('three', other, true);
   assert.equal(c.events.length, 4);
   assert.doesNotMatch(JSON.stringify(c.s), /"(one|two)"/, "a call's ID has its title in it");
-  for (const event of c.events) assert.deepEqual(EVENTS[event], {}, 'in the catalogue, with no details');
+  assert.deepEqual(c.props.slice(0, 3), [undefined, { place: 'summary' }, { place: 'summary' }]);
+  assert.deepEqual(['callmd_summary_basic_shown', 'callmd_upgrade_prompt_shown', 'callmd_upgrade_clicked'].map((e) => Object.keys(EVENTS[e])), [[], ['place'], ['place']]);
   const off = setup([], { share_usage: false });
   off.up.shown('one', FREE, true);
   assert.deepEqual([off.events, off.s.upgrade_prompt.counted.basic], [[], []], 'Share usage data off: nothing counted');

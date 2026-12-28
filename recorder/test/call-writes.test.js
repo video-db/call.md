@@ -300,12 +300,13 @@ test('No addon call is made while a recording is starting, live or stopping', as
 });
 
 test('With Delete off the disk module is never loaded, on the main thread or the call thread', () => {
-  // Who can load it at all: only a caller of disk-native.js, and none of them does.
+  // Who can load it at all: only a caller of disk-native.js.
   const lib = path.join(__dirname, '../lib'), scripts = path.join(__dirname, '../../scripts');
   const files = [path.join(__dirname, '../main.js'), path.join(scripts, 'callmd.mjs'), path.join(scripts, 'lib/common.mjs'), ...fs.readdirSync(lib).filter(name => name.endsWith('.js') && name !== 'disk-native.js').map(name => path.join(lib, name))];
   const users = files.filter(file => /disk-native(\.js)?['"]/.test(fs.readFileSync(file, 'utf8')));
-  assert.deepEqual(users.map(file => path.basename(file)).sort(), ['common.mjs', 'release.js']);
-  for (const file of users) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /(diskNative|disk-native(\.js)?['"]\))\.load\b|\{[^}]*\bload\b[^}]*\} = require\([^)]*disk-native/, file);
+  assert.deepEqual(users.map(file => path.basename(file)).sort(), ['common.mjs', 'delete-thread.js', 'disk-trial.js', 'release.js']);
+  // Two of them do, and only for a Delete: its steps in the call thread, and the trial in a process of its own.
+  for (const file of users.filter(file => !['delete-thread.js', 'disk-trial.js'].includes(path.basename(file)))) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /(diskNative|disk-native(\.js)?['"]\))\.load\b|\{[^}]*\bload\b[^}]*\} = require\([^)]*disk-native/, file);
 
   // And a whole call, with every native load of either thread written down.
   const at = folders(), trace = path.join(at.data, 'trace'), trap = path.join(at.data, 'trap.cjs');

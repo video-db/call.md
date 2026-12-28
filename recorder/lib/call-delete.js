@@ -288,6 +288,7 @@ class CallDeletes {
       aside = await this.step('deleteAside', { id, source, account, looked, assets }, { wait: false });
     } catch (error) {
       const why = failureClass(error);
+      this.holdUnsure(id, error);
       return refuse(error.reason ?? REASON[why] ?? 'failed', why);
     }
     if (aside.refused) return refuse(aside.refused, aside.refused);
@@ -301,6 +302,21 @@ class CallDeletes {
     this.rec.pages.cancelQueued(id);
     log('call delete started');
     return this.finish(id, { log, fresh: true });
+  }
+
+  /**
+   * The call thread got stuck or ended while it set the call aside, so nobody knows how far it came, and it may still
+   * go on. With a journal on the disk the call stays held until the next launch, which puts it back.
+   */
+  holdUnsure(id, { code }) {
+    if (!['ESTUCK', 'EUNSURE', 'ECLOSED'].includes(code)) return;
+    const key = Gate.digest(id);
+    let entry = null;
+    try {
+      if (!this.reader.has(id)) return;
+      entry = this.reader.read(key);
+    } catch { /* it can't be read now: held all the same */ }
+    this.held.set(key, entry);
   }
 
   /** An account that can change while VideoDB is asked. Throws once it isn't the one the call belongs to. */

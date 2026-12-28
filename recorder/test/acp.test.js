@@ -101,7 +101,10 @@ test('signed out, crashed, missing or not allowed: a plain reason, never an answ
 test('which agents: Codex through the vendored adapter and the person\'s own codex; Claude only when allowed or in development', () => {
   const find = (id) => (id === 'codex' ? '/u/.local/bin/codex' : id === 'claude' ? '/u/.local/bin/claude' : null);
   const codex = acp.adapterFor('codex', { find, env: {}, readConfig: () => '' });
-  assert.deepEqual(codex, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, mode: acp.FOLDER_MODE, env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false }, mcp_servers: {} }), CALL_MD_CODEX_ARGS: JSON.stringify(acp.folderOnlyArgs('/u/.local/bin/codex')), INITIAL_AGENT_MODE: '' } });
+  const profile = codex.mode.replace('permission-profile:', '');
+  assert.match(profile, /^callmd-[0-9a-f]{12}$/);
+  assert.notEqual(acp.adapterFor('codex', { find, env: {}, readConfig: () => '' }).mode, codex.mode, 'a new name each time: one in the person\'s config can\'t widen it');
+  assert.deepEqual(codex, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, mode: acp.folderMode(profile), env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false }, mcp_servers: {} }), CALL_MD_CODEX_ARGS: JSON.stringify(acp.folderOnlyArgs('/u/.local/bin/codex', profile)), INITIAL_AGENT_MODE: '' } });
   assert.ok(!('ELECTRON_RUN_AS_NODE' in codex.env), 'never Electron as Node: the built app has that fuse off');
   assert.ok(fs.existsSync(acp.CODEX_ADAPTER), 'the adapter ships with Call.md');
   assert.match(fs.readFileSync(path.join(path.dirname(acp.CODEX_ADAPTER), 'LICENSE'), 'utf8'), /Apache License/);
@@ -203,23 +206,23 @@ test('Windows short path: cmd gets the quotes as written (verbatim), and nothing
 
 test('Codex starts limited to reading its working folder: nothing else of the person\'s, no way out, no web', () => {
   const link = path.join(folder(), 'codex');
-  const args = acp.folderOnlyArgs(link, { realpath: (f) => (assert.equal(f, link), 'C:\\Program "x"\\codex.exe') });
+  const args = acp.folderOnlyArgs(link, 'callmd-x', { realpath: (f) => (assert.equal(f, link), 'C:\\Program "x"\\codex.exe') });
   assert.ok(args.every((a, i) => (i % 2 ? a.includes('=') : a === '-c')));
   assert.deepEqual(args.filter((a) => a !== '-c'), [
-    'default_permissions="callmd-folder"',
-    'permissions.callmd-folder.filesystem={":minimal"="read","C:\\\\Program \\"x\\"\\\\codex.exe"="read",":tmpdir"="deny",":slash_tmp"="deny",":workspace_roots"={"."="read"}}',
-    'permissions.callmd-folder.network.enabled=false',
+    'default_permissions="callmd-x"',
+    'permissions.callmd-x.filesystem={":minimal"="read","C:\\\\Program \\"x\\"\\\\codex.exe"="read",":tmpdir"="deny",":slash_tmp"="deny",":workspace_roots"={"."="read"}}',
+    'permissions.callmd-x.network.enabled=false',
     'approval_policy="never"',
     'approvals_reviewer="user"',
     'web_search="disabled"',
   ], 'only the folder and Codex\'s own file are readable, and nothing is writable');
-  assert.ok(acp.folderOnlyArgs('/no/such/codex').some((a) => a.includes('"/no/such/codex"="read"')));
+  assert.ok(acp.folderOnlyArgs('/no/such/codex', 'callmd-x').some((a) => a.includes('"/no/such/codex"="read"')));
 });
 
 test('"allow" rules the person saved in Codex don\'t lift the limit: the profile keeps a refused path', () => {
   // Codex runs a command such a rule allows (~/.codex/rules) without its sandbox, so also outside the folder, unless the
   // profile refuses a path. Checked with the real Codex 0.175.0 and 0.180.0; without the refused paths it read outside.
-  const rules = acp.folderOnlyArgs('/u/codex').find((a) => a.startsWith('permissions.callmd-folder.filesystem='));
+  const rules = acp.folderOnlyArgs('/u/codex', 'callmd-x').find((a) => a.startsWith('permissions.callmd-x.filesystem='));
   assert.match(rules, /":tmpdir"="deny"/);
   assert.match(rules, /":slash_tmp"="deny"/);
   assert.doesNotMatch(rules, /"write"/);
@@ -227,15 +230,16 @@ test('"allow" rules the person saved in Codex don\'t lift the limit: the profile
 
 test('the question is sent only when Codex started in the folder-only mode, and no other mode is set after it', async () => {
   const dir = folder();
+  const folderMode = acp.folderMode('callmd-x');
   const run = async (modes) => {
     const log = path.join(dir, `${modes.length}-${modes.at(-1).length}.json`);
-    const agent = agentFor('ok', log, { mode: acp.FOLDER_MODE });
+    const agent = agentFor('ok', log, { mode: folderMode });
     const r = await acp.ask({ agent: { ...agent, env: { ...agent.env, FAKE_MODES: modes.join(',') } }, folder: dir, prompt: 'x' });
     return [r, seenBy(log).seen.map((s) => s.method)];
   };
-  assert.deepEqual(await run(['read-only', 'agent', acp.FOLDER_MODE]), [{ ok: true, stopReason: 'end_turn', text: 'We agreed on $40 a seat.' }, ['initialize', 'session/new', 'session/prompt']]);
+  assert.deepEqual(await run(['read-only', 'agent', folderMode]), [{ ok: true, stopReason: 'end_turn', text: 'We agreed on $40 a seat.' }, ['initialize', 'session/new', 'session/prompt']]);
   // A session of its own for each question, so the mode is looked at before each one, also after one that was fine.
-  for (const modes of [['read-only', 'agent'], [acp.FOLDER_MODE, 'read-only'], ['permission-profile:other']]) {
+  for (const modes of [['read-only', 'agent'], [folderMode, 'read-only'], ['permission-profile:other']]) {
     assert.deepEqual(await run(modes), [{ ok: false, reason: 'no limit' }, ['initialize', 'session/new']], `${modes}: nothing is sent`);
   }
 });

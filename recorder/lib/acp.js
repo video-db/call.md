@@ -16,6 +16,7 @@
  * time limit cancels. Prompts and answers are never logged.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
@@ -120,10 +121,10 @@ function mcpServerNames(text) {
  *                 keeps a command inside the limit that the person's own rules (~/.codex/rules) allow anywhere.
  *   never         no way out by asking: otherwise a reviewer set in the person's config could approve one.
  *   its own file  Codex starts itself again inside the limit on Linux.
+ *   profile       a new name at each start (adapterFor): Codex would add what the person's config has under the same one.
  */
-const FOLDER_PROFILE = 'callmd-folder';
-const FOLDER_MODE = `permission-profile:${FOLDER_PROFILE}`;
-function folderOnlyArgs(file, { realpath = fs.realpathSync } = {}) {
+const folderMode = (profile) => `permission-profile:${profile}`;
+function folderOnlyArgs(file, profile, { realpath = fs.realpathSync } = {}) {
   let own = file;
   try {
     own = realpath(file);
@@ -132,9 +133,9 @@ function folderOnlyArgs(file, { realpath = fs.realpathSync } = {}) {
   }
   const rules = [[':minimal', 'read'], [own, 'read'], [':tmpdir', 'deny'], [':slash_tmp', 'deny']].map(([where, access]) => `${JSON.stringify(where)}="${access}"`);
   return [
-    `default_permissions="${FOLDER_PROFILE}"`,
-    `permissions.${FOLDER_PROFILE}.filesystem={${rules.join(',')},":workspace_roots"={"."="read"}}`,
-    `permissions.${FOLDER_PROFILE}.network.enabled=false`,
+    `default_permissions="${profile}"`,
+    `permissions.${profile}.filesystem={${rules.join(',')},":workspace_roots"={"."="read"}}`,
+    `permissions.${profile}.network.enabled=false`,
     'approval_policy="never"',
     'approvals_reviewer="user"',
     'web_search="disabled"',
@@ -170,9 +171,10 @@ function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome
   // about a call has them off.
   if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file } };
   const config = quietCodexConfig({ env, home, ...(readConfig ? { read: readConfig } : {}) });
-  const start = JSON.stringify(folderOnlyArgs(file, { realpath }));
+  const profile = `callmd-${crypto.randomBytes(6).toString('hex')}`;
+  const start = JSON.stringify(folderOnlyArgs(file, profile, { realpath }));
   // INITIAL_AGENT_MODE empty: one in the person's environment would start the adapter in another mode.
-  return { id, name: a.name, namesMessages: true, module: adapter, mode: FOLDER_MODE, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config), CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
+  return { id, name: a.name, namesMessages: true, module: adapter, mode: folderMode(profile), env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config), CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
 }
 
 /**
@@ -558,4 +560,4 @@ function agents(opts = {}) {
   });
 }
 
-module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, folderOnlyArgs, FOLDER_MODE, mcpServerNames, lookUpShortPath, onPathChecked, hostError };
+module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, folderOnlyArgs, folderMode, mcpServerNames, lookUpShortPath, onPathChecked, hostError };

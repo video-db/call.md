@@ -575,7 +575,11 @@
     await action({ type: 'education-point', step });
   }
   // When the guide ends from its card, the focus goes to Help & what's new, where it can be replayed, not to the page.
-  function focusAfterGuide() { if (!doc.activeElement || doc.activeElement === doc.body) $('nav-help')?.focus({ preventScroll: true }); }
+  // Main refreshes the window before it answers, so the card may still show here: a focus still inside it counts as lost.
+  function focusAfterGuide() {
+    const at = doc.activeElement;
+    if (!at || at === doc.body || $('edu-coach').contains(at)) $('nav-help')?.focus({ preventScroll: true });
+  }
   async function stepDone(step, fromCard = false) {
     const reply = await invoke({ type: 'education-done', step }).catch(() => null);
     await refreshState();

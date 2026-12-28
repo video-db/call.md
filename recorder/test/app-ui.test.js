@@ -540,6 +540,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     }
     get className() { return [...this._classes].join(' '); }
     set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get parentNode() { return this.parentElement; }
     get childElementCount() { return this.children.filter(child => child.tagName !== "#text").length; }
     get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
     set textContent(v) { this.children.forEach(resetFocusIfRemoved); this._text = String(v); this.children = []; }
@@ -1119,11 +1120,10 @@ test('after going back to a call a search hides, state updates keep a focused ro
 
 test('Get started focuses the card\'s main button when the person starts a step or presses Next, never on a refresh', async () => {
   const E = require('../lib/education');
-  const steps = E.STEPS.map((st) => ({ id: st.id, title: st.title, done: false }));
+  const steps = E.STEPS.slice(0, 2).map((st) => ({ id: st.id, title: st.title, done: false })); // two steps: the second card ends with Done
   const pointer = (step, sel) => ({ step, view: 'calls', sel, title: `Title ${step}`, body: 'Body' });
   const base = { calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, education: { steps, pointer: null, sample: 'sample' } };
-  let onSkip = () => {};
-  const app = mountListApp(base, (msg) => { if (msg.type === 'education-skip') onSkip(); return msg.type === 'education-done' ? { ok: true, next: 'find' } : { ok: true }; });
+  const app = mountListApp(base, (msg) => (msg.type === 'education-done' ? { ok: true, next: msg.step === 'record' ? 'find' : null } : { ok: true }));
   await settle();
   // Shown by a refresh, without the person asking: the focus stays where it is.
   app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') } });
@@ -1146,13 +1146,23 @@ test('Get started focuses the card\'s main button when the person starts a step 
   app.pushState({ ...base, education: { ...base.education, pointer: pointer('find', '#search-label') } });
   assert.equal(app.byId.get('edu-coach').dataset.step, 'find');
   assert.equal(app.doc.activeElement, app.byId.get('edu-coach').querySelector('.button.primary'));
-  // Skip ends the guide: as the card goes, the focus moves to Help & what's new, not to the page.
+  // Done on the last step ends the guide: the focus moves to Help & what's new, not to the page. The card still shows
+  // when the answer comes (main refreshes first), and hides only with the next state.
+  const done = app.byId.get('edu-coach').querySelector('.button.primary');
+  assert.equal(done.textContent, 'Done');
+  await done.click();
+  await settle();
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'), 'Done: the focus is on Help & what\'s new');
+  app.pushState(base);
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'));
+  // Skip the same way.
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('find', '#search-label') } });
   const skip = app.byId.get('edu-coach').querySelectorAll('.button.quiet').find((b) => b.textContent === 'Skip');
   skip.focus();
-  onSkip = () => { app.doc.activeElement = app.doc.body; }; // the card hides, and its button takes the focus with it
   await skip.click();
   await settle();
-  assert.equal(app.doc.activeElement, app.byId.get('nav-help'));
+  app.pushState(base);
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'), 'Skip: the focus is on Help & what\'s new');
 });
 
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {

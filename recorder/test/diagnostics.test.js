@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const LF = require('../lib/log-files');
 const D = require('../lib/diagnostics');
+const P = require('../lib/paths');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-logs-'));
 
@@ -94,6 +95,154 @@ test('the report: a README, report.json and the last 7 days of logs, newest firs
   for (const k of Object.keys(files)) assert.equal(back[k].toString(), files[k].toString());
   assert.match(D.newReportId(new Date(2026, 10, 24)), /^CM-261124-[A-Z2-9]{4}$/);
   assert.equal(D.crc32(Buffer.from('123456789')), 0xcbf43926, 'the standard check value');
+});
+
+// ------------------------------------------------- names of calls (an id holds the title)
+
+const WHEN = new Date(2026, 9, 30, 10, 30);
+const STAMP = '2026-10-30-1030-';
+const CODE = /2026-10-30-1030-(call-[A-Z2-9]{6})(?![\w-])/g;
+const codesIn = (text) => [...String(text).matchAll(CODE)].map((m) => m[1]);
+const line = (extra) => `${JSON.stringify({ at: WHEN.toISOString(), level: 'warn', msg: 'saving failed', ...extra })}\n`;
+
+/** A report from log lines, and from calls whose folders are there: { json, log, all }. */
+function reportOf({ lines = [], ids = [], home = '/Users/someone' }) {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'recorder.log'), lines.join(''));
+  for (const id of ids) {
+    fs.mkdirSync(path.join(dir, 'calls', id), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'calls', id, 'info.json'), '{"status":"done"}');
+  }
+  const recordings = D.recentRecordings((id) => path.join(dir, 'calls', id), () => ids);
+  const files = D.collectReport('CM-261030-ABCD', { facts: { recordings }, callIds: ids, logDir: dir, home });
+  const [json, log] = ['report.json', 'logs/recorder.log'].map((name) => files[name].toString());
+  return { json, log, all: json + log };
+}
+
+test('a call\'s name is in no file of the report, and its lines can still be matched', () => {
+  const id = P.newMeetingId('Salary review: Zoë Example', WHEN);
+  assert.equal(id, `${STAMP}salary-review-zoe-example`);
+  const { json, log, all } = reportOf({
+    ids: [id],
+    lines: [
+      line({ meeting: id }),
+      line({ meetingId: id, error: `Error: ENOENT: no such file or directory, open '/Users/someone/Call.md/${id}/info.json'\n    at open (node:fs:1:2)` }),
+      line({ error: `EBUSY: rename 'C:\\Users\\someone\\Call.md\\${id}\\a.tmp' -> 'C:\\Users\\someone\\Call.md\\${id}'` }),
+      line({ error: `file:///Users/someone/Call.md/${id}: gone, ${id}, (${id}).` }),
+      `plain text ${id}\n`,
+    ],
+  });
+  assert.doesNotMatch(all, /salary|review|zoe|example/i);
+  assert.equal(JSON.parse(json).recordings[0].id, `${STAMP}${codesIn(json)[0]}`);
+  assert.equal(codesIn(log).length, 9, log);
+  assert.equal(new Set(codesIn(all)).size, 1, 'one call, one code, in every file');
+  assert.match(log, /~\/Call\.md\/2026-10-30-1030-call-[A-Z2-9]{6}\/info\.json/, 'the rest of the path stays');
+  for (const l of log.trim().split('\n').slice(0, 4)) JSON.parse(l);
+});
+
+test('names with accents, other scripts, symbols, key-like words or a number at the end are taken out whole', () => {
+  const titles = ['Réunion budgétaire', 'Müller & Söhne', '给客户的电话', '고객 통화', 'مكالمة العميل', '“Acme” – offer…', 'Bell \u0007 ring', '🎉 Launch', `${'x'.repeat(59)}🎉`, 'mcp-integration-plan', 'sk-longenoughname', 'Token: budget'];
+  for (const title of titles) {
+    const id = P.newMeetingId(title, WHEN);
+    const second = P.newMeetingId(title, WHEN, (c) => c === id);
+    assert.equal(second, `${id}-2`);
+    const { log } = reportOf({ lines: [id, second].flatMap((i) => [line({ meeting: i }), line({ error: `open '/x/${i}/info.json'` }), line({ error: `file:///x/${encodeURIComponent(i.toWellFormed())}/info.json` })]) });
+    for (const l of log.trim().split('\n')) {
+      const { meeting, error } = JSON.parse(l);
+      assert.match(meeting || error, /^(open '\/x\/|file:\/\/\/x\/)?2026-10-30-1030-call-[A-Z2-9]{6}(\/info\.json'?)?$/, `${title}: ${l}`);
+    }
+    const codes = codesIn(log);
+    assert.equal(codes.length, 6);
+    assert.equal(new Set(codes).size, title.startsWith('x') ? 4 : 2, `${title}: a call and the second of that name have a code each`);
+  }
+});
+
+test('a name cut off in a long message is taken out too', () => {
+  const id = P.newMeetingId('Salary review Zoe Example', WHEN);
+  for (let cut = STAMP.length + 1; cut <= id.length; cut += 1) {
+    const { log } = reportOf({ lines: [line({ line: `open /x/${id.slice(0, cut)}…` }), line({ line: `open /x/${id.slice(0, cut)}` })] });
+    assert.equal(codesIn(log).length, 2, log);
+    assert.doesNotMatch(log, /1030-[a-z]+(?<!-call)[-…"]/, log);
+  }
+});
+
+test('a folder renamed by hand is a call as well: spaces, quotes and punctuation in its name', () => {
+  const ids = ['acme final offer', 'acme final', 'Jane\'s call, part 2', 'the "big" deal', 'a.b (c)'].map((name) => STAMP + name);
+  for (const id of ids) assert.ok(P.isMeetingId(id));
+  const lines = ids.flatMap((id) => [line({ meeting: id }), line({ error: `open '/x/${id}/info.json'` }), line({ error: `rmdir '/x/${id}'` })]);
+  const left = /acme|final|offer|jane|part 2|big|deal|a\.b|\(c\)/i;
+  const { json, log, all } = reportOf({ ids, lines });
+  assert.doesNotMatch(all, left);
+  assert.equal(new Set(codesIn(all)).size, ids.length);
+  assert.equal(codesIn(log).length, lines.length);
+  assert.equal(JSON.parse(json).recordings.length, ids.length);
+  // Deleted since, so only the text around it says where the name ends.
+  const gone = reportOf({ lines: ids.slice(0, 3).flatMap((id) => [line({ meeting: id }), line({ error: `open '/x/${id}/info.json'` })]) });
+  assert.doesNotMatch(gone.log, left);
+});
+
+// Each [home, text, expected]: the forms a path takes in a log, whatever computer the tests run on.
+// USERS keeps the made-up people out of this file as paths: release.test.mjs allows nobody's home folder in it.
+const USERS = 'Users';
+const HOMES = {
+  'Windows, plain': [`C:\\${USERS}\\Example`, `path C:\\${USERS}\\Example\\x`, 'path ~\\x'],
+  'Windows, in JSON': [`C:\\${USERS}\\Example`, JSON.stringify({ link: `C:\\${USERS}\\Example\\x.lnk` }), '{"link":"~\\\\x.lnk"}'],
+  'Windows, in JSON inside JSON': [`C:\\${USERS}\\Example`, JSON.stringify({ line: JSON.stringify({ link: `C:\\${USERS}\\Example\\x` }) }), '{"line":"{\\"link\\":\\"~\\\\\\\\x\\"}"}'],
+  'Windows, the folder alone in JSON': [`C:\\${USERS}\\Example`, JSON.stringify({ cwd: `C:\\${USERS}\\Example` }), '{"cwd":"~"}'],
+  'Windows, forward slashes': [`C:\\${USERS}\\Example`, `C:/${USERS}/Example/x`, '~/x'],
+  'Windows, a file link': [`C:\\${USERS}\\Example`, `at file:///C:/${USERS}/Example/x.js:1:2`, 'at file:///~/x.js:1:2'],
+  'Windows, percent-encoded': [`C:\\${USERS}\\Example Person`, encodeURIComponent(`C:\\${USERS}\\Example Person\\x`), '~%5Cx'],
+  'Windows, another case': [`C:\\${USERS}\\Example`, `c:\\${USERS.toLowerCase()}\\EXAMPLE\\x`, '~\\x'],
+  'Windows, a space': [`C:\\${USERS}\\Example Person`, JSON.stringify({ a: `C:\\${USERS}\\Example Person\\x`, b: `file:///C:/${USERS}/Example%20Person/x` }), '{"a":"~\\\\x","b":"file:///~/x"}'],
+  'Windows, an accent': [`C:\\${USERS}\\Zoé`, JSON.stringify({ a: `C:\\${USERS}\\Zoé\\x`, b: `C:\\${USERS.toUpperCase()}\\ZOÉ\\x`, c: `file:///C:/${USERS}/Zo%C3%A9/x`, d: `C:\\${USERS}\\Zoe\u0301\\x` }), '{"a":"~\\\\x","b":"~\\\\x","c":"file:///~/x","d":"~\\\\x"}'],
+  'Windows, another script': [`C:\\${USERS}\\王小明`, JSON.stringify({ a: `C:\\${USERS}\\王小明\\x`, b: `file:///C:/${USERS}/${encodeURI('王小明')}/x` }), '{"a":"~\\\\x","b":"file:///~/x"}'],
+  'Windows, the short name': [`C:\\${USERS}\\Example Person`, JSON.stringify({ tmp: `C:\\${USERS}\\EXAMPL~1\\AppData\\Local\\Temp` }), '{"tmp":"~\\\\AppData\\\\Local\\\\Temp"}'],
+  'Windows, the short name of a name with a dot': [`C:\\${USERS}\\example.person`, JSON.stringify({ tmp: `C:\\${USERS}\\EXAMPL~1.PER\\AppData` }), '{"tmp":"~\\\\AppData"}'],
+  'Windows, a network home': ['\\\\server\\homes\\Example', JSON.stringify({ a: '\\\\server\\homes\\Example\\x' }), '{"a":"~\\\\x"}'],
+  'Windows, a longer name': [`C:\\${USERS}\\Ann`, JSON.stringify({ a: `C:\\${USERS}\\Ann\\x`, b: `C:\\${USERS}\\Anna\\x`, c: `C:\\${USERS}\\Ann.CORP\\x`, d: `C:/${USERS}/Ann%20B/x` }), `{"a":"~\\\\x","b":"C:\\\\${USERS}\\\\Anna\\\\x","c":"C:\\\\${USERS}\\\\Ann.CORP\\\\x","d":"C:/${USERS}/Ann%20B/x"}`],
+  'macOS, a longer name': [`/${USERS}/ann`, `/${USERS}/ann/x /${USERS}/anna/x /${USERS}/ann-b/x '/${USERS}/ann'`, `~/x /${USERS}/anna/x /${USERS}/ann-b/x '~'`],
+  'macOS, a file link with an accent': [`/${USERS}/zoé`, `file:///${USERS}/zo%C3%A9/x and /${USERS}/zoe\u0301/x`, 'file://~/x and ~/x'],
+  'Linux, percent-encoded': ['/home/example', encodeURIComponent('/home/example/x'), '~%2Fx'],
+};
+for (const [name, [home, text, expected]] of Object.entries(HOMES)) {
+  test(`the home folder is ~: ${name}`, () => assert.equal(D.redact(text, home), expected));
+}
+
+test('without a home folder nothing is taken for one, and a plain path on this computer still is', () => {
+  for (const none of ['', '/', null]) assert.equal(D.redact('/usr/lib and C:\\x', none), '/usr/lib and C:\\x');
+  assert.equal(D.redact(JSON.stringify({ file: path.join(os.homedir(), 'x') })).includes(JSON.stringify(os.homedir()).slice(1, -1)), false);
+});
+
+test('a display is in the report by its number, never by its own name', () => {
+  const dir = tmp();
+  const names = ['Zoe\'s TV', 'The "big" Zoe', 'Zoe. Recording'];
+  const said = [...names, 'Display 2'].flatMap((name) => [`${name} isn't connected. Recording audio only.`, `Couldn't record ${name}. Recording audio only.`]);
+  const others = ["Couldn't record that window. Audio only.", 'The live transcript is back.'];
+  fs.writeFileSync(path.join(dir, 'recorder.log'), [...said, ...others].map((msg) => line({ msg })).join(''));
+  const screen = { available: true, live: false, state: 'next', app: 'Display 2', display: 2, label: 'Zoe\'s TV', on: true };
+  const facts = { recorder: { status: 'idle', sending: null, screen } };
+  const files = D.collectReport('CM-261030-ABCD', { facts, logDir: dir });
+  const { label, ...kept } = screen;
+  assert.deepEqual(JSON.parse(files['report.json']).recorder, { status: 'idle', sending: null, screen: kept });
+  assert.equal(screen.label, label, 'the app\'s own state is not changed');
+  const messages = files['logs/recorder.log'].toString().trim().split('\n').map((l) => JSON.parse(l).msg);
+  const nameless = names.flatMap(() => ["A display isn't connected. Recording audio only.", "Couldn't record a display. Recording audio only."]);
+  assert.deepEqual(messages, [...nameless, ...said.slice(-2), ...others]);
+});
+
+test('two reports give the same call different codes, so a name can\'t be guessed and checked', () => {
+  const id = P.newMeetingId('Weekly', WHEN);
+  const codes = Array.from({ length: 5 }, () => codesIn(reportOf({ ids: [id], lines: [line({ meeting: id })] }).all)).map((found) => {
+    assert.equal(found.length, 2);
+    assert.equal(found[0], found[1]);
+    return found[0];
+  });
+  assert.equal(new Set(codes).size, 5);
+});
+
+test('dates, days, log names and capture ids are left as they are', () => {
+  const text = 'recorder-2026-10-30.log recorder-2026-10-30-2.log 2026-10-30T10:30:00.000Z cap-0f8fad5b-d9cb-469f-a165-70867728950e 2026-10-30';
+  assert.equal(D.redact(text, '/Users/alex'), text);
 });
 
 test('redaction catches every form a stored key or token takes in a log line, whatever it is named', () => {

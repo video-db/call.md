@@ -20,10 +20,15 @@ const { listLogFiles } = require('./log-files');
 const REPORT_DAYS = 7;
 const REPORT_MAX_LOG_BYTES = 20 * 1024 * 1024; // the most log text a report carries, newest first
 
+/** Random characters that are easy to read out: no I, L, O, U, 0 or 1. */
+function randomCode(length) {
+  const alphabet = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
+  return Array.from(crypto.randomBytes(length), (b) => alphabet[b % alphabet.length]).join('');
+}
+
 /** A short id a person can read out or paste: CM-YYMMDD-XXXX. */
 function newReportId(now = new Date()) {
-  const alphabet = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
-  const suffix = Array.from(crypto.randomBytes(4), (b) => alphabet[b % alphabet.length]).join('');
+  const suffix = randomCode(4);
   const pad = (n) => String(n).padStart(2, '0');
   return `CM-${String(now.getFullYear()).slice(2)}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${suffix}`;
 }
@@ -45,13 +50,94 @@ const RULES = [
   [/(https?:\/\/[^\s"'?#]+)\?[^\s"']*/g, '$1?[query redacted]'],
   // Email addresses
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email]'],
+  // A display's own name, which can be a person's ("Zoe's TV"), in the two messages of recorder.js that say it
+  [/(?<="msg":")(?!Display \d+ isn't)(?:[^"\\\n]|\\.)+(?= isn't connected\. Recording audio only\.")/g, 'A display'],
+  [/(?<="msg":"Couldn't record )(?!Display \d+\.)(?:[^"\\\n]|\\.)+(?=\. Recording audio only\.")/g, 'a display'],
 ];
 
-/** Removes keys, tokens, signed links and email addresses; the home folder becomes ~. */
-function redact(text, home = os.homedir()) {
-  let out = String(text);
+const STAMP = '\\d{4}-\\d{2}-\\d{2}-\\d{4}-'; // how a call's id starts (newMeetingId in paths.js); its title follows
+// A title as newMeetingId writes it: no spaces and none of the characters slugify takes out. In a link it can be
+// percent-encoded, and in JSON a control character is \u0001.
+const TITLE = '(?:[^\\s/\\\\?%*:|"<>.,;!@#$\\^&()\\[\\]{}\'`~+=]|%[0-9A-Fa-f]{2}|\\\\+u[0-9A-Fa-f]{4})+';
+// A folder renamed by hand can hold anything: as a whole JSON value, and as a folder in a path.
+const RENAMED_VALUE = `(?<="${STAMP})(?:[^"\\\\/\\n]|\\\\+u[0-9A-Fa-f]{4})+(?=")`;
+const RENAMED_FOLDER = `(?<=[\\\\/]${STAMP})(?:[^\\\\/":\\n']|'(?=\\p{L})|\\\\+u[0-9A-Fa-f]{4})+(?=[\\\\/])`;
+
+const literal = (text) => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+
+/** One spelling for a title, however the text around it wrote it (JSON, a link, composed or decomposed accents). */
+function plainTitle(title) {
+  let out = title;
+  try {
+    for (let i = 0; i < 2 && out.includes('\\'); i += 1) out = JSON.parse(`"${out}"`);
+  } catch {
+    // not JSON
+  }
+  try {
+    out = decodeURIComponent(out);
+  } catch {
+    // not from a link
+  }
+  return out.normalize('NFC');
+}
+
+/**
+ * A call's id holds its title, so a report never carries one: this returns a function that puts a code in the title's
+ * place, 2026-10-30-1030-design-review -> 2026-10-30-1030-call-7KQ2MX. The same call gets the same code each time that
+ * function is used, so its lines can still be matched. The code is random, never worked out from the title: a name
+ * could be guessed and checked against it. ids: the calls there are, for folders renamed by hand.
+ */
+function callCodes(ids = []) {
+  const codes = new Map();
+  const split = new RegExp(`^(${STAMP})(.+)$`, 'su');
+  const plain = new RegExp(`^${TITLE}$`, 'u');
+  const renamed = new Set();
+  for (const id of ids) {
+    const title = split.exec(id)?.[2];
+    if (title && !plain.test(title)) for (const form of [title, JSON.stringify(title).slice(1, -1)]) renamed.add(form);
+  }
+  const known = [...renamed].sort((a, b) => b.length - a.length).map(literal);
+  const pattern = new RegExp(`(?<!\\d)(${STAMP})(${[...known, RENAMED_VALUE, RENAMED_FOLDER, TITLE].join('|')})`, 'gu');
+  return (text) => text.replace(pattern, (_, stamp, title) => {
+    const key = stamp + plainTitle(title);
+    if (!codes.has(key)) {
+      let code;
+      do code = `call-${randomCode(6)}`; while ([...codes.values()].includes(code));
+      codes.set(key, code);
+    }
+    return stamp + codes.get(key);
+  });
+}
+
+/**
+ * The home folder in every way a log writes it: with single, doubled (JSON) or forward slashes, in a file link and
+ * percent-encoded, with composed or decomposed accents; on Windows also in another case and with short names, as
+ * %TEMP% has them (EXAMPL~1). Never a part of a longer name: C:\Users\Ann is not in C:\Users\Anna.
+ */
+function homePattern(home) {
+  const share = /^[\\/]{2}/.test(home);
+  const windows = share || /^[A-Za-z]:/.test(home);
+  const parts = home.toWellFormed().split(windows ? /[\\/]+/ : /\/+/).filter(Boolean);
+  if (!parts.length) return null;
+  const slash = windows ? '(?:[\\\\/]|%5C|%2F)' : '(?:\\/|%2F)';
+  const forms = parts.map((part) => {
+    const spelled = [part, ...(windows ? [part.toLowerCase(), part.toUpperCase()] : [])].flatMap((p) => [p.normalize('NFC'), p.normalize('NFD')]);
+    const all = new Set(spelled.flatMap((p) => [p, encodeURI(p), encodeURIComponent(p)]));
+    // Only a name that doesn't fit 8.3 has a short one, and Windows alone knows which.
+    const short = windows && !/^(?:[\w-]{1,8}(?:\.[\w-]{1,3})?|[A-Za-z]:)$/.test(part) ? '|[^\\s\\\\/"\':]{1,8}~\\d+(?:\\.[^\\s\\\\/"\'.:]{1,3})?' : '';
+    return `(?:${[...all].map(literal).join('|')}${short})`;
+  });
+  const start = share ? `${slash}+` : windows ? '' : slash;
+  const end = '(?![\\p{L}\\p{N}\\p{M}_-]|\\.[\\p{L}\\p{N}]|%(?!5C|2F|2[27])[0-9A-F]{2})';
+  return new RegExp(start + forms.join(`${slash}+`) + end, windows ? 'giu' : 'gu');
+}
+
+/** Removes the names of calls, keys, tokens, signed links and email addresses; the home folder becomes ~. */
+function redact(text, home = os.homedir(), nameCalls = callCodes()) {
+  let out = nameCalls(String(text)); // first: a title can look like a key to the rules below
   for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement);
-  if (home && home.length > 1) out = out.split(home).join('~');
+  const homes = home ? homePattern(home) : null;
+  if (homes) out = out.replace(homes, '~');
   return out;
 }
 
@@ -69,9 +155,12 @@ This file helps the Call.md team understand a problem you had. Nothing here was 
 anywhere; share it only if you choose to.
 
 What is inside
-- report.json: Call.md, recorder and macOS versions, your computer's chip, permission
-  states, your settings (choices only), and the state of your recent recordings (ids,
-  dates, lengths and whether they reached VideoDB, no names).
+- report.json: Call.md and system versions, your computer's chip, memory, free disk
+  space, language and time zone, permission states, whether and how you are signed in,
+  your settings (choices only), the app or the number of the display chosen for recording,
+  what Call.md is doing now (recording, or how far sending one has got), an id for this
+  launch, and the state of your recent recordings (dates, lengths, VideoDB's id for the
+  recording session and whether they reached VideoDB).
 - logs/: Call.md's logs from the last ${REPORT_DAYS} days, with what the recorder said about
   itself.
 
@@ -79,11 +168,14 @@ What is never included
 - Your VideoDB API key or sign-in tokens.
 - Recordings, transcripts, reviews, meeting names, attendees or window titles.
 
-Keys, tokens, signed links and email addresses are removed from the logs before they
-are saved here, and your home folder is shown as ~. You can open every file and read it.
+In place of a call's name there is a code, such as call-7KQ2MX. It is made up for this
+report, and is the same for that call in every file here.
+
+Keys, tokens, signed links and email addresses are removed before the files are saved
+here, and your home folder is shown as ~. You can open every file and read it.
 `;
 
-/** The recent meetings, by id and state only: never a title, an attendee or a window. */
+/** The recent meetings, by id and state only: never an attendee or a window. The id holds the title: redact takes it out. */
 function recentRecordings(meetingsDir, listIds, n = 20) {
   const out = [];
   for (const id of listIds().slice(0, n)) {
@@ -107,16 +199,25 @@ function recentRecordings(meetingsDir, listIds, n = 20) {
   return out;
 }
 
+/** The facts without the screen button's words: they can be a display's own name. Its number, or the window's app, stays. */
+function withoutDisplayName(facts) {
+  if (!facts.recorder?.screen) return facts;
+  const { label, ...screen } = facts.recorder.screen;
+  return { ...facts, recorder: { ...facts.recorder, screen } };
+}
+
 /**
  * The report's files, keyed by their path in the zip. facts: what main.js
  * knows (app, system, permissions, account, settings, recordings, sending).
  * logDirs: [{ dir, current, prefix }] whose recorder*.log files go in;
- * extraLogs: other single files (boot.log, install.log).
+ * extraLogs: other single files (boot.log, install.log). callIds: every call
+ * there is, so that names of folders renamed by hand are found too.
  */
-function collectReport(reportId, { facts = {}, logDir = null, extraLogs = [], now = new Date(), home = os.homedir() } = {}) {
+function collectReport(reportId, { facts = {}, callIds = [], logDir = null, extraLogs = [], now = new Date(), home = os.homedir() } = {}) {
+  const nameCalls = callCodes(callIds); // one for the whole report: a call has the same code in every file
   const files = {
     'README.txt': Buffer.from(README),
-    'report.json': Buffer.from(redact(JSON.stringify({ reportId, createdAt: now.toISOString(), ...facts }, null, 2), home)),
+    'report.json': Buffer.from(redact(JSON.stringify({ reportId, createdAt: now.toISOString(), ...withoutDisplayName(facts) }, null, 2), home, nameCalls)),
   };
   const since = new Date(now.getTime() - REPORT_DAYS * 24 * 60 * 60 * 1000);
   let budget = REPORT_MAX_LOG_BYTES;
@@ -128,7 +229,7 @@ function collectReport(reportId, { facts = {}, logDir = null, extraLogs = [], no
     } catch {
       return;
     }
-    const kept = tailWithin(redact(text, home), budget);
+    const kept = tailWithin(redact(text, home, nameCalls), budget);
     budget -= Buffer.byteLength(kept);
     files[zipName] = Buffer.from(kept);
   };
@@ -239,4 +340,4 @@ function unzip(buf) {
   return out;
 }
 
-module.exports = { REPORT_DAYS, REPORT_MAX_LOG_BYTES, README, newReportId, redact, tailWithin, recentRecordings, collectReport, zip, unzip, crc32 };
+module.exports = { REPORT_DAYS, REPORT_MAX_LOG_BYTES, README, newReportId, callCodes, redact, tailWithin, recentRecordings, collectReport, zip, unzip, crc32 };

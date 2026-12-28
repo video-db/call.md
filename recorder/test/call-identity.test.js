@@ -254,10 +254,10 @@ test('What a crash left before a save was bound stays, never shows as a call and
   const at = setup();
   const call = record(A);
   F.step('finish', finishing(call));
-  const crash = () => {
-    const died = other(`const write = fs.writeFileSync;
+  const crash = () => { // in a save before a request goes out
+    const died = other(`const write = fs.writeFileSync, G = require('../lib/meeting-guard');
       fs.writeFileSync = (file, ...args) => { write(file, ...args); if (String(file).endsWith('control')) process.exit(42); };
-      F.step('state', ${JSON.stringify({ ...call.job, name: 'summary.json', value: {} })});`);
+      G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'summary.json'), '{}', undefined, true), ${JSON.stringify(call.job)});`);
     assert.equal(died.status, 42, died.stderr);
   };
   const leftovers = () => fs.readdirSync(at.root).filter(name => name.startsWith('.callmd-init-'));

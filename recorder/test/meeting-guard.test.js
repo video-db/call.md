@@ -127,7 +127,7 @@ test('Windows moves never rename a file or directory with an open handle', t => 
     renameSync(from, to);
   });
   const file = path.join(a.dir, 'info.json');
-  G.withMutation(A, c => G.replace(c, file, text(A, { x: 1 })), who(A));
+  G.withMutation(A, c => G.replace(c, file, text(A, { x: 1 }), undefined, true), who(A));
   G.withIndex(A, c => G.updateIndexLocked(c, () => 'row'), who(A));
   G.withDelete(A, c => {
     G.replace(c, c.marker, 'generation', undefined, true);
@@ -156,7 +156,7 @@ test('a different handle after stage publication receives no private bytes', { s
     return openSync(file, ...args);
   });
   const file = path.join(a.dir, 'summary.md');
-  assert.throws(() => G.withMutation(A, c => G.replace(c, file, 'private'), who(A)), { code: 'EBUSY' });
+  assert.throws(() => G.withMutation(A, c => G.replace(c, file, 'private', undefined, true), who(A)), { code: 'EBUSY' });
   assert.equal(redirected, true);
   assert.equal(fs.readFileSync(unrelated, 'utf8'), '');
   assert.equal(fs.existsSync(file), false);
@@ -192,7 +192,7 @@ for (const exit of ['mkdir','empty','bound','published','writing','synced','rena
             (op==='rmSync' && file.endsWith('control'))) process.exit(42);
         return result;
       };
-      G.withMutation('${A}', c=>G.replace(c,path.join(c.dir,'summary.md'),'partial'), who['${A}']);
+      G.withMutation('${A}', c=>G.replace(c,path.join(c.dir,'summary.md'),'partial',undefined,true), who['${A}']);
     `);
     assert.equal(result.status, 42, result.stderr);
     const entries = fs.readdirSync(a.root);
@@ -303,7 +303,7 @@ test('a sweep preserves a live stage and refuses unexpected children before clea
     }
     return renameSync(from, to);
   });
-  G.withMutation(A, c => G.replace(c, path.join(c.dir, 'summary.md'), 'words'), who(A));
+  G.withMutation(A, c => G.replace(c, path.join(c.dir, 'summary.md'), 'words', undefined, true), who(A));
   block.mock.restore();
   const other = child(`
     try { G.withDelete('${A}', c => G.sweepStages(c.id)); }
@@ -323,7 +323,7 @@ test('a sweep preserves a live stage and refuses unexpected children before clea
 
 /** A save that a crash left with its text in it. Gives its folder. */
 function unfinished(a) {
-  const died = child(`G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'summary.md'), 'half', () => process.exit(42)), who['${A}']);`);
+  const died = child(`G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'summary.md'), 'half', () => process.exit(42), true), who['${A}']);`);
   assert.equal(died.status, 42, died.stderr);
   const [name] = fs.readdirSync(a.root).filter(n => n.startsWith('.callmd-stage-'));
   return path.join(a.root, name);
@@ -377,7 +377,7 @@ test('A save that fails, or whose clean-up fails halfway, leaves nothing once fi
       if (match(file)) throw Object.assign(new Error('held'), { code: 'EPERM', syscall: method });
       return real(file, ...args);
     });
-    try { G.withMutation(A, c => G.replace(c, path.join(c.dir, 'summary.md'), 'words'), who(A)); } catch (error) { assert.equal(error.code, 'EPERM'); }
+    try { G.withMutation(A, c => G.replace(c, path.join(c.dir, 'summary.md'), 'words', undefined, true), who(A)); } catch (error) { assert.equal(error.code, 'EPERM'); }
     mock.mock.restore();
     G.withMutation(A, () => G.sweepStages(A), who(A));
     assert.deepEqual([...fs.readdirSync(root), ...fs.readdirSync(a.root)].filter(name => /callmd-(init|stage|retired)/.test(name)), [], method);

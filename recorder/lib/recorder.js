@@ -188,6 +188,7 @@ const TIMING = Object.freeze({
   streamPollMs: 2000,
   livePollMs: 500, // while waiting for recording-live: how often to check the meeting is still on
   streamWaitMs: 5 * 60_000,
+  streamAgainMs: [30_000, 60_000, 120_000, 240_000], // no streams came: they are asked for again after these waits, then every last one, until Stop
   lateStreamPollMs: 10000, // a stream that opens late is looked for this often, for lateStreamWaitMs
   lateStreamWaitMs: 5 * 60_000,
   exportFastMs: 5000, // the recording link: checked every 5 s for two minutes, then every 30 s up to an hour
@@ -2584,7 +2585,8 @@ class Recorder {
       startWait: { me: null, them: null }, // since when a started transcript has not said transcript_started
       instant: false, // capture 0.3.6: recording at once, the live streams later (recording-live)
       liveWait: null, // while the transcript waits for recording-live: call it with 'live' or 'unavailable'
-      liveGaveUp: false, // no streams came (LIVE_UNAVAILABLE, or none in time): the transcript starts at the next recording-live
+      liveGaveUp: false, // no streams came (LIVE_UNAVAILABLE, or none in time): askStreamsAgain goes on, and recording-live starts the transcript at once
+      askingStreams: false, // askStreamsAgain runs
       transcriptRestarts: { me: 0, them: 0 },
       stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
       halts: [], // the mute, pause and resume events of the call (withoutMuted)
@@ -7371,20 +7373,58 @@ class Recorder {
       if (ready === 'unavailable') return this.liveUnavailable(m);
       // 'live', or no word for streamWaitMs: look for the streams as before.
     }
-    let streams;
+    const found = await this.findStreams(m, { timeoutMs: this.t.streamWaitMs, everyMs: this.t.streamPollMs, isCancelled });
+    if (found === null) {
+      m.liveGaveUp = true;
+      this.askStreamsAgain(m);
+    } else if (found) this.beginTranscripts(m, found);
+  }
+
+  /** The call's audio streams at VideoDB: { me, them }, null when there are none so far, or false when nobody needs to look any more. */
+  async findStreams(m, { timeoutMs, everyMs, isCancelled }) {
     try {
-      streams = await this.vdbRead(m, () =>
-        m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs: this.t.streamWaitMs, settleMs: m.absent.me || m.absent.them ? 0 : this.t.streamSettleMs, everyMs: this.t.streamPollMs, isCancelled })
+      const streams = await this.vdbRead(m, () =>
+        m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs, settleMs: m.absent.me || m.absent.them ? 0 : this.t.streamSettleMs, everyMs, isCancelled })
       );
+      return isCancelled() ? false : streams;
     } catch (error) {
       const noCredit = this.guardCredit(error);
       if (noCredit) m.late.over = true; // said in its own words
-      if (noCredit || isCancelled()) return;
+      if (noCredit || isCancelled()) return false;
       this.log('warn', 'the audio streams did not open', { error: String(error) });
-      m.liveGaveUp = true;
-      return;
+      return null;
     }
-    if (isCancelled()) return;
+  }
+
+  /**
+   * No streams came: they are asked for again until they are there or the recording stops, with growing waits (streamAgainMs).
+   * One series at a time. recording-live ends it: the capture says that they are there, and startTranscripts looks for them.
+   */
+  async askStreamsAgain(m) {
+    if (m.askingStreams) return;
+    m.askingStreams = true;
+    const isCancelled = () => this.m !== m || m.stopping || m.closed || !m.liveGaveUp;
+    const waits = this.t.streamAgainMs;
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        await this.pauseFor(m, waits[Math.min(attempt, waits.length - 1)]);
+        if (isCancelled()) return;
+        // Long enough for the second side to follow the first.
+        const found = await this.findStreams(m, { timeoutMs: this.t.streamSettleMs + 2 * this.t.lateStreamPollMs, everyMs: this.t.lateStreamPollMs, isCancelled });
+        if (found === null) continue;
+        if (found) this.beginTranscripts(m, found);
+        return;
+      }
+    } catch (error) {
+      this.log('error', 'transcript start failed', { error: String(error) });
+    } finally {
+      m.askingStreams = false;
+    }
+  }
+
+  /** The streams are there: each side's transcript starts, and a side without one is said. */
+  beginTranscripts(m, streams) {
+    m.liveGaveUp = false;
     this.adoptStreams(m, streams);
     for (const side of SIDES) if (streams[side]) this.syncTranscript(m, side, { initial: true });
     const darwin = this.d.platform === 'darwin';
@@ -7443,6 +7483,7 @@ class Recorder {
     if (m.liveGaveUp) return;
     m.liveGaveUp = true;
     this.log('warn', 'the live streams are not available; recording on this computer only');
+    this.askStreamsAgain(m);
   }
 
   adoptStreams(m, streams) {

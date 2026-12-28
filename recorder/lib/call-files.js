@@ -22,6 +22,7 @@ const { readText, missingFor } = require('./file-id');
 const P = require('./paths');
 const store = require('./store');
 const { CallLog, turn } = require('./call-log');
+const Marks = require('./call-marks');
 const T = require('./transcript');
 const md = require('./export-md');
 const { computeMetrics, mutedSpansFrom } = require('./coach');
@@ -133,6 +134,7 @@ function wholeLog(c, info, more) {
   return log;
 }
 
+let dataFolder = null; // this profile's
 let logWaitMs;
 const LOOKS = 5, EVENT_LOG_MS = 2000;
 /** To finish a call: a log that is missing is looked for again and again first. After that its call is finished without it. */
@@ -291,9 +293,17 @@ function recover(job) {
     sweepUp(c);
     if (info.status !== 'recording') {
       Claim.dropProof(c.id);
+      Marks.drop(dataFolder, c.id, info, path.join(c.dir, EVENTS));
       return finishedBefore(c, info);
     }
-    const log = logToFinish(c, info);
+    let log = logToFinish(c, info);
+    // It ended with a Stop whose last lines couldn't be written any more: what they said is added first.
+    const left = log.text === null ? null : Marks.missing(dataFolder, { id: c.id, info, events: log.events });
+    if (left) {
+      addEvents(c, log.text, left);
+      log = logToFinish(c, info);
+      note('a call gets the end its log lacked', { marks: left.length - 1 });
+    }
     const { text, events } = log;
     const startedAt = Date.parse(info.started_at);
     // The end an earlier try wrote for a crash has that try's time, not the recording's.
@@ -311,6 +321,7 @@ function recover(job) {
     const done = finishLocked(c, info, { ...job, log,
       ended: { ended_at: new Date(lastTs).toISOString(), duration_sec: durationSec } });
     Claim.dropProof(c.id);
+    Marks.drop(dataFolder, c.id, info, path.join(c.dir, EVENTS));
     return done;
   });
 }
@@ -592,6 +603,7 @@ function step(name, job) {
 /** dataDir: this profile's data folder. waitMs: how long a missing log is looked for (tests). */
 function useData(dataDir, waitMs = 20000) {
   logWaitMs = waitMs;
+  dataFolder = dataDir;
   hintFile = path.join(dataDir, 'index-pending.json');
   hintChanges.clear();
   Claim.useProofs(dataDir);

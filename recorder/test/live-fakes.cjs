@@ -4,7 +4,8 @@
  * A slow calls folder. Loaded into the live thread by its tests, before it notes disk operations, and used by them for the
  * main thread too: every disk operation on something inside the folder takes flags[0] ms. flags[1]: 1 makes the live thread
  * stand still in its next operation there until it is 0 again. flags[2] counts its operations there, and flags[3] ends the
- * thread at that one, or with flags[4] the whole process, at once.
+ * thread at that one, or with flags[4] the whole process, at once. flags[5]: 1 refuses every write there, as a full disk does,
+ * and 2 every opening of the log, as another program that holds it.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -33,11 +34,17 @@ function slowDown(root, before) {
 const clock = new Int32Array(new SharedArrayBuffer(4));
 const wait = (ms) => { if (ms > 0) Atomics.wait(clock, 0, 0, ms); };
 
+function refuse(how, name, args) {
+  if (how === 1 && ['writeFileSync', 'writeSync'].includes(name)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' });
+  if (how === 2 && name === 'openSync' && path.basename(String(args[0])) === 'events.jsonl') throw Object.assign(new Error('EBUSY: resource busy, open'), { code: 'EBUSY', syscall: 'open' });
+}
+
 module.exports = ({ root, flags }) => {
-  slowDown(root, () => {
+  slowDown(root, (name, args) => {
     Atomics.add(flags, 2, 1);
     if (Atomics.load(flags, 3) && Atomics.load(flags, 2) >= Atomics.load(flags, 3)) Atomics.load(flags, 4) ? process.kill(process.pid, 'SIGKILL') : process.exit(1);
     while (Atomics.load(flags, 1)) Atomics.wait(flags, 1, 1, 50);
+    refuse(Atomics.load(flags, 5), name, args);
     wait(Atomics.load(flags, 0));
   });
   return {};

@@ -62,7 +62,7 @@ class LiveSaves {
       return done(out);
     }
     this.turn = { n: ++this.number, log, job, done };
-    this.worker.postMessage({ n: this.number, name: 'live', job: { ...job, ...(this.known === log ? {} : { log: log.state() }) }, verdict: drive.handOver() });
+    this.worker.postMessage({ n: this.number, name: 'live', job: { ...job, again: this.again, ...(this.known === log ? {} : { log: log.state() }) }, verdict: drive.handOver() });
     this.known = log;
     this.worker.ref();
   }
@@ -74,6 +74,7 @@ class LiveSaves {
     this.worker?.unref();
     for (const { text, detail } of notes) this.log('warn', text, detail);
     const out = value ?? { written: 0, part: job.afterPart, error };
+    this.again = Boolean(out.again);
     log.took(job.lines.slice(0, out.written), out.size);
     done(out);
   }

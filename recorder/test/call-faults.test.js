@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { CallWrites } = require('../lib/call-writes');
 const Claim = require('../lib/recording-owner');
+const Marks = require('../lib/call-marks');
 const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
 const L = require('../lib/meeting-lock');
@@ -58,6 +59,11 @@ const STEPS = {
     fs.writeFileSync(path.join(at.data, 'current.json'), JSON.stringify({ meeting_id: A, dir: call.dir, started_at: call.read().started_at }));
     Claim.keepProof(path.join(at.data, 'current.json'));
   } },
+  'recover, with an end its log lacks': { step: 'recover', job: () => page, async before(writes, call, at) {
+    abandon(call);
+    const info = call.read();
+    await Marks.write(Marks.fileOf(at.data, info.capture_session_id), { info, id: A, marks: [{ ts: T0 + 25e3, t: 'muted', src: 'me', muted: true }], ended: { ts: T0 + 60e3, reason: 'user', duration_sec: 60 } });
+  } },
   row: { before: finished, job: () => ({}) },
   waitingRow: { before: finished, job: () => ({}) },
   event: { before: finished, job: () => ({ event: line(30, 'me', 'A late line.') }) },
@@ -82,6 +88,8 @@ const STEPS = {
   sweep: { before: finished, job: () => ({}) },
 };
 
+// A file with a call's marks that stays goes at a later launch (call-marks.test.js). One that isn't there is no fault.
+const MARKS = /^[0-9a-f]{64}\.json$/;
 // left-recording.json: what was in current.json. It only counts while a call says that it is recording, so one that stays is harmless.
 const NOTES = new Set(['current.json', 'left-recording.json']);
 function files(dir) {
@@ -103,7 +111,7 @@ async function once(name, watcher) {
   await writes.run('sweep', call.job); // what the next launch, or the next step, does first
   // A lock whose release was refused goes with the next try to take it.
   for (let i = 0; i < 100; i++) try { Gate.withIndex(A, () => {}, call.job); break; } catch { await new Promise(resolve => setTimeout(resolve, 2)); }
-  const text = JSON.stringify({ answer, files: files(at.root), kept: files(at.data).filter(([file]) => !NOTES.has(file)) }, null, 1);
+  const text = JSON.stringify({ answer, files: files(at.root), kept: files(at.data).filter(([file]) => !NOTES.has(file) && !file.startsWith('call-marks')) }, null, 1);
   fs.rmSync(at.root, { recursive: true, force: true });
   return text.replaceAll(at.root, 'ROOT').replaceAll(L.token().split('.').slice(0, -1).join('.'), 'HOLDER')
     .replace(/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}/g, 'UUID').replace(/\d+:\d+:\d+/g, 'ID');
@@ -116,19 +124,20 @@ for (const name of Object.keys(STEPS)) test('Nothing is lost or doubled when a f
   assert.equal(await once(name, (op, file) => void ops.push([op, file])), whole);
   assert.ok(ops.length > 5);
   const problems = [];
-  const check = async (what, watcher) => {
+  const check = async (what, watcher, { code, file }) => {
+    if (MARKS.test(file) && ['ENOENT', 'EINVAL'].includes(code)) return;
     let result;
     try { result = await once(name, watcher); } catch (error) { result = String(error.stack); }
     if (result !== whole) problems.push([what, result]);
   };
   for (const [k, [op, file]] of ops.entries()) for (const [code, late] of [['EBUSY'], ['ENOENT'], ...(LATE.has(op) ? [['EIO', true]] : [])]) {
     let n = 0;
-    await check(`operation ${k}, ${op} ${file}: ${code}${late ? ' after it was done' : ''}`, () => n++ === k ? { code, late } : null);
+    await check(`operation ${k}, ${op} ${file}: ${code}${late ? ' after it was done' : ''}`, () => n++ === k ? { code, late } : null, { code, file });
   }
   for (const file of new Set(ops.map(([, file]) => file).filter(file => !file.startsWith('.callmd-') && file.includes('.')))) {
     for (const code of ['EPERM', 'EINVAL', 'ENOENT']) {
       let left = 6;
-      await check(`${file} held: ${code}`, (op, other) => other === file && left-- > 0 ? { code } : null);
+      await check(`${file} held: ${code}`, (op, other) => other === file && left-- > 0 ? { code } : null, { code, file });
     }
   }
   t.diagnostic(ops.length + ' operations');

@@ -49,12 +49,12 @@ class CallLog {
   }
 
   /**
-   * A thread ended while it wrote these lines. The ones that are in the file count as written. The rest of the file, if
-   * there is any, is a part of the next one. Answers how many, and whether there is a part.
+   * A write of these lines broke off, or the thread ended in it. The ones that are in the file count as written. The rest
+   * of the file, if there is any, is a part of the next one. Answers how many, and whether there is a part.
    */
-  catchUp(lines) {
+  catchUp(lines, from = this.size) {
     if (absent(this.file)) return { written: 0, part: false }; // restore() makes it again
-    const text = fs.readFileSync(this.file).subarray(Number(this.size)).toString('utf8');
+    const text = fs.readFileSync(this.file).subarray(Number(from)).toString('utf8');
     const there = text.split('\n'), rest = there.pop(), whole = there.filter(Boolean);
     let written = 0;
     while (written < whole.length && whole[written] === lines[written]) written += 1;
@@ -138,18 +138,28 @@ class CallLog {
     } finally { if (fd !== null) fs.closeSync(fd); }
   }
 
-  /** Adds a line. afterPart: the last try may have left part of one, so this starts on a line of its own. */
-  append(line, { afterPart = false } = {}) {
+  /**
+   * Adds lines, in one write. afterPart: the last try may have left part of one, so these start on a line of their own.
+   * When the write breaks off, the error says how many whole lines are in the file (written) and whether a piece of the
+   * next one is (part); or doubt, when that can't be read now: then catchUp is asked before the next try.
+   */
+  append(lines, { afterPart = false } = {}) {
+    lines = [].concat(lines);
     let fd = this.open();
     if (fd === null) {
       this.restore(); // only this one file is made again
       fd = this.open() ?? fail();
     }
     try {
-      const text = (afterPart ? '\n' : '') + line + '\n';
-      fs.writeFileSync(fd, text);
-      this.lines.push(line);
-      this.size += BigInt(Buffer.byteLength(text)); // what this call wrote, wherever that went: a shorter file has lost some of it
+      const text = (afterPart ? '\n' : '') + lines.join('\n') + '\n';
+      const from = fs.fstatSync(fd, { bigint: true }).size;
+      try { fs.writeFileSync(fd, text); }
+      catch (error) {
+        try { Object.assign(error, this.catchUp(lines, from)); }
+        catch { error.doubt = true; }
+        throw error;
+      }
+      this.took(lines, this.size + BigInt(Buffer.byteLength(text))); // what this call wrote, wherever that went: a shorter file has lost some of it
     } finally { fs.closeSync(fd); }
   }
 
@@ -168,7 +178,7 @@ const plain = (error) => ({ message: String(error?.message || error), name: erro
  *
  * job: info, the record as it is in memory; lines; afterPart; save: { base, source } when the record is to be saved; page:
  * { title, startedAt, durationSec } for transcript.md; late: "ended" came too late for Stop, so the call may be finished
- * already; last: the call is ending; again: a thread ended in the middle of these lines.
+ * already; last: the call is ending; again: a write of these lines ended without an answer.
  *
  * Answers written, how many lines are in the file; part, whether a piece of the next one is; record, what info.json says
  * now; page, true once written; error, recordError and pageError; over, when the call was finished already; and lost, why
@@ -189,15 +199,17 @@ function turn(log, { info, lines, afterPart = false, save, page, late, last, aga
     }
     if (again && lines.length) Object.assign(out, log.catchUp(lines));
     out.again = false;
-    while (out.written < lines.length) {
-      try { log.append(lines[out.written], { afterPart: out.part }); }
-      catch (error) {
-        if (error.syscall === 'write') out.part = true; // a full disk can leave part of a line: the next try starts a new one
-        throw error;
-      }
-      out.part = false;
-      out.written += 1;
+    const left = lines.slice(out.written);
+    if (!left.length) return;
+    try { log.append(left, { afterPart: out.part }); }
+    catch (error) {
+      out.again = Boolean(error.doubt);
+      out.written += error.written ?? 0;
+      out.part = error.part ?? out.part; // a full disk can leave part of a line: the next try starts a new one
+      throw error;
     }
+    out.part = false;
+    out.written = lines.length;
   });
   if (save && !out.over) attempt('recordError', () => {
     const next = Info.restore(save.base, save.source);

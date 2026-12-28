@@ -18,6 +18,7 @@
  *   notice     level, message
  *   account    status, console_url, message
  *   ended      reason, duration_sec
+ *              A mark or ended with kept: true came into the log at the next launch, from call-marks.js: others can be missing
  *   exported   player_url, stream_url, and video_id (VideoDB's own export) or source "mix" (Call.md's mixed recording)
  *   export_failed reason
  */
@@ -376,12 +377,15 @@ function offSpans(events, side) {
  * Words have VideoDB's times and the log has this computer's. No line comes before it was said, so the shortest way a live
  * line took says how far this clock can be ahead at most. The cut is earlier by that much.
  *
+ * A Stop whose last lines never reached the log has all its marks from call-marks.js. That is enough for the lines VideoDB
+ * stored. For words from the recording (recorded) it stays a crash: what says where they belong can be among the lost lines.
+ *
  * Only for words that would be added. The call's length, its recording's clock and its muted stretches stay as they are.
  */
-function unsureFrom(events) {
-  if (events.some((e) => e?.t === 'ended' && e.reason !== 'interrupted')) return Infinity;
+function unsureFrom(events, { recorded = false } = {}) {
+  if (events.some((e) => e?.t === 'ended' && e.reason !== 'interrupted' && !(recorded && e.kept))) return Infinity;
   const end = events.findIndex((e) => e?.t === 'ended');
-  const written = end < 0 ? events.filter((e) => !e?.backfill && !e?.filled) : events.slice(0, end);
+  const written = (end < 0 ? events.filter((e) => !e?.backfill && !e?.filled) : events.slice(0, end)).filter((e) => !e?.kept);
   const last = written.at(-1)?.ts;
   if (!Number.isFinite(last)) return -Infinity;
   const ahead = written.reduce((least, e) => (e?.t === 'transcript' && !e.backfill && Number.isFinite(e.ts - e.end) ? Math.min(least, e.ts - e.end) : least), Infinity);
@@ -393,8 +397,8 @@ function unsureFrom(events) {
  * epoch ms. As saidWhileMuted, unless the call was cut off: then no line is added that reaches into a muted or paused time, or
  * past unsureFrom.
  */
-function mustStayOut(events, side, edgeMs) {
-  const until = unsureFrom(events);
+function mustStayOut(events, side, edgeMs, source) {
+  const until = unsureFrom(events, source);
   if (until === Infinity) return saidWhileMuted(events, side, edgeMs);
   const off = offSpans(events, side);
   return (line) => !(line.end <= until) || off.some(([a, b]) => line.end > a && line.start < b);
@@ -402,8 +406,9 @@ function mustStayOut(events, side, edgeMs) {
 
 /** The words that may be filled in. They carry no side, so in a call that was cut off the marks of both sides count for each. */
 function certainWords(words, events, startedAtMs) {
-  if (unsureFrom(events) === Infinity || !Array.isArray(words)) return words;
-  const out = ['me', 'them'].map((side) => mustStayOut(events, side));
+  const recorded = { recorded: true };
+  if (unsureFrom(events, recorded) === Infinity || !Array.isArray(words)) return words;
+  const out = ['me', 'them'].map((side) => mustStayOut(events, side, 0, recorded));
   return words.filter((w) => !out.some((stays) => stays({ start: startedAtMs + Number(w?.start) * 1000, end: startedAtMs + Number(w?.end) * 1000 })));
 }
 
@@ -886,7 +891,7 @@ const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begu
 const restarted = (events) => events.some((e) => e && (
   (e.t === 'notice' && e.message === CAPTURE_DOWN_NOTICE) || // the capture ended by itself, and was started again
   e.t === 'unrecorded' || // a stretch of the call its file does not have
-  (e.t === 'ended' && e.reason === 'interrupted'))); // Call.md was cut off: the last events can be missing
+  (e.t === 'ended' && (e.reason === 'interrupted' || e.kept)))); // Call.md was cut off: the last events can be missing
 
 /**
  * Whether the recording begins with the call, as far as what is saved can say. A capture that began again during the

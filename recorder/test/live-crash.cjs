@@ -2,7 +2,8 @@
 
 /**
  * Records a call and is then ended by force, with a click whose mark isn't in the log yet or came late. Run by
- * live-muted.test.js: node live-crash.cjs <click> <when>, or at <n> to end it at the nth operation of a save. Prints where
+ * live-muted.test.js: node live-crash.cjs <click> <when>, or at <n> to end it at the nth operation of a save, or slow <ms>
+ * for a call that ends with Quit on a disk where every operation takes that long. Prints where
  * the call is, when the call began and when the click was.
  */
 const fs = require('node:fs');
@@ -40,7 +41,17 @@ async function saves({ rec, m, flags, dataDir }, at) {
   process.kill(process.pid, 'SIGKILL');
 }
 
+async function slow({ rec, m, flags, dataDir }, ms) {
+  Atomics.store(flags, 0, ms);
+  for (let n = 0; n < 4; n += 1) said(rec, m, 'them', `Line ${n}.`);
+  await rec.setMuted('me', true);
+  await rec.shutdown({ deadline: performance.now() + 20_000 });
+  fs.writeSync(1, JSON.stringify({ dataDir, id: m.id, dir: m.dir, log: events(m) }) + '\n');
+  process.kill(process.pid, 'SIGKILL');
+}
+
 (async () => {
+  if (click === 'slow') return slow(await setup({ after() {} }, { timing: { finishWaitMs: 5000 } }), Number(when));
   const { rec, m, flags, logs, dataDir } = await setup({ after() {} }, { timing: { finishWaitMs: 200 } });
   if (click === 'at') return saves({ rec, m, flags, dataDir }, Number(when));
   await tick(2600); // the live transcript begins late, so the call's first seconds are filled in later

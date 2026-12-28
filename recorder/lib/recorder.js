@@ -25,6 +25,7 @@ const Info = require('./meeting-info');
 const Claim = require('./recording-owner');
 const { CallLog, turn } = require('./call-log');
 const { CallWrites } = require('./call-writes');
+const Marks = require('./call-marks');
 const { unfinished } = require('./call-files');
 const { absent, readText } = require('./file-id');
 const T = require('./transcript');
@@ -222,6 +223,8 @@ const TIMING = Object.freeze({
   quietLineMs: 10_000, // nothing happened for this long: a line says so (noteQuiet)
   eventRetryMs: 1000, // events.jsonl held by another program, or a full disk: the events kept in memory are tried again this often
   eventStopMs: [100, 200, 400, 800], // and after these waits at Stop, before the call is finished
+  quitRetryMs: 250, // and this often at Quit
+  marksWaitMs: 300, // Stop's last lines wait longer than this: what the next launch has to know of them is kept (call-marks.js)
   finishWaitMs: 5000, // Stop waits this long for the call's files; after that they are finished in the background
   recoveredTogetherMs: 500, // recordings saved within this time of each other are said in one line
   heldAgainMs: 5 * 60_000, // a call somebody may still record is looked at again this often
@@ -621,6 +624,8 @@ class Recorder {
     this.picker = null; // the window picker on the controls, while it waits for an answer
     this.next = null; // the window picked with the screen icon before a recording: { app, bundleId, title }, in memory only
     this.unfinished = new Set(); // calls whose last events Stop could not write (finishLate)
+    this.endings = new Set(); // Stop's last lines, while they are being written (lastLines)
+    this.marksWorks = new Set(); // what is still to be kept beside a log (marksWork)
     this.nextMuted = { me: false, them: false }; // a side switched off before a recording, or while it starts: it records, then is muted right after the start
     this.listing = null; // that pick, while its capture process lists the windows
     this.screenLister = null; // { capture, timer }: the process that listed, kept a while for the next click
@@ -2636,6 +2641,11 @@ class Recorder {
       transcriptRestarts: { me: 0, them: 0 },
       stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
       halts: [], // the mute, pause and resume events of the call (withoutMuted)
+      marks: [], // those that went to the log, as call-marks.js keeps them
+      ended: null, // the event, from Stop on
+      marksFile: null, // where they are kept if the log can't get them
+      marksIn: null, // the folder that file is for, from the moment it is written
+      marksWork: Promise.resolve(), // one after the other
       transcriptOps: {}, // one start or stop at a time per side
       transcriptLive: false,
       transcriptDirty: false,
@@ -2751,6 +2761,7 @@ class Recorder {
     next.log.record = () => m.info;
     Object.assign(m, next, { eventPart: false, transcriptDirty: true });
     this.infoSaved(m, m.infoAt, null); // the new folder began with it
+    if (m.marksIn) this.keepMarks(m);
     this.writes.moved(was, m.job);
     if (m.captureSessionId) this.sessions.set(m.captureSessionId, id);
     if (was !== id && this.toldSaved.has(was)) { // what was said of it is taken back under its new name
@@ -2821,6 +2832,7 @@ class Recorder {
     this.bindFollowers(m.id);
     this.writeTranscript(m);
     m.saves = this.liveSaves; // from here on a slow disk holds up nothing
+    this.reserveMarks(m);
     for (const side of SIDES) m.lastMessageAt[side] = m.startedAt;
     m.live = true;
   }
@@ -2828,6 +2840,7 @@ class Recorder {
   /** A meeting folder that a failed start made is removed. The meetings folder (~/Call.md) and what holds it always stay. */
   discardFolder(m) {
     if (!m.dir) return;
+    this.dropMarks(m);
     const dir = m.dir;
     m.dir = null;
     this.writes.letGo(m.id);
@@ -3955,9 +3968,12 @@ class Recorder {
   keepEvent(m, event) {
     const e = { ts: Date.now(), ...event };
     if (['muted', 'paused', 'resumed'].includes(e.t)) m.halts.push(e);
-    if (!m.dir || m.finished) return;
+    if (!m.dir || m.finished) return null;
     m.lastLineAt = mono();
     m.unwritten.push({ line: JSON.stringify(e), at: m.lastLineAt });
+    const mark = Marks.markOf(e);
+    if (mark) m.marks.push(mark);
+    return e;
   }
 
   /**
@@ -3971,7 +3987,7 @@ class Recorder {
   /** Writes what waits for the live call, all of it in one turn (live-saves.js). What comes meanwhile goes with the next one. */
   save(m) {
     if (!m.dir) m.unwritten = []; // a start that failed: its folder is gone
-    if (!m.dir || m.saving) return;
+    if (!m.dir || m.saving || m.finished) return; // the finish has written it, and it could be deleted by now
     clearTimeout(m.eventTimer);
     m.eventTimer = null;
     if (m.finishLate && this.closed) return;
@@ -4012,6 +4028,7 @@ class Recorder {
       m.unwritten = [];
       m.finishLate = false;
       this.lastSaved(m);
+      this.dropMarks(m);
       return this.recordingOver();
     }
     if (out.record) {
@@ -4117,17 +4134,29 @@ class Recorder {
 
   /** The last lines of a recording and "ended" after all of them. Then its files are made. */
   async endCall(m, ended) {
+    const last = this.lastLines(m, ended);
+    this.endings.add(last); // Quit waits for it
+    try { await last; } finally { this.endings.delete(last); }
+    return this.finishCall(m);
+  }
+
+  /** What was muted or paused is written before the call is finished. */
+  async lastLines(m, ended) {
     this.unfinished.add(m);
-    // What was muted or paused is written before the call is finished.
-    for (const wait of this.t.eventStopMs) {
-      if (!await this.allSaved(m)) break;
-      await sleep(wait);
-    }
+    m.ended = this.keepEvent(m, { t: 'ended', ...ended }); // at once, so that whoever writes last writes it too
+    const late = setTimeout(() => this.keepMarks(m), this.t.marksWaitMs);
+    let error;
+    try {
+      for (const wait of [...this.t.eventStopMs, 0]) {
+        error = await this.allSaved(m);
+        if (!error) break;
+        this.keepMarks(m);
+        if (wait) await sleep(wait);
+      }
+    } finally { clearTimeout(late); }
     const waits = m.waits.sort((a, b) => a - b), at = (part) => Math.round(waits[Math.floor((waits.length - 1) * part)] ?? 0);
     // A count, causes and times.
     this.log('info', 'saves of the call record while recording', { ...m.commits, lines: waits.length, waited_ms: { median: at(0.5), p99: at(0.99), longest: at(1) } });
-    this.keepEvent(m, { t: 'ended', ...ended });
-    const error = await this.allSaved(m);
     if (error) {
       // Their retries go on. Once they are written the call is finished from its events, as a launch would.
       m.finishLate = true;
@@ -4141,7 +4170,58 @@ class Recorder {
       throw error;
     }
     this.lastSaved(m);
-    return this.finishCall(m);
+  }
+
+  // Beside the log, for the next launch (call-marks.js). In the background, one after the other: nothing waits for a slow disk.
+  marksWork(m, run) {
+    m.marksWork = m.marksWork.then(run).then(() => true, (error) => {
+      this.log('info', 'the marks of the call could not be kept', { error: error.code || error.name }); // no path
+      return false;
+    });
+    this.marksWorks.add(m.marksWork);
+    const work = m.marksWork;
+    work.then(() => this.marksWorks.delete(work));
+    return work;
+  }
+
+  /** Record: the room for them. */
+  reserveMarks(m) {
+    m.marksFile = Marks.fileOf(this.d.dataDir, m.captureSessionId);
+    if (m.marksFile) this.marksWork(m, () => Marks.reserve(m.marksFile));
+  }
+
+  /** The call has ended and its log isn't whole yet: all its marks and "ended", for the folder it is in now. */
+  keepMarks(m) {
+    if (!m.marksFile || !m.ended || m.finished || m.marksIn === m.id) return;
+    const { id } = m;
+    m.marksIn = id;
+    this.marksWork(m, () => Marks.write(m.marksFile, { info: m.info, id, marks: m.marks, ended: m.ended })).then((kept) => {
+      if (!kept && m.marksIn === id) m.marksIn = null; // tried again at Quit
+    });
+  }
+
+  /** The call is finished, or never began. Nothing is kept of it after this, once its log is on the drive. */
+  dropMarks(m) {
+    const { marksFile: file, marksIn } = m, log = marksIn && m.dir && path.join(m.dir, 'events.jsonl');
+    m.marksFile = null;
+    if (file) this.marksWork(m, () => Marks.clear(file, log));
+  }
+
+  /**
+   * At launch: the files of calls that aren't waiting to be finished any more. A call that says it is recording keeps its
+   * own, also when another Call.md records it. Where one record can't be read now, or the calls folder is missing, all stay.
+   */
+  sweepMarks(ids, found) {
+    if (!found.length || !fs.existsSync(this.paths.meetings)) return;
+    const wanted = new Set(), logs = new Map();
+    for (const id of ids) {
+      const dir = P.meetingDir(this.d.dataDir, id), info = store.readInfo(path.join(dir, 'info.json'));
+      if (info === store.READ_BUSY) return;
+      const name = Marks.nameOf(info?.capture_session_id);
+      if (info?.status === 'recording') wanted.add(name);
+      else if (fs.existsSync(path.join(dir, 'events.jsonl'))) logs.set(name, path.join(dir, 'events.jsonl'));
+    }
+    void Marks.sweep(this.d.dataDir, found.filter((name) => !wanted.has(name)), logs);
   }
 
   /** Every event is written: the call thread makes the files, and last the record that says the call has ended. */
@@ -4173,6 +4253,7 @@ class Recorder {
     m.titleSource = done.info.title_source;
     m.speech = done.speech;
     m.infoSaved = true;
+    this.dropMarks(m);
     this.indexRecording(m.id, m.info);
     this.addRow(m.job);
     return done;
@@ -7161,7 +7242,9 @@ class Recorder {
    * mixed recording, once: one whose mix already failed is left as it is.
    */
   resumeExportPolls({ resumeDeletions = false } = {}) {
+    const marks = Marks.names(this.d.dataDir); // before the calls are looked at: a recording has its record first
     const ids = P.listMeetingIds(this.d.dataDir);
+    this.sweepMarks(ids, marks);
     if (resumeDeletions) this.deletes.resume(ids);
     const recovered = [];
     for (const [index, id] of ids.entries()) {
@@ -9333,8 +9416,12 @@ class Recorder {
     // What the call thread still has to do for other calls. One that is stuck is given up within this time.
     const until = deadline === undefined ? mediaDeadline : deadline - QUIT_LAST_MS;
     // Events still waiting after Stop get one last try, and one that is under way gets its time.
-    await withTimeout(Promise.all([...this.unfinished].map((m) => this.allSaved(m))), Math.max(0, until - mono()), 'Saving the last events').catch(() => {});
-    for (const m of this.unfinished) clearTimeout(m.eventTimer);
+    for (const m of this.unfinished) this.keepMarks(m); // before anything here can take its time
+    await withTimeout(this.lastTries(until), Math.max(0, until - mono()), 'Saving the last events').catch(() => {});
+    for (const m of this.unfinished) {
+      clearTimeout(m.eventTimer);
+      this.keepMarks(m); // once more, if that failed
+    }
     await tickOver(); // what comes after a call's last line, and after its save, is asked for in the turns after it
     await this.writes.settled(Math.max(0, until - mono()), { quit: true });
     await this.flushLogs();
@@ -9359,6 +9446,16 @@ class Recorder {
     await this.writes.close();
   }
 
+  /** At Quit: a log that another program holds, or a full disk, is tried again and again until shortly before the end. */
+  async lastTries(until) {
+    await Promise.allSettled(this.endings);
+    while (this.unfinished.size && !this.closed) {
+      await Promise.all([...this.unfinished].map((m) => this.allSaved(m)));
+      if (!this.unfinished.size || mono() + this.t.quitRetryMs >= until) return;
+      await sleep(this.t.quitRetryMs);
+    }
+  }
+
   /** The words of a call that isn't saved survive a power cut too: the next launch finishes it from its log. */
   async flushLogs() {
     const ids = this.notSavedCalls();
@@ -9366,7 +9463,8 @@ class Recorder {
       const log = await fs.promises.open(path.join(P.meetingDir(this.d.dataDir, id), 'events.jsonl'), 'r+');
       try { await log.sync(); } finally { await log.close(); }
     };
-    if (ids.length) await Promise.race([Promise.allSettled(ids.map(flush)), sleep(QUIT_LOG_FLUSH_MS)]);
+    const left = [...ids.map(flush), ...this.marksWorks];
+    if (left.length) await Promise.race([Promise.allSettled(left), sleep(QUIT_LOG_FLUSH_MS)]);
   }
 }
 

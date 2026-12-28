@@ -200,3 +200,24 @@ test("Live lines are saved while somebody holds the call's lock, and no other pr
   run = look();
   assert.equal(run.stdout.trim(), 'false', 'once it is saved: ' + run.stderr);
 });
+
+test('A write of several lines that breaks off: the ones that are in the file count, and no line is there twice or cut', t => {
+  const { turn } = require('../lib/call-log');
+  folders();
+  const call = record(A, { events: [] }), lines = [0, 1, 2, 3].map(n => JSON.stringify({ n, text: 'x'.repeat(20) }));
+  const { writeFileSync } = fs;
+  const cut = Buffer.byteLength(lines[0] + '\n' + lines[1] + '\n') + 5;
+  let broken = false;
+  t.mock.method(fs, 'writeFileSync', (at, data, ...rest) => {
+    if (typeof at !== 'number' || broken) return writeFileSync(at, data, ...rest);
+    broken = true;
+    fs.writeSync(at, Buffer.from(data).subarray(0, cut));
+    throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'write' });
+  });
+  const info = call.read(), first = turn(call.log, { info, lines });
+  assert.deepEqual([first.written, first.part, first.error.code], [2, true, 'ENOSPC']);
+  const second = turn(call.log, { info, lines: lines.slice(2), afterPart: first.part, again: first.again });
+  assert.equal(second.written, 2);
+  const there = fs.readFileSync(call.file('events.jsonl'), 'utf8').split('\n').filter(l => l.startsWith('{"n"') && l.endsWith('}'));
+  assert.deepEqual(there, lines);
+});

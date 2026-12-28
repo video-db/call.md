@@ -106,6 +106,7 @@ const DIRECT = {
   'recorder/lib/meeting-guard.js': [19, GUARDED],
   'recorder/lib/meeting-lock.js': [5, GUARDED],
   'recorder/lib/recording-owner.js': [5, GUARDED],
+  'recorder/lib/call-marks.js': [8, 'marks of a stopped call, in the data folder'],
   'recorder/lib/call-files.js': [2, GUARDED],
   'recorder/lib/call-log.js': [7, GUARDED + ': opened without creating, then checked'],
   'recorder/lib/call-thread.js': [5, 'wraps every operation to note its start and end'],

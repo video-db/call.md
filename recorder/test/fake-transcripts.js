@@ -9,6 +9,8 @@
  *     and its pings are answered, and only a stop and a start bring lines again.
  *   - A start while the transcript runs is answered "already running", and its new connection is not used. Without credit
  *     a start is refused before that, and the transcript that runs goes on.
+ *   - Stored lines come from the time asked for on, the first ones only, and the page asked for is ignored. When the store
+ *     fails, the answer is an empty list. totalCount is the number of lines in the answer.
  *   - A stop loses the sentence being said, and a start can be answered as usual with nothing transcribed (deafStarts).
  */
 class FakeTranscripts {
@@ -23,6 +25,9 @@ class FakeTranscripts {
     this.offline = false; // no request gets an answer
     this.broken = false; // reads answer with an error
     this.emptyStore = false; // reads answer with no lines, though there are some
+    this.cap = 500; // lines in one answer at most, whatever is asked for
+    this.sizes = []; // the next answers have only so many lines (the store ends an answer by its size too)
+    this.more = 'full'; // nextPage: true after a full answer too, even if it was the last one; 'none': left out; 'never': false though there is more
     this.answers = []; // what each start was answered
     this.waiting = [];
     state.startTranscriptOn = async (id, body = {}) => this.start(id, body);
@@ -97,12 +102,14 @@ class FakeTranscripts {
     return { status: s.running ? 'running' : 'stopped', end: s.stopped ? new Date(s.stopped).toISOString() : null, ...(s.reason ? { stoppedReason: s.reason } : {}) };
   }
 
-  read(id, { start = 0, end = Infinity, pageSize = 100 } = {}) {
+  read(id, { start = 0, end = Infinity, page = 1, pageSize = 100 } = {}) {
     this.net();
     if (this.broken) throw Object.assign(new Error('Error 500'), { response: { status: 500, data: { success: false } } });
-    if (this.emptyStore) return { transcriptions: [] };
+    const answer = (part, more) => ({ transcriptionRecords: part, ...(this.more === 'none' ? {} : { nextPage: more && this.more !== 'never' }), totalCount: part.length, page, pageSize });
+    if (this.emptyStore) return answer([], false);
     const lines = this.of(id).lines.filter((l) => l.start >= start && l.start <= end).sort((a, b) => a.start - b.start);
-    return { transcriptions: lines.slice(0, Math.min(pageSize, 1000)) }; // the first ones, whatever page was asked for
+    const part = lines.slice(0, Math.min(pageSize, this.cap, this.sizes.shift() ?? Infinity));
+    return answer(part, part.length < lines.length || part.length === pageSize);
   }
 
   send(s, msg) {

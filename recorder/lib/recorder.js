@@ -261,6 +261,7 @@ const storedState = () => ({
   suspect: new Set(), // lines missing at the last look
   nextAt: 0,
   startAt: 0, // the next question about a transcript that never said it started
+  asked: false, // that question got no answer once
   errors: 0,
   busy: false,
   noCredit: false, // a start was refused for lack of credit
@@ -3492,7 +3493,7 @@ class Recorder {
     const run = m.transcriptRun[side];
     s.busy = true;
     try {
-      const all = await withTimeout(this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[side], Math.max(from - 60_000, m.startedAt - 60_000))), this.t.requestMs, 'The stored lines');
+      const all = await withTimeout(this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[side], Math.max(from - 60_000, m.startedAt - 60_000), Infinity, { quick: true })), this.t.requestMs, 'The stored lines');
       const missing = all.filter((l) => !m.lines.has(side, l.text, Math.max(0, (l.start - m.startedAt) / 1000)));
       let status = null;
       if (always || !missing.length) {
@@ -3601,11 +3602,12 @@ class Recorder {
     const since = m.startWait[side];
     const r = await this.askStored(m, side, Math.min(since, s.lastEnd || since), { always: true });
     if (this.m !== m || m.closed || m.stopping || m.startWait[side] !== since || !m.transcribing[side] || m.paused || m.muted[side] || m.socketDown[side]) return;
-    if (!r && s.errors === 1) {
+    if (!r && !s.asked) {
+      s.asked = true;
       s.startAt = Date.now() + this.spread(this.t.storedEveryMs); // one more question before anything is stopped
       return;
     }
-    s.startAt = 0;
+    Object.assign(s, { startAt: 0, asked: false });
     if (r) this.keepStored(m, side, r.missing);
     if (r?.status?.status === 'stopped') return this.transcriptHalted(m, side, r.status);
     const runs = r && r.all.some((l) => l.end > since);
@@ -6203,14 +6205,15 @@ class Recorder {
    * writing them down, so each side's stored transcript is read once, whole, and what is missing is added to events.jsonl
    * (backfill: true), transcript.md and the page. It costs nothing, and holds up nothing but the summary (waitForStoredLines).
    *
-   * Tried after storedTriesMs, and when that fails once more at the next launch (last). Then it is over: the missed lines
-   * are taken from the recording (fillTranscriptHead), and a stored line is never added after that, or it could be there
-   * twice. A try without internet is no try: it is made again until there is an answer, as long as the app runs.
+   * Tried after storedTriesMs. When that fails there is one more round of tries (last): as soon as the recording's words
+   * are ready to be read (fillTranscriptHead), or at the next launch. Then it is over: the missed lines are taken from the
+   * recording, and a stored line is never added after that, or it could be there twice. A try without internet is no try:
+   * it is made again until there is an answer, as long as the app runs.
    */
   readStoredLines(id, { origin = pinWriting(this, id), last = false } = {}) {
     const running = this.storedReads?.get(id);
     if (running) return running;
-    if (!origin?.current() || !this.storedReads || this.storedTried.has(id)) return Promise.resolve(null);
+    if (!origin?.current() || !this.storedReads || (!last && this.storedTried.has(id))) return Promise.resolve(null);
     const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
     const first = store.readInfo(file);
     if (!first || first === store.READ_BUSY || !storedOpen(first) || !first.capture_session_id || !first.collection_id) return Promise.resolve(null);
@@ -6220,7 +6223,7 @@ class Recorder {
       if (fresh && fresh !== store.READ_BUSY) store.writeJson(file, { ...fresh, stored_lines: { ...state, at: new Date().toISOString() } }, undefined, { capture: origin.read });
     };
     const run = (async () => {
-      const waits = last ? [0] : [...this.t.storedTriesMs];
+      const waits = [...(last ? [0] : []), ...this.t.storedTriesMs.slice(last ? 1 : 0)];
       let offline = false; // said once, not at every look
       while (waits.length) {
         if (waits[0]) await this.quietly(waits[0]);
@@ -6268,12 +6271,12 @@ class Recorder {
     let added = 0;
     let failed = null;
     for (const side of SIDES) {
-      let stored = [];
+      const stored = [];
       try {
         for (const stream of streams[side]) stored.push(...await vdb.transcriptBetween(stream));
       } catch (error) {
         failed = error;
-        stored = []; // what is left of a side is read whole the next time
+        stored.push(...(error.lines || [])); // what came counts, and the side is read whole the next time
       }
       own();
       const events = store.readJsonLines(eventsFile, { strict: true });
@@ -6383,6 +6386,8 @@ class Recorder {
       // there twice. While they can still be read, nothing is taken.
       if (storedOpen(info)) {
         await this.readStoredLines(meetingId, { origin });
+        // VideoDB answered every try with an error: one more round now, and then on without them, not at the next launch.
+        if (storedOpen(current())) await this.readStoredLines(meetingId, { origin, last: true });
         if (storedOpen(current())) return null;
       }
       await breathe();
@@ -7333,7 +7338,7 @@ class Recorder {
         const on = await this.startTranscript(m, side, { initial: first, wanted });
         first = false;
         if (!on) {
-          if (m.away[side]) m.away[side].gaveUp = true; // said in its own words
+          this.notStarted(m, side);
           return;
         }
       }
@@ -7341,6 +7346,20 @@ class Recorder {
     const next = (m.transcriptOps[side] || Promise.resolve()).then(run).catch((error) => this.log('warn', 'transcript sync failed', { side, error: String(error) }));
     m.transcriptOps[side] = next;
     return next;
+  }
+
+  /**
+   * All tries to start a side's transcript failed. What it says since the unmute or the resume is lost and noted, and its
+   * stored lines are asked for: they show whether VideoDB transcribes it after all, and its status starts it again
+   * (transcriptHalted). Without credit nothing is tried again.
+   */
+  notStarted(m, side) {
+    const s = m.stored[side];
+    if (!m.away[side] && s.wantedAt !== null) this.liveAway(m, side, s.wantedAt);
+    const away = m.away[side];
+    if (!away) return;
+    away.gaveUp = true; // said in its own words
+    if (!s.noCredit && !s.fetching) this.fetchStored(m, side, away.from);
   }
 
   /**

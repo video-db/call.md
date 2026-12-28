@@ -101,22 +101,66 @@ const count = (text, what) => text.split(what).length - 1;
 
 // ------------------------------------------------------------------------------------------------- reading them
 
-test('more than 1,000 stored lines are read by time, each once', async () => {
-  const server = new FakeTranscripts({ transcripts: [], sockets: [], transcriptStops: [] });
+/** A store with n lines a second apart, and a stream that reads it, noting what was asked. */
+function shelf(n, set = {}) {
+  const server = Object.assign(new FakeTranscripts({ transcripts: [], sockets: [], transcriptStops: [] }), set);
   const from = Date.now() - 4000_000;
-  for (let i = 0; i < 2500; i += 1) server.sides.me.lines.push({ text: `Line ${i}`, start: (from + i * 1000 + 0.4) / 1000, end: (from + i * 1000 + 800) / 1000 });
+  for (let i = 0; i < n; i += 1) server.sides.me.lines.push({ text: `Line ${i}`, start: (from + i * 1000 + 0.4) / 1000, end: (from + i * 1000 + 800) / 1000 });
   const asked = [];
   const stream = { getTranscript: async (cfg) => { asked.push(cfg); return server.read('rts-mic', cfg); } };
-  const lines = await VideoDB.prototype.transcriptBetween.call({}, stream, from - 5000, Date.now());
-  assert.equal(lines.length, 2500);
-  assert.deepEqual([lines[0].text, lines[999].text, lines[1000].text, lines[2499].text], ['Line 0', 'Line 999', 'Line 1000', 'Line 2499']);
-  assert.equal(asked.length, 3);
-  // 1,000 lines that all begin at one moment end it too.
-  server.sides.me.lines = Array.from({ length: 1000 }, (_, i) => ({ text: `Same ${i}`, start: from / 1000, end: from / 1000 }));
-  assert.equal((await VideoDB.prototype.transcriptBetween.call({}, stream, from - 5000, Date.now())).length, 1000);
+  return { server, from, asked, stream, read: (...args) => VideoDB.prototype.transcriptBetween.call({}, stream, ...args) };
+}
+
+test('stored lines are read by time to the last one, each once, however few come in an answer', async () => {
+  for (const [name, set, n = 1300] of [
+    ['as VideoDB does', {}],
+    ['as many lines as fill the answers exactly', {}, 200],
+    ['short answers in between', { sizes: [150, 7, 200, 4] }],
+    ['answers that do not say whether there is more', { more: 'none', sizes: [150, 4] }],
+    ['answers that say there is no more, and there is', { more: 'never', cap: 50 }],
+  ]) {
+    const s = shelf(n, set);
+    assert.deepEqual((await s.read()).map((l) => l.text), Array.from({ length: n }, (_, i) => `Line ${i}`), name);
+    assert.ok(s.asked.every((x) => x.pageSize < 500), 'below any cap');
+    const some = shelf(n, set);
+    assert.equal((await some.read(some.from - 5000, Date.now())).length, n, `${name}, between two times`);
+  }
+  // A side read again and again during a call: one question, when VideoDB says that there are no more lines.
+  const few = shelf(20);
+  assert.equal((await few.read(few.from, Infinity, { quick: true })).length, 20);
+  assert.equal(few.asked.length, 1);
+  const many = shelf(450);
+  assert.equal((await many.read(many.from, Infinity, { quick: true })).length, 450);
+  assert.deepEqual(await shelf(0).read(), [], 'nobody spoke');
 });
 
-// ------------------------------------------------------------------------------------------------- during the call
+test('lines that all begin at one moment never make the reading go round for ever', async () => {
+  for (const more of ['full', 'none', 'never']) {
+    const s = shelf(0, { more });
+    const line = (text, at) => ({ text, start: (s.from + at) / 1000, end: (s.from + at) / 1000 });
+    s.server.sides.me.lines = [...Array.from({ length: 700 }, (_, i) => line(`Same ${i}`, 0)), line('After them.', 300), line('Much later.', 60_000)];
+    const lines = await s.read();
+    assert.ok(s.asked.length < 10, `${s.asked.length} questions`);
+    if (more === 'full') assert.deepEqual(lines.slice(-2).map((l) => l.text), ['After them.', 'Much later.'], 'and those after them are read');
+  }
+});
+
+test('an empty answer where the last line should have come again is an error, with the lines that came', async () => {
+  const s = shelf(1300);
+  const get = s.stream.getTranscript;
+  s.stream.getTranscript = async (cfg) => { s.server.emptyStore = s.asked.length === 2; return get(cfg); };
+  await assert.rejects(s.read(), (e) => e.answered === true && e.lines.length > 390 && e.lines.length <= 400 && /empty answer/.test(e.message));
+  // Also when all lines had come, as nothing says so.
+  const all = shelf(20);
+  const read = all.stream.getTranscript;
+  all.stream.getTranscript = async (cfg) => { all.server.emptyStore = all.asked.length === 1; return read(cfg); };
+  await assert.rejects(all.read(), (e) => e.lines.length === 20);
+  // One that always has something new ends too.
+  const endless = shelf(0);
+  let n = 0;
+  endless.stream.getTranscript = async () => ({ transcriptionRecords: [{ text: `L${n}`, start: (endless.from + (n += 1) * 5000) / 1000, end: (endless.from + n * 5000) / 1000 }], nextPage: true });
+  await assert.rejects(endless.read(), /too many answers/);
+});
 
 test('VideoDB stops sending a side and goes on writing: the lines are found and read during the call, each once, and nothing is stopped', async (t) => {
   const c = await call(t);
@@ -265,6 +309,55 @@ test('that restart notes what was lost since an unmute, and since a resume', asy
     assert.ok(c.m.away.me || c.logged(/live lines come again/).length, how);
     await c.rec.shutdown();
   }
+});
+
+test('when every start after an unmute or a resume fails, the loss is noted from there and the transcript comes back by itself', async (t) => {
+  for (const how of ['unmute', 'resume']) {
+    const c = await call(t);
+    c.server.say('me', 'Hello there.');
+    c.server.say('them', 'Good morning.');
+    await until(() => c.texts().length === 2, 500, 'the live lines');
+    if (how === 'unmute') await c.rec.setMuted('me', true);
+    else await c.rec.pause();
+    await until(() => stops(c, 'me') === 1, 500, 'the stop');
+    await tick(10);
+    c.server.refuseAfterStop = true;
+    const wanted = Date.now();
+    if (how === 'unmute') await c.rec.setMuted('me', false);
+    else await c.rec.resume();
+    await until(() => c.m.away.me && c.m.stored.me.fetching, 2000, 'the last try');
+    assert.ok(Math.abs(c.m.away.me.from - wanted) < 30, `${how}: from then on`);
+    assert.equal(c.m.transcribing.me, false);
+    await ticking(c, () => starts(c, 'me') >= 8, 4000, 'more tries');
+    assert.equal(c.flashed().filter((x) => /No live transcript for you/.test(x)).length, 1, 'said once');
+    c.server.refuseAfterStop = false;
+    await ticking(c, () => c.m.transcribing.me && !c.m.away.me, 6000, 'the transcript');
+    const [back] = c.logged(/live lines come again/);
+    assert.ok(back.side === 'me' && Math.abs(Date.now() - back.away_ms - wanted) < 60, `${how}: noted up to here`);
+    c.server.say('me', 'Here again.', -20);
+    await until(() => c.texts('me').includes('Here again.'), 500, 'live again');
+    assert.equal(stops(c, 'me'), 1, 'no other stop');
+    await c.rec.shutdown();
+  }
+});
+
+test('when that start is refused for lack of credit, the loss is noted and nothing is tried again', async (t) => {
+  const c = await call(t);
+  c.server.say('me', 'Hello there.');
+  await until(() => c.texts().length === 1, 500, 'the live line');
+  await c.rec.setMuted('me', true);
+  await until(() => stops(c, 'me') === 1, 500, 'the stop');
+  c.server.noCredit = true;
+  const wanted = Date.now();
+  await c.rec.setMuted('me', false);
+  await until(() => c.m.away.me, 2000, 'the loss');
+  assert.ok(Math.abs(c.m.away.me.from - wanted) < 30);
+  const n = starts(c, 'me');
+  for (let i = 0; i < 20; i += 1) {
+    await c.rec.tick();
+    await tick(5);
+  }
+  assert.deepEqual([starts(c, 'me'), c.m.stored.me.fetching], [n, false]);
 });
 
 test('VideoDB does not transcribe a quiet side any more: it is started again without a stop, and again until it works', async (t) => {
@@ -451,32 +544,85 @@ test('after Stop, a try without internet is no try, and is logged once', async (
   assert.ok(c.texts('me').includes('Said with nobody listening.'));
 });
 
-test('nothing is taken from the recording while the stored lines are still to be read, and afterwards no line is there twice', async (t) => {
+/** A finished call whose first live line comes 20 s after its start, with a recording that has words before it. */
+function withHead(c) {
+  const events = c.events().map((e) => (e.t === 'transcript' ? { ...e, start: e.start + 20_000, end: e.end + 20_000 } : e));
+  store.writeFileAtomic(path.join(c.m.dir, 'events.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  store.writeJson(path.join(c.m.dir, 'info.json'), { ...c.info(), label: { video_id: 'v-1', indexed: true, named: true } });
+  const seen = { reads: 0, open: null };
+  return c.rec.client().then((client) => {
+    client.videoWords = async () => {
+      seen.reads += 1;
+      seen.open = c.info().stored_lines.status;
+      return ['Welcome', 'to', 'the', 'call.'].map((word, i) => ({ word, start: 2 + i / 2, end: 2.4 + i / 2 }));
+    };
+    c.rec.client = async () => client;
+    return seen;
+  });
+}
+
+test('after Stop, VideoDB answers with errors: one more round when the recording is ready, and then the first seconds are added in the same session', async (t) => {
   const c = await call(t);
   c.server.say('me', 'Hello there.');
   c.server.say('them', 'Good morning to you.');
   await until(() => c.texts().length === 2, 500, 'the live lines');
-  c.server.emptyStore = true;
+  c.server.broken = true;
   await c.rec.stop('user');
   await until(() => c.rec.storedTried.has(c.m.id), 1000, 'the tries');
-  const file = path.join(c.m.dir, 'info.json');
-  // The recording has words before the first live line, which the fix for the call's first seconds would add.
-  const started = Date.parse(c.info().started_at);
-  const events = c.events().map((e) => (e.t === 'transcript' ? { ...e, start: e.start + 20_000, end: e.end + 20_000 } : e));
-  store.writeFileAtomic(path.join(c.m.dir, 'events.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
-  store.writeJson(file, { ...c.info(), label: { video_id: 'v-1', indexed: true, named: true } });
-  let reads = 0;
-  const client = await c.rec.client();
-  client.videoWords = async () => { reads += 1; return []; };
-  c.rec.client = async () => client;
-  assert.equal(await c.rec.fillTranscriptHead(c.m.id), null);
-  assert.equal(reads, 0, 'the recording was not asked');
-  assert.equal(c.info().transcript_head, undefined, 'and the fix is still to come');
-  c.rec.storedTried.clear(); // the next launch
-  c.rec.readStoredLines(c.m.id, { last: true });
-  assert.notEqual(await c.rec.fillTranscriptHead(c.m.id), null);
-  assert.equal(c.info().stored_lines.status, 'failed');
-  assert.ok(Number.isFinite(started) && c.info().transcript_head, 'now it ran');
+  const seen = await withHead(c);
+  const tried = c.logged(/stored could not be read/).length;
+  const filling = c.rec.fillTranscriptHead(c.m.id);
+  await tick(10);
+  assert.equal(seen.reads, 0, 'nothing is taken from the recording while the stored lines may still come');
+  assert.equal(await filling, 1);
+  assert.equal(c.logged(/stored could not be read/).length, tried + 4);
+  assert.deepEqual([seen.reads, seen.open, c.info().stored_lines.status], [1, 'failed', 'failed']);
+  assert.ok(c.texts().includes('Welcome to the call.'));
+  assert.ok(c.info().transcript_head);
+  c.server.broken = false;
+  assert.equal(await c.rec.readStoredLines(c.m.id, { last: true }), null, 'and no stored line is added after that');
+});
+
+test('when VideoDB answers again by then, its stored lines are added before anything from the recording', async (t) => {
+  const c = await call(t);
+  c.server.say('me', 'Hello there.');
+  await until(() => c.texts().length === 1, 500, 'the live line');
+  c.server.gone('me');
+  await tick(10);
+  c.server.say('me', 'Never sent.');
+  c.server.broken = true;
+  await c.rec.stop('user');
+  await until(() => c.rec.storedTried.has(c.m.id), 1000, 'the tries');
+  const seen = await withHead(c);
+  c.server.broken = false;
+  await c.rec.fillTranscriptHead(c.m.id);
+  assert.equal(c.info().stored_lines.status, 'read');
+  assert.equal(seen.open === null || seen.open === 'read', true);
+  assert.equal(c.texts('me').filter((x) => x === 'Never sent.').length, 1);
+});
+
+test('after Stop, a side with more lines than come in an answer is read to its end, and is not read while a part is missing', async (t) => {
+  const c = await call(t);
+  c.server.say('me', 'Hello there.');
+  await until(() => c.texts().length === 1, 500, 'the live line');
+  const from = Date.parse(c.info().started_at);
+  const s = c.server.sides.me;
+  s.lines = [...Array.from({ length: 1200 }, (_, i) => ({ text: `Line ${i}`, start: (from + 10_000 + i * 3000) / 1000, end: (from + 11_000 + i * 3000) / 1000 })), ...s.lines];
+  let n = 0;
+  c.state.getTranscriptOn = async (id, cfg) => {
+    if (id !== 'rts-mic') return c.server.read(id, cfg);
+    c.server.emptyStore = (n += 1) === 2; // the first try ends after one answer
+    try {
+      return c.server.read(id, cfg);
+    } finally {
+      c.server.emptyStore = false;
+    }
+  };
+  await c.rec.stop('user');
+  await until(() => c.info().stored_lines.status === 'read', 3000, 'all of them');
+  assert.equal(c.logged(/stored could not be read/).length, 1);
+  assert.equal(c.texts('me').length, 1201);
+  assert.equal(new Set(c.texts('me')).size, 1201);
 });
 
 test('Stop is not held up by a VideoDB that does not answer, and the summary goes on after the longest wait', async (t) => {
@@ -484,7 +630,7 @@ test('Stop is not held up by a VideoDB that does not answer, and the summary goe
   c.server.say('me', 'Hello there, this is long enough to be a line.');
   await until(() => c.texts().length === 1, 500, 'the live line');
   let release;
-  c.state.getTranscriptOn = () => new Promise((resolve) => { release = () => resolve({ transcriptions: [] }); });
+  c.state.getTranscriptOn = () => new Promise((resolve) => { release = () => resolve({ transcriptionRecords: [] }); });
   const began = Date.now();
   await c.rec.stop('user');
   const took = Date.now() - began;

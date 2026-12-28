@@ -31,7 +31,8 @@ const WS_CONNECT_MS = 15_000; // a live connection that is not up by then is not
 const WS_CLOSE_MS = 3_000; // a polite close that takes longer is cut
 const PING_EVERY_MS = 15_000;
 const SILENT_AFTER_MS = 45_000; // no pong (or message) this long after pongs came: the connection is dead
-const STORED_PAGE = 1000; // transcript lines in one answer, at most
+const STORED_PAGE = 200; // transcript lines asked for at once: well below 500, where VideoDB's store may cap an answer
+const STORED_ANSWERS = 500; // this many answers at most for one read
 const LANGUAGE_START_MS = 15_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -500,22 +501,42 @@ class VideoDB {
 
   /**
    * Final lines VideoDB transcribed between two times (epoch ms; all of them without the times), for what the live
-   * connection missed. Empty when the SDK cannot fetch them. VideoDB answers with the first 1,000 lines whatever page is asked for, so the ones after
-   * them are asked for by time: from the start of the last one, which comes again and counts once.
+   * connection missed. Empty when the SDK cannot fetch them.
+   *
+   * VideoDB answers with the first lines from a time on. It ignores the page asked for, counts only the lines in the answer
+   * (totalCount), and may cap an answer below what was asked for without saying so. So the next lines are asked for by
+   * time, from a second before the last one: that line comes again and counts once, and an answer with nothing new is the
+   * end. An empty answer there is none: VideoDB's store failed, as it then answers with an empty list too. That throws,
+   * with the lines so far in error.lines. What stays unknown is an empty first answer: nobody spoke, or the store failed.
+   *
+   * quick: VideoDB's word that there are no more lines is enough. For a side read again and again, where the next read
+   * goes on from the last line anyway.
    */
-  async transcriptBetween(stream, fromMs = 0, toMs = Infinity) {
+  async transcriptBetween(stream, fromMs = 0, toMs = Infinity, { quick = false } = {}) {
     if (!stream || typeof stream.getTranscript !== 'function') return [];
     const lines = new Map();
-    let start = Math.floor(fromMs / 1000);
-    for (;;) {
-      const res = await stream.getTranscript({ ...(start > 0 ? { start } : {}), ...(toMs < Infinity ? { end: Math.ceil(toMs / 1000) } : {}), page: 1, pageSize: STORED_PAGE });
+    const found = () => [...lines.values()].filter((l) => l.end >= fromMs - 1000 && l.start <= toMs + 1000).sort((a, b) => a.start - b.start);
+    const cut = (why) => Object.assign(new Error(`VideoDB did not give all the stored lines: ${why}`), { answered: true, lines: found() });
+    let start = Math.max(0, Math.floor(fromMs / 1000));
+    let floor = 0; // never asked for from before this again
+    let last = null; // the start of the last line that came (ms)
+    for (let n = 0; ; n += 1) {
+      if (n >= STORED_ANSWERS) throw cut('too many answers');
+      const res = (await stream.getTranscript({ ...(start > 0 ? { start } : {}), ...(toMs < Infinity ? { end: Math.ceil(toMs / 1000) } : {}), page: 1, pageSize: STORED_PAGE })) || {};
       const part = transcriptLines(res);
+      const more = res.nextPage ?? res.next_page;
+      if (!part.length) {
+        if (more === true || (last !== null && last >= start * 1000)) throw cut('an empty answer');
+        return found();
+      }
+      const before = lines.size;
       for (const l of part) lines.set(`${l.start}|${l.end}|${l.text}`, l);
-      const next = part.length ? (part[part.length - 1].start - 1) / 1000 : start;
-      if (transcriptItems(res).length < STORED_PAGE || !(next > start)) break;
-      start = next;
+      if (quick && more === false) return found();
+      last = part[part.length - 1].start;
+      if (lines.size > before) start = Math.max((last - 1000) / 1000, floor);
+      else if (more === true && (last + 1) / 1000 > floor) start = floor = (last + 1) / 1000; // a whole answer of lines begun in one second: on after them
+      else return found();
     }
-    return [...lines.values()].filter((l) => l.end >= fromMs - 1000 && l.start <= toMs + 1000).sort((a, b) => a.start - b.start);
   }
 
   /**

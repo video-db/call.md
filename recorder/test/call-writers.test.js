@@ -105,7 +105,7 @@ const DATA = 'only the data, runtime or program folders';
 const DIRECT = {
   'recorder/lib/meeting-guard.js': [19, GUARDED],
   'recorder/lib/meeting-lock.js': [5, GUARDED],
-  'recorder/lib/recording-owner.js': [5, GUARDED],
+  'recorder/lib/recording-owner.js': [6, GUARDED],
   'recorder/lib/call-marks.js': [8, 'marks of a stopped call, in the data folder'],
   'recorder/lib/call-files.js': [3, GUARDED],
   'recorder/lib/call-log.js': [7, GUARDED + ': opened without creating, then checked'],

@@ -242,8 +242,9 @@ function waitingRow({ id }) {
 // ------------------------------------------------------- finish and recover
 
 const begun = new Set(); // calls this launch has started to finish: a try can fail after its record was saved
-/** The files of a call that has ended, and the one record that says so. Everything is under one lock, so a crash leaves all of it to do again. settled: something is deleted once it answers. */
-function finishLocked(c, info, { ended, exported, page, log, settled }) {
+/** The files of a call that has ended, and the one record that says so. Everything is under one lock, so a crash leaves all of it to do again. settled: something is deleted once it answers.
+ * placed: the drive is known to have the call's folder in the calls folder (recording-owner.js onDrive). */
+function finishLocked(c, info, { ended, exported, page, log, settled, placed }) {
   begun.add(c.id);
   const startedAt = Date.parse(info.started_at);
   const durationSec = ended.duration_sec;
@@ -257,6 +258,7 @@ function finishLocked(c, info, { ended, exported, page, log, settled }) {
   // The page and the summary are made from the log, so its last lines are on the drive too, "ended" with them.
   if (log.text !== null) onDrive(path.join(c.dir, EVENTS));
   Gate.settle(c);
+  if (!placed) Gate.settle(c, c.root);
   // Written last: until the record says "processing", the next launch finishes this call from its events.
   const saved = commit(c, info, next);
   clearClaim(c, saved);

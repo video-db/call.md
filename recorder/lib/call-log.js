@@ -25,7 +25,7 @@ const { O_APPEND, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW = 0 } = fs.constants;
 const MODE = 0o600;
 
 class CallLog {
-  /** Start makes the file, inside the claim's lock, after the claim. c: the call. record: gives its record as it is in memory. lines: what it starts with. */
+  /** Start makes the file, inside the claim's lock, after the claim, and waits for no drive (recording-owner.js onDrive). c: the call. record: gives its record as it is in memory. lines: what it starts with. */
   constructor(c, record, lines = []) {
     this.record = record;
     const { id, root, dir, key, tombstone, marker, claim } = c;
@@ -35,7 +35,7 @@ class CallLog {
     this.lines = [...lines]; // everything written, for as long as the call lasts: the file can be lost meanwhile
     const text = this.text();
     this.size = BigInt(Buffer.byteLength(text));
-    fs.writeFileSync(this.file, text, { mode: MODE, flag: O_APPEND | O_WRONLY | O_CREAT | O_EXCL, flush: Boolean(text) });
+    fs.writeFileSync(this.file, text, { mode: MODE, flag: O_APPEND | O_WRONLY | O_CREAT | O_EXCL });
   }
 
   /** For the thread that writes from now on, which makes the same log of it (over). */

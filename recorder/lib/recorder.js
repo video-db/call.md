@@ -2766,6 +2766,7 @@ class Recorder {
     next.log.record = () => m.info;
     Object.assign(m, next, { eventPart: false, transcriptDirty: true });
     this.infoSaved(m, m.infoAt, null); // the new folder began with it
+    void this.placeCall(m);
     if (m.marksIn) this.keepMarks(m);
     this.writes.moved(was, m.job);
     if (m.captureSessionId) this.sessions.set(m.captureSessionId, id);
@@ -2840,6 +2841,25 @@ class Recorder {
     this.reserveMarks(m);
     for (const side of SIDES) m.lastMessageAt[side] = m.startedAt;
     m.live = true;
+    void this.placeCall(m);
+  }
+
+  /**
+   * Waits in the background until the drive has what the call's folder began with. Mute, Pause, Stop and the log never wait for
+   * it: a Stop that comes first waits for the calls folder itself (call-files.js finishLocked). It is tried again until then.
+   */
+  async placeCall(m) {
+    const { job, log: { call } } = m;
+    for (let failed = false; m.job === job && !m.finished && !this.closed; await sleep(this.t.eventRetryMs)) {
+      try {
+        await Claim.onDrive(call);
+        job.placed = true;
+        return;
+      } catch (error) {
+        if (!failed && !m.finished) this.log('info', 'the first files of the call are not known to be on the drive yet', { error: error.code || error.name });
+        failed = true;
+      }
+    }
   }
 
   /** A meeting folder that a failed start made is removed. The meetings folder (~/Call.md) and what holds it always stay. */

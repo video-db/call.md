@@ -10,7 +10,8 @@ const path = require('node:path');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
 const store = require('./store');
-const { realPath, absent, missingFor, readText } = require('./file-id');
+const drive = require('./drive');
+const { realPath, absent, missingFor, readText, identify } = require('./file-id');
 const lock = require('./meeting-lock');
 const { token, stat, fail } = lock;
 
@@ -31,15 +32,36 @@ function parse(text) {
   } catch { return null; }
 }
 
-/** The claim comes before the record, so a call that says it is recording has one. */
+/**
+ * The claim comes before the record, so a call that says it is recording has one. The capture runs by now and this is the main
+ * thread, so nothing is waited for here: a Mute pressed now would wait too. onDrive waits for it all in the background.
+ */
 function begin(c, info) {
   c.claim = JSON.stringify({ owner: token(), source: c.source, id: c.id, started: info.started_at, session: info.capture_session_id });
-  write(c, c.claim);
-  record(c, info);
+  write(c, c.claim, false);
+  Info.publish(c, path.join(c.dir, 'info.json'), null, info, false, true);
   return c.claim;
 }
 
-/** The first record. Without it no launch takes the call for one, so it waits until the drive has it, the claim and the new folder. */
+/**
+ * Waits until the drive has what the call's folder began with: the claim, the log, the record, their names and the new folder.
+ * Without the record no launch takes the call for one. Nothing stands still meanwhile, neither the main thread nor the log's,
+ * and no lock is held. call: as the log has it. Throws when a wait fails, and when the folder is another one than the call's.
+ */
+async function onDrive({ dir, root, who }) {
+  const steady = drive.verdict(root)?.steady === true;
+  const wait = async (at, folder) => {
+    const handle = await fs.promises.open(at, !folder && process.platform === 'win32' ? 'r+' : 'r');
+    try { await handle.sync(); }
+    catch (error) { if (!folder || !Gate.noFolderWait(error)) throw error; }
+    finally { await handle.close(); }
+  };
+  for (const name of [Gate.RECORDING, 'events.jsonl', 'info.json']) await wait(path.join(dir, name));
+  if (steady && process.platform !== 'win32') for (const at of [dir, root]) await wait(at, true); // as settle does
+  if (steady && identify(await fs.promises.lstat(dir, { bigint: true })) !== who.source) fail('ESTALE');
+}
+
+/** The record again, after it was lost: with everything it needs on the drive. */
 function record(c, info) {
   Info.publish(c, path.join(c.dir, 'info.json'), null, info);
   Gate.settle(c);
@@ -66,8 +88,8 @@ function mend({ id, who, claim }, info) {
 }
 
 /** Whole or not at all, where the drive can rename a file. The folder was just made, so nothing is in the way. */
-function write(c, claim) {
-  const options = { mode: 0o600, flag: 'wx', flush: true };
+function write(c, claim, flush = true) {
+  const options = { mode: 0o600, flag: 'wx', flush };
   const temp = Gate.tempName(c, c.dir);
   try {
     fs.writeFileSync(temp, claim, options);
@@ -170,4 +192,4 @@ function ownerOf(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, Gate.RECORDING), 'utf8')).owner; } catch { return null; }
 }
 
-module.exports = { begin, mend, verify, clear, leftBehind, useProofs, keepProof, dropProof, ownerOf, read };
+module.exports = { begin, onDrive, mend, verify, clear, leftBehind, useProofs, keepProof, dropProof, ownerOf, read };

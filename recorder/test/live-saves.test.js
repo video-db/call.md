@@ -96,6 +96,7 @@ test('Stop answers after one lock, and no more waits for the drive than its file
   const { rec, m } = await setup(t, { counts });
   for (let n = 0; n < 5; n += 1) said(rec, m, 'me', `Line ${n}.`);
   await settled(m);
+  await until(() => m.job.placed, 5000, 'what Record wrote to be on the drive');
   const undo = counted(counts); // the main thread's own
   t.after(undo);
   counts.fill(0);
@@ -104,6 +105,93 @@ test('Stop answers after one lock, and no more waits for the drive than its file
   assert.equal(over, 1);
   // One for each of the four texts, one for the log, and one for the call's folder, which Windows doesn't have.
   assert.deepEqual({ waits, locks }, { waits: process.platform === 'win32' ? 5 : 6, locks: 1 });
+});
+
+/**
+ * A calls folder where every wait for the drive takes ms, or fails while broken says so. main: those of the main thread;
+ * begun and done: those in the background.
+ */
+function slowWaits(t, ms, broken = () => false) {
+  const { fsyncSync, writeFileSync } = fs, { open } = fs.promises, seen = { main: [], begun: [], done: [] };
+  t.mock.method(fs, 'fsyncSync', (fd) => { seen.main.push(new Error('fsync').stack); wait(ms); return fsyncSync(fd); });
+  t.mock.method(fs, 'writeFileSync', (file, data, options) => {
+    if (options?.flush) { seen.main.push(new Error(String(file)).stack); wait(ms); }
+    return writeFileSync(file, data, options);
+  });
+  t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args), { sync } = handle;
+    if (String(file).split(path.sep).includes('Call.md')) handle.sync = async () => {
+      seen.begun.push(path.basename(file));
+      await tick(ms);
+      if (broken()) throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' });
+      await sync.call(handle);
+      seen.done.push(path.basename(file));
+    };
+    return handle;
+  });
+  return seen;
+}
+
+test('A drive that takes 5 seconds for a wait: Mute, Pause and Stop right after Record reach the capture at once, and the call is saved', async (t) => {
+  const counts = new Int32Array(new SharedArrayBuffer(12)), seen = slowWaits(t, 5000);
+  const { rec, m } = await setup(t, { counts }), capture = FakeCaptureClient.instances[0];
+  assert.deepEqual([seen.main, seen.begun, seen.done], [[], ['.callmd-recording'], []], 'the first wait has begun');
+  const press = async (run, there) => {
+    const at = Date.now(), answer = run();
+    await until(there, 500, 'the capture');
+    assert.ok(Date.now() - at < 250, `the capture had it after ${Date.now() - at} ms`);
+    assert.equal((await answer).ok, true);
+    return at;
+  };
+  const pressed = [await press(() => rec.setMuted('me', true), () => !capture.capturing().mic),
+    await press(() => rec.pause(), () => !Object.values(capture.capturing()).some(Boolean))];
+  await settled(m);
+  const marks = events(m).filter((e) => ['muted', 'paused'].includes(e.t));
+  assert.deepEqual(marks.map((e) => e.t), ['muted', 'paused'], 'they are in the log while the drive still waits');
+  marks.forEach((e, i) => assert.ok(e.ts >= pressed[i] && e.ts - pressed[i] < 250, `${e.t} has the time of the press`));
+  counts.fill(0);
+  const at = Date.now();
+  assert.equal((await rec.stop('user')).saved, true);
+  assert.ok(Date.now() - at < 3000, 'Stop does not wait for the background');
+  assert.deepEqual([seen.main, seen.begun, seen.done], [[], ['.callmd-recording'], []]);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+  assert.equal(counts[0], process.platform === 'win32' ? 5 : 7, 'the finish has waited for the calls folder itself');
+});
+
+test('A wait at Record that fails is tried again until it works, the call goes on, and nobody hears of it', async (t) => {
+  let broken = true;
+  const seen = slowWaits(t, 1, () => broken);
+  const { rec, m, logs, flashes, notes } = await setup(t, { timing: { eventRetryMs: 20 } });
+  await until(() => seen.begun.length > 3, 2000, 'more tries');
+  said(rec, m, 'me', 'Hello.');
+  await settled(m);
+  const told = flashes.filter((f) => f.kind !== 'notice'); // the note to tell the others comes with every call
+  assert.deepEqual([m.job.placed, seen.done, told, notes], [undefined, [], [], []]);
+  assert.equal(logs.filter((l) => /not known to be on the drive/.test(l.msg)).length, 1);
+  broken = false;
+  await until(() => m.job.placed, 2000, 'the wait');
+  assert.deepEqual(seen.done.slice(0, 3), ['.callmd-recording', 'events.jsonl', 'info.json']);
+  assert.equal((await rec.stop('user')).saved, true);
+  assert.equal(events(m).filter((e) => e.t === 'transcript').length, 1);
+});
+
+test('A call that goes on in a new folder waits for no drive on the main thread either, and its log is waited for too', async (t) => {
+  const seen = slowWaits(t, 300);
+  const { rec, m, dataDir } = await setup(t), { job } = m;
+  said(rec, m, 'me', 'Before.');
+  await settled(m);
+  fs.renameSync(m.dir, path.join(dataDir, 'moved-away'));
+  seen.begun.length = seen.done.length = 0;
+  await until(() => { if (m.job === job) said(rec, m, 'me', 'Meanwhile.'); return m.job !== job; }, 8000, 'the call to move');
+  assert.deepEqual(seen.main, []);
+  await rec.setMuted('me', true);
+  await settled(m);
+  assert.equal(events(m).at(-1).t, 'muted');
+  assert.equal(m.job.placed, undefined);
+  await until(() => m.job.placed, 5000, 'the background');
+  assert.ok(['.callmd-recording', 'events.jsonl', 'info.json'].every((name) => seen.done.includes(name)), String(seen.done));
+  assert.deepEqual(seen.main, []);
+  assert.equal((await rec.stop('user')).saved, true);
 });
 
 test('A name given while info.json is held for a moment is saved, and nobody hears that it failed', async (t) => {

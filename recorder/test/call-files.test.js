@@ -535,11 +535,73 @@ test('Stop with a log that is not on the drive yet does not finish the call, and
   assert.deepEqual([done.info.status, done.already, done.speech.me > 0], ['processing', undefined, true]);
 });
 
-test('The first record waits for its text, its folder and the calls folder', { skip: NO_FOLDERS }, t => {
-  const at = setup(), look = watched(t, { dir: path.join(at.root, A) });
-  record(A);
-  t.mock.restoreAll();
-  assert.deepEqual([look.bad, look.waiting(), look.waits], [[], [], [A, path.basename(at.root)]]);
+/** The waits in the background: what each was for, and an error for some of them. */
+function inBackground(t, broken = () => null) {
+  const { open } = fs.promises, waits = [];
+  t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args), { sync } = handle;
+    handle.sync = async () => {
+      waits.push(path.basename(file));
+      const code = broken(file);
+      if (code) throw Object.assign(new Error(code), { code, syscall: 'fsync' });
+      return sync.call(handle);
+    };
+    return handle;
+  });
+  return waits;
+}
+const placeOf = (at, call) => ({ dir: call.dir, root: at.root, who: { source: call.job.source } });
+const FIRST = [Gate.RECORDING, 'events.jsonl', 'info.json'];
+
+test('Record waits for no drive, and what it wrote is waited for in the background: first the texts, then the folders', async t => {
+  const at = setup();
+  const synced = t.mock.method(fs, 'fsyncSync'), written = t.mock.method(fs, 'writeFileSync');
+  const call = record(A);
+  assert.equal(synced.mock.callCount() + written.mock.calls.filter(({ arguments: [, , options] }) => options?.flush).length, 0);
+  const waits = inBackground(t);
+  await Claim.onDrive(placeOf(at, call));
+  assert.deepEqual(waits, [...FIRST, ...(NO_FOLDERS ? [] : [A, path.basename(at.root)])]);
+});
+
+test('A wait in the background that fails is not taken for done, and one that a folder cannot have is', { skip: NO_FOLDERS }, async t => {
+  const at = setup(), call = record(A), place = placeOf(at, call);
+  let code, where;
+  inBackground(t, file => file === where && code);
+  for (where of [...FIRST.map(name => call.file(name)), call.dir, at.root]) {
+    code = 'EIO';
+    await assert.rejects(Claim.onDrive(place), { code }, path.basename(where));
+  }
+  for (where of [call.dir, at.root]) for (code of ['EINVAL', 'ENOTSUP']) await Claim.onDrive(place);
+  where = call.file('info.json');
+  await assert.rejects(Claim.onDrive(place), { code: 'ENOTSUP' }, 'a file has such a wait');
+});
+
+test('Another folder in the place of the call\'s is not the one that was waited for, whenever it came there', { skip: NO_FOLDERS }, async t => {
+  const at = setup(), call = record(A), place = placeOf(at, call);
+  let now = false;
+  inBackground(t, file => {
+    if (!now || file !== at.root) return;
+    fs.renameSync(call.dir, call.dir + '-old');
+    fs.cpSync(call.dir + '-old', call.dir, { recursive: true });
+    now = false;
+  });
+  await Claim.onDrive(place);
+  now = true;
+  await assert.rejects(Claim.onDrive(place), { code: 'ESTALE' }, 'during the waits');
+  await assert.rejects(Claim.onDrive(place), { code: 'ESTALE' }, 'before them');
+});
+
+test('Until the calls folder is known to be on the drive, the finish waits for it before the record says that the call has ended', { skip: NO_FOLDERS }, t => {
+  for (const [placed, left, want] of [[true, false, false], [undefined, false, true], [undefined, true, true]]) {
+    const at = setup(), call = left ? crashed(B) : record(A), root = fs.statSync(at.root).ino, real = fs.fsyncSync;
+    const seen = [];
+    const mock = t.mock.method(fs, 'fsyncSync', fd => { if (fs.fstatSync(fd).ino === root) seen.push(call.read().status); return real(fd); });
+    if (left) F.step('recover', { ...call.job, exported: { status: 'pending' }, page: true });
+    else F.step('finish', { ...finishing(call), placed });
+    mock.mock.restore();
+    assert.equal(call.read().status, 'processing');
+    assert.deepEqual(seen, want ? ['recording'] : [], `placed ${placed}, left behind ${left}`);
+  }
 });
 
 test('A drive that fails in the wait: the step has not worked, nothing is marked as done, and the next try goes on', { skip: NO_FOLDERS }, t => {

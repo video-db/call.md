@@ -347,6 +347,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .call-header { padding: 14px 28px 12px; border-bottom: 1px solid var(--hair); display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; flex: none; }
 .call-title-wrap { min-width: 0; }
 .call-title { width: fit-content; max-width: 100%; margin: 0 0 6px; font-size: 21px; line-height: 27px; font-weight: 730; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.call-title:focus-visible { outline: none; } /* it takes focus only to start the page there, and isn't a control */
 .call-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--muted); font-size: 12.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .call-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; padding-top: 2px; position: relative; }
 .hdr-icon { flex: none; }

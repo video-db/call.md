@@ -700,7 +700,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -1030,6 +1030,79 @@ test('the recording clock is never a live region; only Recording and Paused are 
   assert.equal(said.textContent, 'Recording');
   app.pushState({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } });
   assert.equal(said.textContent, '');
+});
+
+const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+
+test('a menu choice that does not move the focus returns it to the row ⋮', async () => {
+  const ready = { id: 'r1', title: 'Ready call', startedAt: Date.now() - 2000, durationSec: 120, state: 'ready', hasPage: true, people: [], app: 'Zoom' };
+  const app = mountListApp({ calls: [ready], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.doc.querySelector('[data-call-id="r1"] .row-more').click();
+  const copy = app.doc.querySelectorAll('.row-menu button').find((b) => b.textContent === 'Copy link');
+  copy.focus();
+  await copy.click();
+  await settle();
+  assert.equal(app.doc.querySelector('.row-menu'), null);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+});
+
+test('opening a call focuses its title, and Back by keyboard returns to its row', async () => {
+  const calls = ['a1', 'r1', 'z1'].map((id, i) => ({ id, title: `Call ${id}`, startedAt: Date.now() - (i + 1) * 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }));
+  const app = mountListApp({ calls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  const row = app.doc.querySelector('[data-call-id="r1"]');
+  row.focus();
+  await row.dispatch('keydown', { key: 'Enter' });
+  await settle();
+  assert.equal(app.doc.activeElement, app.byId.get('call-title'), 'the page starts on the call that opened');
+  assert.equal(app.byId.get('call-title').tabIndex, -1, 'the title takes focus but is not a Tab stop');
+  await app.byId.get('back').dispatch('click', { detail: 0 });
+  await settle();
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"]'), 'Back lands on the call that was open');
+  // Esc goes back the same way.
+  await app.doc.querySelector('[data-call-id="z1"]').dispatch('keydown', { key: 'Enter' });
+  await settle();
+  await app.doc._emit('keydown', { key: 'Escape', target: app.doc.activeElement });
+  await settle();
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="z1"]'));
+  // A pointer click on Back keeps today's look: nothing in the list takes the focus.
+  await app.doc.querySelector('[data-call-id="a1"]').click();
+  await settle();
+  app.doc.activeElement = app.doc.body;
+  await app.byId.get('back').dispatch('click', { detail: 1 });
+  await settle();
+  assert.equal(app.doc.activeElement, app.doc.body);
+});
+
+test('Get started focuses the card\'s main button when the person starts a step or presses Next, never on a refresh', async () => {
+  const E = require('../lib/education');
+  const steps = E.STEPS.map((st) => ({ id: st.id, title: st.title, done: false }));
+  const pointer = (step, sel) => ({ step, view: 'calls', sel, title: `Title ${step}`, body: 'Body' });
+  const base = { calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, education: { steps, pointer: null, sample: 'sample' } };
+  const app = mountListApp(base, (msg) => (msg.type === 'education-done' ? { ok: true, next: 'find' } : { ok: true }));
+  await settle();
+  // Shown by a refresh, without the person asking: the focus stays where it is.
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') } });
+  assert.equal(app.byId.get('edu-coach').hidden, false);
+  assert.equal(app.doc.activeElement, app.doc.body);
+  app.pushState(base);
+  // Started from the checklist: the card's Next takes the focus once it shows.
+  await app.doc.querySelector('.gs-step').click();
+  await settle();
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') } });
+  const next = app.byId.get('edu-coach').querySelector('.button.primary');
+  assert.equal(app.doc.activeElement, next);
+  // A later refresh of the same step doesn't take it back.
+  app.doc.activeElement = app.doc.body;
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') }, calls: [] });
+  assert.equal(app.doc.activeElement, app.doc.body);
+  // Next: the new card's main button has the focus, not the page.
+  await next.click();
+  await settle();
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('find', '#search-label') } });
+  assert.equal(app.byId.get('edu-coach').dataset.step, 'find');
+  assert.equal(app.doc.activeElement, app.byId.get('edu-coach').querySelector('.button.primary'));
 });
 
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {

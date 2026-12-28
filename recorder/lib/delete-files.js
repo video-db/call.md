@@ -87,7 +87,7 @@ function look(dir, id, { own, now = Date.now() }) {
       if (age < SAVE_MS) throw refused('busy', 'saving');
       left.push(name);
     } else if (name.startsWith('.callmd-')) throw refused('failed', 'unknown leftover');
-    else if (!WRITTEN.has(name) && !PAGE_FILE.test(name)) throw refused('files', 'own file'); // until the dialog can say it goes too
+    else if (!WRITTEN.has(name) && !PAGE_FILE.test(name)) throw refused('files', 'own file');
     else files.push([name, stampOf(s)]);
   }
   if (!files.some(([name]) => name === 'info.json')) throw refused('busy', 'record');

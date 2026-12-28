@@ -51,14 +51,14 @@ test('finished work is asked what it made, and that goes too', async t => {
 
 for (const [what, answers, reason, prepare] of [
   ['another account is signed in', {}, 'account', x => { x.db.key = 'user-2:1'; }],
-  ['nobody is signed in', {}, 'account', x => { x.db.key = null; }],
+  ['nobody is signed in', {}, 'signed_out', x => { x.db.key = null; }],
   ['the collection is not found', { collection: () => { throw status(404); } }, 'failed'],
-  ['the collection is gone or not this account\'s', { collection: () => { throw status(403); } }, 'account'],
+  ['the collection is gone or not this account\'s', { collection: () => { throw status(403); } }, 'no_access'],
   ['VideoDB has an error', { collection: () => { throw status(500); } }, 'failed'],
   ['another collection answers', { collection: () => ({ id: 'c-2' }) }, 'unmatched'],
   ['VideoDB does not answer', { collection: () => new Promise(() => {}) }, 'failed', x => { x.rec.t.deleteRequestMs = 50; }],
   ['there is no internet', { collection: () => { throw new Error('fetch failed'); } }, 'failed'],
-  ['the account changes while VideoDB is asked', {}, 'account', x => { x.db.answers.collection = id => { x.db.key = 'user-2:1'; return { id }; }; }],
+  ['the account changes while VideoDB is asked', {}, 'no_access', x => { x.db.answers.collection = id => { x.db.key = 'user-2:1'; return { id }; }; }],
   ['the call is being worked on', {}, 'busy', x => { x.rec.summaryJobs.set(A, {}); }],
   ['a recording runs', {}, 'busy', x => { x.writes.recordingStarts(); }],
   ['another call names the same recording', {}, 'failed', x => { change(x.beta, { export: { ...READY } }); }],
@@ -94,9 +94,19 @@ test('a call that names no account has to be the one its session names', async t
   }
 });
 
+test('a call that was mixed from its sound files and names no account can\'t be matched, with a saved video or without', async t => {
+  const tracks = [{ asset_id: 'z-1' }, { asset_id: 'z-2' }];
+  for (const video of [undefined, 'm-video']) {
+    const x = await ready(t, { info: { media_owner: undefined, page_owner: undefined, export: { ...READY, source: 'mix', video_id: video, tracks } } });
+    x.db.answers.session = () => ({ success: true, data: { id: 'cap-' + A, collectionId: 'c-1', exportedVideoId: null } });
+    assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'unmatched' });
+    untouched(x);
+  }
+});
+
 test('a recording that was sent as a file: its session names the video, and nothing of it waits on this computer', async t => {
   const info = { capture_local: true, export: { status: 'failed', source: 'file', reason: 'delivery_failed' } };
-  for (const [files, video, reply] of [[0, 'm-file', { ok: true, accepted: true }], [1, 'm-file', { ok: false, accepted: false, reason: 'busy' }],
+  for (const [files, video, reply] of [[0, 'm-file', { ok: true, accepted: true }], [1, 'm-file', { ok: false, accepted: false, reason: 'waiting' }],
     [null, 'm-file', { ok: false, accepted: false, reason: 'busy' }], [0, null, { ok: false, accepted: false, reason: 'other' }]]) {
     const x = await ready(t, { info });
     x.db.answers.session = () => ({ success: true, data: { id: 'cap-' + A, collectionId: 'c-1', userId: OWNER, exportedVideoId: video } });
@@ -104,6 +114,18 @@ test('a recording that was sent as a file: its session names the video, and noth
     assert.deepEqual(await x.remove(), reply);
     if (reply.ok) assert.deepEqual(x.db.asked, ['m-file']);
     else untouched(x);
+  }
+});
+
+test('the capture program is asked for every call that was sent as a file, also one whose video is named', async t => {
+  const mixed = { status: 'ready', source: 'mix', video_id: 'm-video', tracks: [{ asset_id: 'z-1' }] };
+  for (const [exp, files, reason] of [[READY, 1, 'waiting'], [READY, null, 'busy'], [READY, 0], [{ ...mixed, resume: { source: 'file', status: 'failed' } }, 1, 'waiting'], [mixed, null]]) {
+    const x = await ready(t, { info: { export: exp } }), asked = [];
+    x.rec.delivery.undelivered = async session => { asked.push(session); return files; };
+    assert.deepEqual(await x.remove(), reason ? { ok: false, accepted: false, reason } : { ok: true, accepted: true });
+    assert.deepEqual(asked, exp === mixed ? [] : ['cap-' + A]);
+    if (reason) untouched(x);
+    else deleted(x);
   }
 });
 
@@ -183,6 +205,6 @@ test('the account that changes before the first request puts the call back', asy
     if (name === 'deleteAside') x.db.key = 'user-2:1';
     return answer;
   };
-  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'account' });
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'no_access' });
   assert.deepEqual([fs.existsSync(x.call.dir), fs.existsSync(x.tomb), x.left(), x.db.asked], [true, false, [], []]);
 });

@@ -46,14 +46,16 @@ test('a call that stops while another one is deleted keeps its row, and the dele
 
 test('a call whose file is still with the capture program is refused, and one that VideoDB has goes', async t => {
   t.after(() => FakeCaptureClient.reset());
-  for (const [files, reply] of [
-    [[{ recordingId: 'r-1', sessionId: 'cap-' + A, stage: 'awaiting_token', durationSeconds: 60 }], { ok: false, accepted: false, reason: 'busy' }],
-    [[{ recordingId: 'r-1', sessionId: 'cap-' + A, stage: 'complete', durationSeconds: 60 }], { ok: true, accepted: true }],
+  const failed = { status: 'failed', source: 'file', reason: 'no_file' };
+  for (const [stage, exp, reply] of [
+    ['awaiting_token', failed, { ok: false, accepted: false, reason: 'waiting' }],
+    ['awaiting_token', READY, { ok: false, accepted: false, reason: 'waiting' }],
+    ['complete', failed, { ok: true, accepted: true }],
   ]) {
     FakeCaptureClient.reset();
     FakeCaptureClient.local = true;
-    FakeCaptureClient.files = files;
-    const x = await ready(t, { info: { shared_page: null, capture_local: true, export: { status: 'failed', source: 'file', reason: 'no_file' } } });
+    FakeCaptureClient.files = [{ recordingId: 'r-1', sessionId: 'cap-' + A, stage, durationSeconds: 60 }];
+    const x = await ready(t, { sender: true, info: { shared_page: null, capture_local: exp === failed || undefined, export: exp } });
     x.rec.d.CaptureClient = FakeCaptureClient;
     const client = x.rec.newClient;
     x.rec.newClient = key => Object.assign(client(key), { clientToken: async () => 'token' });
@@ -108,6 +110,28 @@ test('the real disk module gets stuck: a recording starts and is saved, Delete i
   assert.equal(Info.read(y.call.file('info.json')).meeting_id, A);
   assert.equal((await y.row()).deletion, undefined);
   assert.deepEqual(y.db.asked, []);
+});
+
+test('the real disk module gets stuck: Quit ends in its time, and the next launch puts the call back', async t => {
+  const flags = new Int32Array(new SharedArrayBuffer(16));
+  const x = await ready(t, { inside: { disk: 'block', flags, wake: path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wake-')), 'wake') } });
+  const wake = () => fs.writeFileSync(x.writes.test.wake, '');
+  t.after(wake);
+  const task = x.remove();
+  await until(() => Atomics.load(flags, 0) === 4);
+  const pressed = performance.now();
+  await x.rec.shutdown({ deadline: pressed + 4000 }); // main.js finishQuit
+  assert.ok(performance.now() - pressed < 5000);
+  assert.equal(x.writes.ended, false, 'so main.js ends its own process instead of waiting for the thread');
+  assert.equal((await task).ok, false);
+  wake();
+  await until(() => x.writes.ended);
+  const y = await relaunch(t, x);
+  y.rec.deletes.resume();
+  await until(() => !y.left().length);
+  assert.equal(fs.existsSync(y.tomb), false);
+  assert.equal(Info.read(y.call.file('info.json')).meeting_id, A);
+  assert.deepEqual([(await y.row()).deletion, y.db.asked], [undefined, []]);
 });
 
 test('the real disk module crashes the app in the second after Record: the recording has every word, and the call is as it was', async t => {

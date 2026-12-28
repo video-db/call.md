@@ -57,8 +57,8 @@ function videodb() {
   return db;
 }
 
-/** The app with a real call thread, the real disk module and two finished calls. */
-async function app(t, { info = PAGE, inside, call = finished(A, { info }), at = null, db = videodb(), run = child, version = '1' } = {}) {
+/** The app with a real call thread, the real disk module and two finished calls. sender: the test has a capture program itself. */
+async function app(t, { info = PAGE, sender = false, inside, call = finished(A, { info }), at = null, db = videodb(), run = child, version = '1' } = {}) {
   const logs = [];
   const log = (level, text, more) => logs.push([text, more]);
   const writes = new CallWrites({ dataDir: at.data, version, log, test: inside && { file: path.join(__dirname, 'thread-fakes.cjs'), flags: new Int32Array(new SharedArrayBuffer(16)), ...inside } });
@@ -66,6 +66,7 @@ async function app(t, { info = PAGE, inside, call = finished(A, { info }), at = 
   const rec = new Recorder({ dataDir: at.data, auth: db.auth, fetch: db.fetch, getSettings: () => ({}), ui: { state() {}, flash() {} }, notify() {}, log, callWrites: writes, deleteModule: module });
   clearInterval(rec.ticker);
   rec.newClient = db.client;
+  if (!sender) rec.delivery.undelivered = async () => 0;
   t.after(() => rec.shutdown());
   await writes.start();
   const rows = async () => rec.deletes.rows(await appData.listCalls(at.data, rec.pages, rec.delivery, { proofs: true }));

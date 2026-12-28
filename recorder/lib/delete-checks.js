@@ -7,9 +7,12 @@
  *
  *   busy         recording, saving or processing, a request that isn't settled, or somebody may still write it
  *   other        another computer was recording it and its claim is still there
+ *   waiting      the capture program still has a recording of it that VideoDB didn't get
  *   drive        a network drive, or one that can't move a folder without replacing another
  *   unmatched    its record doesn't name what was made in VideoDB
- *   account      not the account that the call belongs to
+ *   signed_out   nobody is signed in, and something of the call is online
+ *   account      another account is signed in than the call's
+ *   no_access    VideoDB refused, or the account changed meanwhile
  *   unavailable  the disk module is missing or off
  *   files        the person's own files are in its folder
  *   gone         there is no such call
@@ -127,7 +130,7 @@ const given = value => typeof value === 'string' && value ? value : null;
 function accountOf(info, account, online) {
   const session = given(info.capture_session_id), page = given(info.shared_page?.id);
   if (!session && !online && !page) return { owner: null, confirm: false };
-  if (!account) throw refused('account', 'signed out');
+  if (!account) throw refused('signed_out', 'signed out');
   const media = given(info.media_owner), pageOwner = given(info.page_owner);
   if ((media && media !== account) || (page && pageOwner !== account)) throw refused('account', 'another account');
   if ((session || online) && !given(info.collection_id)) throw refused('unmatched', 'no collection');
@@ -171,11 +174,16 @@ function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
   return {
     id: c.id, root: lasting(Gate.fingerprint(c.root)), folder: lasting(c.source), session: given(info.capture_session_id), started: given(info.started_at),
     collection: given(info.collection_id), owner, confirm, page: given(info.shared_page?.id),
-    assets: made.assets, jobs: made.jobs, file: made.file, files, left,
-    row: { title: typeof info.title === 'string' ? info.title : 'Meeting', startedAt: Date.parse(info.started_at) || null,
-      durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app), what: whatIs(info),
-      people: everybody(info, readJsonLines(path.join(c.dir, 'events.jsonl'))) },
+    assets: made.assets, jobs: made.jobs, sent: made.sent, file: made.file, files, left,
+    row: rowOf(info, c.dir),
   };
+}
+
+/** What the Calls list shows of a call whose folder is aside. */
+function rowOf(info, dir) {
+  return { title: typeof info.title === 'string' ? info.title : 'Meeting', startedAt: Date.parse(info.started_at) || null,
+    durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app), what: whatIs(info),
+    people: everybody(info, readJsonLines(path.join(dir, 'events.jsonl'))) };
 }
 
 /**
@@ -206,4 +214,4 @@ async function prepare(dataDir) {
   await askDrives([root, dataDir]);
 }
 
-module.exports = { check, judge, onlyHere, answerOf, prepare, ownMark, isLocal, CLIP_WAITS_MS };
+module.exports = { check, judge, rowOf, onlyHere, answerOf, prepare, ownMark, isLocal, CLIP_WAITS_MS };

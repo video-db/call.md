@@ -170,9 +170,9 @@
       items.push({ label: 'Copy link', icon: 'link', disabled, hint: disabled ? 'No page yet' : '' });
     }
     if (!deleteEnabled) return items;
-    const deleting = call.deletion === 'deleting';
-    items.push({ label: 'Delete', icon: 'trash', divider: true, disabled: processing || deleting,
-      hint: deleting ? 'Deleting' : call.deletion ? 'Try again' : processing ? 'When ready' : '' });
+    const deleting = call.deletion === 'deleting', unsure = call.deletion === 'unsure'; // nobody knows what to go on with
+    items.push({ label: 'Delete', icon: 'trash', divider: true, disabled: processing || deleting || unsure,
+      hint: deleting ? 'Deleting' : unsure ? '' : call.deletion ? 'Try again' : processing ? 'When ready' : '' });
     return items;
   }
   /** The call page's header actions: Share (existing link, never publishes), Open in VideoDB, and the ⋯ menu. */

@@ -149,7 +149,8 @@ function withoutRow(text, id) {
 /**
  * The end of a Delete: the listed files, the record last, then the row in index.md, the marker, the empty folder and
  * the journal. drop(entry): removes what this profile keeps elsewhere about the call, before the journal goes. The row
- * goes while the folder is still aside: until then no new call can have this name, so it can only be this one's.
+ * goes while the folder is still aside: until then no new call can have this name, so it can only be this one's. When
+ * that folder is gone already, it goes unless a new call has the name.
  */
 function removeFiles(id, tools, drop = () => {}) {
   const { journal } = tools;
@@ -176,6 +177,7 @@ function removeFiles(id, tools, drop = () => {}) {
       fs.rmdirSync(dir);
       flushNames(c.root);
     } else if (c.target) fail('ESTALE'); // the folder that is aside isn't this Delete's
+    else if (!c.source) Gate.updateIndexLocked(c, text => withoutRow(text, id));
     drop(entry);
     journal.end(entry);
     return true;

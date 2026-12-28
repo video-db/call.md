@@ -294,6 +294,19 @@ test('an earlier state that a power cut brings back after the end touches no fol
   }
 });
 
+test('a folder that is gone already takes its row along, unless a new call has the name', async () => {
+  for (const later of [false, true]) {
+    const at = await ready();
+    online(at, at.aside());
+    fs.rmSync(at.tomb, { recursive: true });
+    assert.match(at.index(), /alpha/);
+    if (later) finished(A);
+    assert.equal(Steps.removeFiles(A, at.tools), true);
+    assert.deepEqual([/alpha/.test(at.index()), fs.existsSync(at.call.dir), at.left()], [later, later, []]);
+    assert.match(at.index(), /beta/);
+  }
+});
+
 test('a journal alone, or a folder aside alone, removes nothing', async () => {
   const at = await ready();
   const entry = online(at, at.aside());

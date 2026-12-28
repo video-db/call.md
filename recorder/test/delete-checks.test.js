@@ -205,7 +205,7 @@ test('the account has to be the call\'s, or VideoDB has to confirm the session',
   const at = await ready();
   const call = finished(A, { info: { shared_page: { id: 'page-1' } } });
   const now = fields => { change(call, fields); rested(call.dir, 5 * HOUR); };
-  refuses(at, call, 'account', { job: { account: null } });
+  refuses(at, call, 'signed_out', { job: { account: null } });
   refuses(at, call, 'account', { job: { account: 'user-2' } });
   now({ page_owner: 'user-2' });
   refuses(at, call, 'account');
@@ -237,11 +237,11 @@ test('everything that was made is named: files of both sides, a second video, fi
   const url = n => 'https://api.example/job/' + n;
   assert.deepEqual(madeFor({ export: { status: 'ready', source: 'mix', video_id: 'm-1', tracks: [{ asset_id: 'z-1' }, { asset_id: 'z-2' }], render: { job_url: url(1) },
     resume: { tracks: [{ asset_id: 'z-1' }, { job_url: url(2) }] } }, label: { video_id: 'm-2' } }),
-  { assets: ['m-1', 'z-1', 'z-2', 'm-2'], jobs: [{ kind: 'render', url: url(1) }, { kind: 'export', url: url(2) }], file: false });
-  assert.deepEqual(madeFor({ export: { status: 'failed', save: { reason: 'timeout', job_url: url(3) } } }), { assets: [], jobs: [{ kind: 'upload', url: url(3) }], file: false });
-  assert.deepEqual(madeFor({ export: null }), { assets: [], jobs: [], file: false });
+  { assets: ['m-1', 'z-1', 'z-2', 'm-2'], jobs: [{ kind: 'render', url: url(1) }, { kind: 'export', url: url(2) }], sent: false, file: false });
+  assert.deepEqual(madeFor({ export: { status: 'failed', save: { reason: 'timeout', job_url: url(3) } } }), { assets: [], jobs: [{ kind: 'upload', url: url(3) }], sent: false, file: false });
+  assert.deepEqual(madeFor({ export: null }), { assets: [], jobs: [], sent: false, file: false });
   for (const info of [{ capture_local: true, export: { status: 'failed' } }, { export: { status: 'failed', source: 'file', reason: 'file_missing' } }]) assert.equal(madeFor(info).file, true);
-  assert.equal(madeFor({ capture_local: true, export: READY }).file, false);
+  for (const info of [{ capture_local: true, export: READY }, { export: READY }]) assert.deepEqual([madeFor(info).sent, madeFor(info).file], [true, false]);
 });
 
 test('leftovers of a crash are told from everything else', async () => {

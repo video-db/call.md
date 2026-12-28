@@ -251,6 +251,7 @@ test('partial recording warning without a reason stays generic, complete recordi
 test('summary status preserves authored markdown, while pending and failed remain honest', () => {
   assert.equal(Summary.summaryState({ summaryData: { status: 'pending' } }).kind, 'pending');
   assert.equal(Summary.summaryState({ summaryData: { status: 'failed' } }).kind, 'failed');
+  assert.equal(Summary.summaryState({ readOnly: true }).message, 'No written summary for this call.', 'a call that couldn’t be deleted has no Ask');
   assert.equal(Summary.summaryState({ summaryData: { status: 'skipped', reason: 'disabled' } }).message, 'Automatic summaries were off for this call.');
   assert.equal(Summary.summaryState({ summary: 'My own notes', summaryData: { status: 'skipped', reason: 'existing' } }).markdown, 'My own notes');
   const summary = { overview: [{ text: 'A decision', at: 4, quote: 'Let’s do it.' }] };
@@ -930,7 +931,7 @@ test('Calls menus omit Delete in every state and only offer an existing page lin
   assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
   assert.deepEqual(menu('failed'), [rename]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
-  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [['Rename', '', true]]);
+  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local', 'unsure']) assert.deepEqual(menu('ready', { deletion }), [['Rename', '', true]]);
 });
 
 test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
@@ -1035,7 +1036,7 @@ test('Delete disables Rename and dismisses an existing title draft through failu
   await app.doc.querySelector('.row-more').click();
   await app.doc.querySelector('.row-menu button').click();
   assert.ok(app.doc.querySelector('.rename-call'));
-  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local']) {
+  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local', 'unsure']) {
     app.pushState({ calls: [{ ...call, deletion }] });
     assert.equal(app.doc.querySelector('.rename-call'), null);
     await app.doc.querySelector('.row-more').click();
@@ -1466,6 +1467,8 @@ test('a held deletion row shows Deleting without actions while other rows remain
   assert.equal(first.getAttribute('aria-disabled'), 'true');
   assert.equal(first.querySelector('.row-more').disabled, true);
   assert.deepEqual(UI.callMenuItems(held), []);
+  const again = deletion => UI.callMenuItems({ ...other, deletion }, true).filter(item => item.label === 'Delete').map(item => [item.hint, item.disabled]);
+  assert.deepEqual([again('page'), again('unsure')], [[['Try again', false]], [['', true]]], 'nobody goes on with a Delete whose journal is damaged');
   assert.equal(second.querySelector('.row-more').disabled, false);
   await second.querySelector('.row-more').click();
   assert.ok(app.doc.querySelector('.row-menu'));

@@ -18,6 +18,7 @@ const path = require('node:path');
 const P = require('./paths');
 const store = require('./store');
 const { deadline } = require('./deadline');
+const { rowOf } = require('./delete-checks');
 const { lasting } = require('./delete-files');
 const { DeleteJournal } = require('./delete-journal');
 const { stat } = require('./file-id');
@@ -46,7 +47,7 @@ function failureClass(error) {
   return 'unknown';
 }
 /** What the person is told when the call was left as it is (ui/delete-words.js). */
-const REASON = { busy: 'busy', unavailable: 'unavailable', unknown_media: 'unmatched', auth: 'account' };
+const REASON = { busy: 'busy', unavailable: 'unavailable', unknown_media: 'unmatched', auth: 'no_access' };
 
 /** The id that finished work made, or null when it made nothing. Only reads: it never starts the work again. */
 async function resolveJob(client, { kind, url }) {
@@ -86,7 +87,7 @@ class CallDeletes {
     this.entries = new Map(); // call -> its journal, as last seen
     this.running = new Map(); // call -> the Delete at work
     this.held = new Map(); // key of a journal nobody has checked yet -> what it says, for the list only, or null
-    this.damaged = new Set(); // keys of journals that nobody may act on
+    this.damaged = new Map(); // key of a journal that nobody may act on -> { id, row } of its call that is aside, or null
     this.checking = new Map(); // call in the list whose journal nobody has checked yet -> until that is done
     this.waiting = []; // Deletes that go on once the recording is over
     this.reader = new DeleteJournal(rec.d.dataDir, { verify: file => stat(file) }); // names, and states for the list
@@ -94,14 +95,16 @@ class CallDeletes {
 
   get stopped() { return Boolean(this.rec.closed || this.rec.quitting); }
 
-  /** 'deleting', or what is left of a Delete that stopped. undefined: nobody deletes this call. */
+  /**
+   * 'deleting', or what is left of a Delete that stopped, or 'unsure' when its journal is damaged: then nobody can tell
+   * what was asked for. undefined: nobody deletes this call.
+   */
   state(id) {
     if (this.running.has(id)) return 'deleting';
     if (this.entries.has(id)) return stepOf(this.entries.get(id));
     if ((!this.held.size && !this.damaged.size) || !P.isMeetingId(id)) return;
     const key = Gate.digest(id);
-    // A damaged journal of a call that is still in its place: the folder never went, so nothing was asked for.
-    return this.held.has(key) ? 'deleting' : this.damaged.has(key) ? 'untouched' : undefined;
+    return this.held.has(key) ? 'deleting' : this.damaged.has(key) ? 'unsure' : undefined;
   }
 
   /** Whether a name belongs to a call that has a journal. Throws when nobody can tell. */
@@ -118,22 +121,24 @@ class CallDeletes {
     const add = (entry, deletion, more) => {
       const { what, ...row } = entry.row;
       rows.set(entry.id, { people: [], ...row, id: entry.id, state: 'none', deletion, deleteProof: entry.generation,
-        deletes: { ...what, ...(!entry.assets.length && { video: false, sounds: false }) }, ...more });
+        deletes: { ...what, ...(entry.assets?.length === 0 && { video: false, sounds: false }) }, ...more });
     };
     for (const [key, entry] of this.held) if (entry && Gate.digest(entry.id) === key) add(entry, 'deleting', { deletionHeld: true });
     for (const [id, entry] of this.entries) add(entry, this.state(id));
+    for (const call of this.damaged.values()) if (call && !rows.has(call.id)) add(call, 'unsure');
     return [...rows.values()].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0) || b.id.localeCompare(a.id));
   }
 
   /** What is left of a call to read, from its folder as it is aside, or null when no Delete has it. */
   detail(id) {
     if (!this.state(id)) return null;
-    const entry = this.entries.get(id), row = entry?.row;
+    const entry = this.entries.get(id), row = (entry ?? this.damaged.get(Gate.digest(id)))?.row;
     const bare = { readOnly: true, meetingId: id, title: row?.title ?? '', startedAt: row?.startedAt ?? null, durationSec: row?.durationSec ?? null,
       windowApp: row?.app ?? null, segments: [], people: [], summary: '', transcript: '' };
     try {
       const here = P.meetingDir(this.rec.d.dataDir, id); // where it is until it is set aside
-      const dir = entry ? [Gate.tombstonePath(id), here].find(at => stat(at) && lasting(Gate.fingerprint(at)) === entry.folder) : here;
+      const aside = Gate.tombstonePath(id);
+      const dir = entry ? [aside, here].find(at => stat(at) && lasting(Gate.fingerprint(at)) === entry.folder) : stat(here) || !row ? here : aside;
       const R = require('./review');
       const meeting = dir && R.loadMeeting(dir);
       if (!meeting?.info?.started_at) return bare;
@@ -171,10 +176,7 @@ class CallDeletes {
   recover() {
     return this.recovering ??= (async () => {
       const { entries, damaged } = await this.step('deleteList', { id: '' });
-      for (const key of damaged) {
-        this.damaged.add(key);
-        this.log('warn', 'call delete step', { step: 'resume', outcome: 'failed', error_class: 'damaged' });
-      }
+      for (const key of damaged) this.damage(key);
       for (const entry of entries) {
         this.entries.set(entry.id, entry);
         this.go(entry.id, { resumed: true });
@@ -185,14 +187,33 @@ class CallDeletes {
       this.log('warn', 'call delete step', { step: 'resume', outcome: 'failed', error_class: failureClass(error) });
       // What the journals say is shown, and "Try again" asks for them again. Nothing is done on that word.
       for (const [key, entry] of this.held) {
-        if (!entry) continue;
-        this.entries.set(entry.id, entry);
+        if (entry) this.entries.set(entry.id, entry);
+        else if (this.isDamaged(key)) this.damage(key);
+        else continue;
         this.held.delete(key);
       }
     }).finally(() => {
       this.recovering = null;
       this.changed();
     });
+  }
+
+  isDamaged(key) {
+    try { this.reader.read(key); return false; } catch (error) { return error.code === 'EDAMAGED'; }
+  }
+
+  /**
+   * Nobody acts on this journal any more. The call that is aside stays in the list as long as its own record names it.
+   * entry: the last state that was whole, when this launch has seen one.
+   */
+  damage(key, entry = null) {
+    let call = entry && { id: entry.id, row: entry.row };
+    try {
+      const dir = Gate.asideOf(key), info = store.readJson(path.join(dir, 'info.json'), null);
+      if (P.isMeetingId(info?.meeting_id) && Gate.digest(info.meeting_id) === key) call = { id: info.meeting_id, row: rowOf(info, dir) };
+    } catch { /* it can't be read: what is known already has to do */ }
+    this.damaged.set(key, call);
+    this.log('warn', 'call delete step', { step: 'resume', outcome: 'failed', error_class: 'damaged' });
   }
 
   /** The network is back: every Delete that stopped goes on. */
@@ -352,8 +373,16 @@ class CallDeletes {
     };
     if (collection) await ask(() => client.ownCollection(collection));
     // The record names no account. VideoDB doesn't say whose a session is, so what counts is that this account can read
-    // the collection and the session, and that the session names the recording that this call names too.
-    if (looked.confirm && !looked.assets.includes(await ask(() => client.sessionVideo(session, collection)))) throw failed('auth');
+    // the collection and the session, and that the session names the recording that this call names too. It never names
+    // one that was mixed from sound files.
+    if (looked.confirm && !looked.assets.includes(await ask(() => client.sessionVideo(session, collection)))) throw failed('unknown_media');
+    if (looked.sent && session) {
+      // A session takes one recording, so a file that is still here would stay for good, without a word.
+      const files = await rec.delivery.undelivered(session);
+      guard(client.apiKey);
+      if (files === null) throw failed('busy'); // the capture program can't say now
+      if (files) throw Object.assign(failed('EREFUSED'), { reason: 'waiting' });
+    }
     const assets = new Set(looked.assets);
     for (const job of looked.jobs) {
       const made = await ask(() => resolveJob(client, job));
@@ -361,10 +390,8 @@ class CallDeletes {
     }
     if (looked.file) {
       // It was recorded into a file, and nothing says which video that became. The session names the one it has.
-      const video = session && await ask(() => client.sessionVideo(session, collection));
-      const files = session ? await rec.delivery.undelivered(session) : null;
-      guard(client.apiKey);
-      if (files !== 0) throw failed('busy'); // the capture program still has the recording, or can't say
+      if (!session) throw failed('unknown_media');
+      const video = await ask(() => client.sessionVideo(session, collection));
       if (!video) throw Object.assign(failed('EREFUSED'), { reason: 'other' });
       assets.add(video);
     }
@@ -379,7 +406,11 @@ class CallDeletes {
       if (!fresh) {
         // Shown, but maybe not checked: when the disk module was off at launch. The call thread's word counts.
         const { entries, damaged } = await this.step('deleteList', { id: '' });
-        if (damaged.includes(Gate.digest(id))) throw failed('damaged');
+        if (damaged.includes(Gate.digest(id))) {
+          this.damage(Gate.digest(id), entry);
+          this.entries.delete(id);
+          throw failed('damaged');
+        }
         entry = entries.find(other => other.id === id) ?? null;
         if (!entry) return this.forget(id, null, log);
         this.entries.set(id, entry);

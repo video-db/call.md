@@ -72,14 +72,45 @@ test('a damaged journal deletes nothing, now or later', async t => {
   const file = path.join(x.data, FOLDER, x.left()[0]);
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, -20));
   assert.deepEqual(await x.again(), { ok: false, accepted: true });
+  assert.equal((await x.row()).deletion, 'unsure', 'the call stays in the list');
   x = await relaunch(t, x);
   x.rec.deletes.resume();
   await until(() => x.rec.deletes.damaged.size);
+  const row = await x.row(), detail = x.rec.deletes.detail(A);
+  assert.deepEqual([row.deletion, row.title, row.hasPage], ['unsure', 'alpha', undefined]);
+  assert.deepEqual([detail.readOnly, detail.title], [true, 'alpha']);
+  assert.ok(detail.segments.length || detail.transcript);
   assert.equal((await x.rec.deletes.start(A, { confirmed: true, proof: 'x' })).ok, false);
   x.rec.deletes.retry();
   assert.deepEqual(x.db.asked, ['page-1']);
   assert.equal(fs.existsSync(path.join(x.tomb, 'info.json')), true);
   assert.equal(x.left().length, 1);
+});
+
+test('a damaged journal: its call is shown where it is, only by its own record, and also while Delete is unavailable', async t => {
+  let x = await ready(t);
+  x.db.answers.page = () => new Response(null, { status: 503 });
+  await x.remove();
+  const file = path.join(x.data, FOLDER, x.left()[0]), record = path.join(x.tomb, 'info.json'), info = fs.readFileSync(record, 'utf8');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, -20));
+  const launch = async options => {
+    x = await relaunch(t, x, options);
+    x.rec.deletes.resume();
+    await until(() => x.rec.deletes.damaged.size);
+    x.rec.deletes.retry();
+    assert.deepEqual([x.db.asked, x.left().length], [['page-1'], 1]);
+    return (await x.rows()).map(row => [row.id, row.deletion]);
+  };
+  const others = [B, undefined];
+  fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(info), meeting_id: '2026-01-01-1014-gamma' }));
+  assert.deepEqual(await launch(), [others], 'a record of another call shows nothing');
+  assert.ok(x.logs.some(([, more]) => more?.error_class === 'damaged'));
+  fs.writeFileSync(record, info);
+  assert.deepEqual(await launch({ run: () => { throw new Error('no process'); } }), [others, [A, 'unsure']]);
+  fs.rmSync(path.join(x.tomb, '.callmd-deleting'));
+  fs.renameSync(x.tomb, x.call.dir);
+  assert.deepEqual(await launch(), [others, [A, 'unsure']], 'one that is in its place');
+  assert.equal(x.rec.deletes.detail(A).title, 'alpha');
 });
 
 test('files that changed after the click stop the Delete, and Try again asks for them anew', async t => {

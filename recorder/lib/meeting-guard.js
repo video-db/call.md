@@ -11,6 +11,7 @@ const { stageRoot, stageRoots } = require('./meeting-stage');
 const { realPath, isOrdinary, withoutCompanions, absent, missingFor, readText, identify } = require('./file-id');
 const { stat, stamp, fingerprint, fail } = lock;
 const MARKER = '.callmd-deleting';
+const ASIDE = MARKER + '-';
 const RECORDING = '.callmd-recording';
 const digest = id => P.profileId(id.normalize('NFC').toLowerCase());
 const LIST_LOCK = '.callmd-index.lock';
@@ -22,7 +23,7 @@ function paths(id) {
   const root = realPath(P.userPath(P.meetingsRoot()));
   const dir = path.join(root, id);
   const key = digest(id);
-  return { id, root, dir, key, tombstone: path.join(root, '.callmd-deleting-' + key), marker: path.join(dir, MARKER) };
+  return { id, root, dir, key, tombstone: path.join(root, ASIDE + key), marker: path.join(dir, MARKER) };
 }
 
 function locks(c) {
@@ -84,6 +85,8 @@ function notDeleting(id) {
 }
 
 function tombstonePath(id) { return paths(id).tombstone; }
+/** The same for a call that is only known by its key. */
+function asideOf(key) { return path.join(realPath(P.userPath(P.meetingsRoot())), ASIDE + key); }
 
 /** What a record says about which recording it is. An empty value is a missing one. */
 const given = value => typeof value === 'string' && value ? value : null;
@@ -370,9 +373,10 @@ function sweepPlain(c) {
 
 const markdownViews = new Set(['transcript.md', 'metrics.md', 'coach-review.md']);
 
-/** Right before the move of every save: the call is still there, or it is where its Delete has put it. */
+/** Right before the move of every save: the call is still there, or where its Delete has put it, or still in neither place. */
 function standing(c) {
-  if (!c.target) check(c);
+  if (c.deleting && !c.source && !c.target) { if (stat(c.dir) || stat(c.tombstone)) fail(); }
+  else if (!c.target) check(c);
   else if (fingerprint(c.tombstone) !== c.target || stat(c.dir)) fail();
 }
 
@@ -472,4 +476,4 @@ function updateIndexLocked(c, transform) {
 }
 
 module.exports = { digest, GONE_MS, investigate, listHeldElsewhere, gone, look, deleted, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
-  sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, check, replace };
+  sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, asideOf, check, replace };

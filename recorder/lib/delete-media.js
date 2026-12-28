@@ -26,13 +26,14 @@ function validJob(url) {
 }
 
 /**
- * { assets, jobs, file }, or null when the record doesn't name everything that was made.
+ * { assets, jobs, sent, file }, or null when the record doesn't name everything that was made.
  * assets: the ids of its video and sound files. jobs: { kind, url } of finished or lost work whose answer names
- * one more, or says that there is none. file: the recording was to be sent as a file, and no video is named.
+ * one more, or says that there is none. sent: it was recorded into a file that was to be sent, so the capture program
+ * may still have one. file: the same, and no video is named.
  */
 function madeFor(info) {
   const assets = new Set(), jobs = new Map();
-  let whole = true;
+  let whole = true, sent = Boolean(info.capture_local || info.capture_unsure);
   const asset = id => {
     if (id === undefined || id === null) return;
     if (validAsset(id)) assets.add(id);
@@ -45,6 +46,7 @@ function madeFor(info) {
   const collect = exp => {
     if (!exp) return;
     if (exp.status === 'starting' || unknownMedia(exp)) whole = false;
+    if (exp.source === 'file' || exp.stage === 'delivering') sent = true;
     asset(exp.video_id);
     asset(exp.label?.video_id);
     for (const track of exp.tracks || []) {
@@ -65,9 +67,7 @@ function madeFor(info) {
   collect(info.label);
   for (const id of renamedVideos(info)) asset(id); // one that another video of this call replaced since
   if (!whole) return null;
-  const exp = info.export;
-  const file = !exp?.video_id && Boolean(info.capture_local || info.capture_unsure || exp?.source === 'file' || exp?.stage === 'delivering');
-  return { assets: [...assets], jobs: [...jobs.values()], file };
+  return { assets: [...assets], jobs: [...jobs.values()], sent, file: sent && !info.export?.video_id };
 }
 
 /**

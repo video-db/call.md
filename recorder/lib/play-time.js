@@ -48,8 +48,11 @@ function clockOf(raw) {
   // Which run's file it is, -1 when nothing says so: the capture ran again, and an earlier version made the recording.
   const sent = runs.length > 1 ? runs.findIndex((r) => r.recording && r.recording === exp.recording_id) : 0;
   const end = runs[sent]?.to ?? endSec;
-  // After a crash the call ends at its last saved moment and the file later, so its length proves nothing.
-  const cut = events.some((e) => e?.t === 'ended' && e.reason === 'interrupted') && !(sent < runs.length - 1);
+  // After a crash the call ends at its last saved moment and the file later, so its length proves nothing. Nor does it when the
+  // log lost its last lines (kept) or one before them (unsure): a sleep or a restart can be among them. An earlier file's end
+  // is in the log all the same, unless the lost line can be anywhere. A copy of the list has no unsure (log-lines.js).
+  const cut = events.unsure !== undefined ||
+    (events.some((e) => e?.t === 'ended' && (e.reason === 'interrupted' || e.kept)) && !(sent < runs.length - 1));
   const asleep = (from) => events
     .filter((e) => e?.t === 'slept' && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from)
     .map((e) => ({ from: Math.max(from, (e.from - startedAt) / 1000), to: Math.min(end, (e.to - startedAt) / 1000) }))

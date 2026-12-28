@@ -1,0 +1,1 @@
+- Summaries and coach reviews no longer stop short at a length limit

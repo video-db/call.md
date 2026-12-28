@@ -2945,6 +2945,9 @@ class Recorder {
    * asked first every time: a refusal costs nothing, and someone who has just paid gets it with the next text.
    * A sign-in renewed meanwhile gets each request one more try with the new token. A reply lost while waiting for it
    * is written, and paid for, a second time; never a third.
+   * No maxTokens: VideoDB's model thinks before it writes, and a limit counts both. Used up by the thinking, it leaves an
+   * empty answer ("Failed to generate text response"). AI_REVIEW_TIMEOUT_MS ends only our wait for one that goes on for too
+   * long: VideoDB writes on, and may charge for it.
    * goOn: whether the text is still wanted before another request. Resolves { raw, model, refused }, or null when it isn't.
    */
   async writeText(vdb, collectionId, prompt, { model, ...options }, goOn, what) {
@@ -7652,7 +7655,7 @@ class Recorder {
 
   /**
    * Every 45 s or so, while someone on the other side has no name: VideoDB's pro text model reads the call.
-   * No maxTokens: with one, the pro model answered "Failed to generate text response".
+   * No maxTokens (see writeText).
    */
   maybeNameSpeakers(m, now) {
     const people = m.people;
@@ -8099,7 +8102,7 @@ class Recorder {
           asked.engine = 'videodb';
           const write = () => this.writeText(vdb, info.collection_id, promptText, {
             guard: () => { if (!writable()) throw new MediaPaused(); },
-            model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
+            model: SUMMARY.SUMMARY_MODEL, json: true, temperature: 0.2,
           }, async () => await guard.waitForCapture() && !stopped(), 'The summary');
           const account = this.balanceAccount;
           try {
@@ -8199,7 +8202,7 @@ class Recorder {
         if (!await guard.waitForCapture()) return null;
         const written = await this.writeText(vdb, info.collection_id, prompt, {
           guard: () => { if (!writable()) throw new MediaPaused(); },
-          model: AI.REVIEW_MODEL, json: true, maxTokens: AI.REVIEW_MAX_TOKENS, temperature: 0.4,
+          model: AI.REVIEW_MODEL, json: true, temperature: 0.4,
         }, async () => await guard.waitForCapture() && !this.closed && !this.quitting, 'The coach');
         if (!await guard.waitForCapture()) return null;
         if (!written) {

@@ -80,6 +80,17 @@ for (const [what, error, cause] of [
   });
 }
 
+test('no request for a summary has a length limit: the first, the second try, and the one to the smaller model', async t => {
+  const limits = [];
+  const ctx = fixture(t, (n) => { if (n === 1) throw said(EMPTY); if (n === 2) throw refused(); return reply; });
+  const { generateText } = ctx.client;
+  ctx.client.generateText = (collection, prompt, options) => { limits.push('maxTokens' in options ? options.maxTokens : 'none'); return generateText(collection, prompt, options); };
+  await ctx.write();
+  assert.deepEqual(ctx.asked, ['pro', 'pro', 'basic']);
+  assert.deepEqual(limits, ['none', 'none', 'none']);
+  assert.equal(ctx.summary().status, 'ready');
+});
+
 test('no other failure is tried again, and the log says which it was without its sentence', async t => {
   const status = (code, message) => new InvalidRequestError({ status: code, statusText: message, data: { success: false, message } });
   for (const [what, error, cause, reason = 'error'] of [

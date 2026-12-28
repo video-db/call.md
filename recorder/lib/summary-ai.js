@@ -9,7 +9,6 @@ const { formatClock, UNNAMED } = require('./transcript');
 const { SUMMARY_PLACEHOLDER, renderSummaryMarkdown } = require('./export-md');
 const MAX_SUMMARY_PROMPT = 2000;
 const SUMMARY_MODEL = 'pro';
-const SUMMARY_MAX_TOKENS = 4000;
 const SUMMARY_JSON = 'summary.json';
 const SECTIONS = ['overview', 'keyPoints', 'decisions', 'actionItems'];
 const clean = (value, max = 600) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
@@ -148,4 +147,4 @@ function mergeSummaryMarkdown(current, generated) {
   return kept.slice(0, kept.search(OVERVIEW)) + (from >= 0 ? written.slice(from) : written);
 }
 
-module.exports = { MAX_SUMMARY_PROMPT, SUMMARY_MODEL, SUMMARY_MAX_TOKENS, SUMMARY_JSON, summaryPromptFrom, summaryTitleFrom, summarySources, summaryPrompt, parseSummary, summaryMarkdown, hasSummaryPlaceholder, mergeSummaryMarkdown, summaryBodyHash, normalizeSummaryText };
+module.exports = { MAX_SUMMARY_PROMPT, SUMMARY_MODEL, SUMMARY_JSON, summaryPromptFrom, summaryTitleFrom, summarySources, summaryPrompt, parseSummary, summaryMarkdown, hasSummaryPlaceholder, mergeSummaryMarkdown, summaryBodyHash, normalizeSummaryText };

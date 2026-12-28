@@ -64,7 +64,7 @@ try {
   process.exit(1);
 }
 const S = require('./lib/schedule');
-const { callsOpenIn, loadSettings, saveSettingsFile, sanitizePatch, sanitizeTranscript } = require('./lib/settings');
+const { callsOpenIn, sharedSettings, sanitizePatch, sanitizeTranscript } = require('./lib/settings');
 const { keyText, keyLabel, defaultHotkeys, SUGGESTED_RECORD_KEYS, sameShortcut, shortcutNote, changeWarning, captureTexts } = require('./lib/keys');
 const { Auth, isWebUrl, looksLikeApiKey, MESSAGES: AUTH_MESSAGES } = require('./lib/auth');
 const { savedSignIns } = require('./lib/credentials');
@@ -236,7 +236,8 @@ function trustSystemCertificates() {
 if (process.platform !== 'darwin') app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
 
-const getSettings = () => loadSettings(L.settings);
+const savedSettings = sharedSettings(L.settings);
+const getSettings = savedSettings.get;
 
 /**
  * A change saved to settings.json: { ok, settings, error }. When it cannot be saved (the file could not be read, or not
@@ -244,7 +245,7 @@ const getSettings = () => loadSettings(L.settings);
  * it were saved (Settings, setup, the update clean-up). settings: what is saved now.
  */
 function saveSettings(patch) {
-  const r = saveSettingsFile(L.settings, patch);
+  const r = savedSettings.save(patch);
   if (r.ok) return r;
   log('error', 'settings not saved', { error: String((r.error && r.error.message) || r.error), code: (r.error && r.error.code) || null, fields: Object.keys(patch || {}) });
   return { ...r, settings: getSettings() };

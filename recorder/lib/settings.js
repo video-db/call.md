@@ -5,7 +5,7 @@
 const fs = require('fs');
 const { userPath } = require('./paths');
 const path = require('path');
-const { readJson, writeJson, sleepSync, TRANSIENT } = require('./store');
+const { readJson, readJsonStrict, writeJson, sleepSync, TRANSIENT } = require('./store');
 const { defaultHotkeys } = require('./keys');
 const { DEFAULT_RECORDING_LIMIT_MIN, RECORDING_LIMITS_MIN, DEFAULT_QUIET_STOP_MIN, QUIET_STOP_CHOICES_MIN } = require('./schedule');
 const { DEFAULT_INVITE_NOTE, INVITE_NOTE_CHOICES } = require('./consent');
@@ -203,6 +203,39 @@ function loadSettings(file) {
 }
 
 /**
+ * The settings for the many places that ask during one click. The file is read once and the answer is shared until the
+ * code that runs now has ended (the next microtask), so what another program saves is seen from the next step on, also
+ * within one click. Everyone gets a copy of their own. A read that failed is never shared. A save starts from the file
+ * itself, and what was read before it is dropped.
+ */
+function sharedSettings(file) {
+  let shared = null;
+  const drop = () => { shared = null; };
+  return {
+    get() {
+      if (shared) return structuredClone(shared);
+      let saved = null;
+      try {
+        saved = readJsonStrict(file);
+      } catch {
+        return fromSaved({}); // missing, held or damaged: the defaults this time, as loadSettings
+      }
+      shared = fromSaved(saved || {});
+      queueMicrotask(drop);
+      return structuredClone(shared);
+    },
+    save(patch, opts) {
+      drop();
+      try {
+        return saveSettingsFile(file, patch, opts);
+      } finally {
+        drop();
+      }
+    },
+  };
+}
+
+/**
  * settings.json as saved, for a change to it: { ok: true, saved }, a missing file being an empty one; or { ok: false,
  * error } when it could not be read (tried again a few times when the system refuses it for a moment) or is not a JSON
  * object. A change is never built on a read that failed: that would save the defaults over every choice made.
@@ -309,6 +342,7 @@ module.exports = {
   DEFAULT_SETTINGS,
   mergeDeep,
   loadSettings,
+  sharedSettings,
   patchSettings,
   sanitizePatch,
   sanitizeTranscript,

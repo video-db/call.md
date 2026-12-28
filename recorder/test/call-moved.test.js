@@ -416,6 +416,21 @@ test('A recording mark that could not be removed from a finished call goes with 
   await until(() => !fs.existsSync(mark), 2000, 'the mark to go');
   assert.deepEqual([info(m.dir).status, words(m.dir)], ['processing', ['One.']]);
 });
+test('What a small save left in a call when Call.md was cut off goes at the next launch', async t => {
+  const a = app();
+  const m = await recording(a);
+  await a.rec.stop();
+  await a.rec.writes.settled(2000);
+  await a.rec.shutdown();
+  const left = path.join(m.dir, `.callmd-save-${P.profileId(m.id.normalize('NFC').toLowerCase())}-3f0c1f8e-6a7b-4c1d-9e2f-0a1b2c3d4e5f`);
+  fs.writeFileSync(left, '{"half":');
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  b.rec.resumeExportPolls();
+  await until(() => !fs.existsSync(left), 2000, 'the unfinished save to go');
+  assert.equal(info(m.dir).status, 'processing');
+});
+
 /** An ended call whose folder got another name by hand, with a summary that has one action item. */
 async function renamedCall() {
   const a = app();

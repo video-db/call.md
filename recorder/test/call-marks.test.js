@@ -8,6 +8,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { setup, events, said, settled, stick } = require('./live-fixture.cjs');
@@ -237,6 +238,7 @@ test('The file goes only once the log is on the drive', async (t) => {
 });
 
 test('Delete: a file that is gone or never was is fine, and one that stays is said', async () => {
+  Marks.remove(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-marks-')), 'cap-none'); // no recording was made with this version yet
   const { file, data, write } = await leftCall();
   await write();
   Marks.remove(data, 'cap-none');

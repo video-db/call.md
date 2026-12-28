@@ -137,6 +137,7 @@ function remove(dataDir, session) {
   const file = fileOf(dataDir, session);
   if (!file) return;
   try {
+    if (absent(folderOf(dataDir))) return; // no recording was made with this version yet
     fs.rmSync(file, { force: true });
     if (!absent(file)) throw new Error('still there');
   } catch { throw Object.assign(new Error('The marks of the call could not be removed'), { code: 'EBUSY' }); }

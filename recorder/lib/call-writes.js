@@ -24,12 +24,14 @@ const P = require('./paths');
 
 const TIMING = { checkMs: 1000, stuckChecks: 15, learnMs: 3000, readyMs: 10000, waitMs: 60000, retryMs: 20, clearMs: 1000 };
 const FINISHING = new Set(['finish', 'recover']); // until one of these is done, the call isn't saved
+const ASKED = new Set([...FINISHING, 'rename']); // Quit waits for these also while a file is held
 const LISTING = new Set(['row', 'waitingRow']); // these hold the list's lock
 const WAITS = 'waits'; // the answer for a row that is added at the next launch
 
 const failed = (message, code) => Object.assign(new Error(message), { code });
 /** Whatever the system answered may be over in a moment. Only a step itself says that a call is gone. */
-const mayPass = error => store.TRANSIENT_IO.has(error.code) || Boolean(error.syscall);
+const mayPass = (error, waitMs) => store.TRANSIENT_IO.has(error.code) || Boolean(error.syscall) ||
+  (error.code === store.NOT_OURS && waitMs < Infinity); // work that waits as long as it takes ends when its files are taken away each time
 const within = (promise, ms) => new Promise(resolve => {
   const timer = setTimeout(resolve, ms);
   promise.then(value => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(); });
@@ -125,23 +127,26 @@ class CallWrites {
   /**
    * Runs a step of call-files.js. job is plain data and names the call: { id, source, session, started, ... }.
    * waitMs: how long a held file is waited for. cancelled: asked before every try; the answer is then undefined.
-   * first: it comes before what waits for this call, also while the call is held back.
+   * first: it comes before what waits for this call, also while the call is held back. past: it doesn't
+   * wait behind earlier steps of the call that meet a held file. onHeld: told of every failed try.
    */
-  run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false } = {}) {
+  run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false, past = false, onHeld } = {}) {
     const refusal = this.refusal(name, job.id);
     if (refusal === WAITS) return Promise.resolve(WAITS);
     if (refusal) return Promise.reject(refusal);
-    if (this.mode === 'inline' && !this.queue.some(task => task.job.id === job.id) && (first || !this.holds.has(job.id))) {
+    let held = false;
+    if (this.mode === 'inline' && !this.queue.some(task => task.job.id === job.id && !(past && task.held)) && (first || !this.holds.has(job.id))) {
       try {
         const value = F.step(name, job);
         if (first && !value?.another) this.holds.delete(job.id);
         return value;
       } catch (error) {
-        if (!mayPass(error)) throw error;
+        if (!mayPass(error, waitMs)) throw error;
+        held = true;
       } finally { this.tell(F.takeNotes()); }
     }
     return new Promise((resolve, reject) => {
-      const task = { n: ++this.number, name, job, waitMs, cancelled, first, resolve, reject, at: 0, delay: this.timing.retryMs };
+      const task = { n: ++this.number, name, job, waitMs, cancelled, first, past, held, onHeld, resolve, reject, at: 0, delay: this.timing.retryMs };
       const at = first ? this.queue.findIndex(other => other !== this.current && other.job.id === job.id) : -1;
       this.queue.splice(at < 0 ? this.queue.length : at, 0, task);
       this.next();
@@ -163,7 +168,6 @@ class CallWrites {
     this.holds.delete(id);
     this.next();
   }
-
   /**
    * The call that was held under this name goes on in another folder (moveCall). job: its name and folder now. A new name
    * given between Stop and the save goes with it. Nothing else of the call waits then: it all comes after the save.
@@ -173,19 +177,21 @@ class CallWrites {
     for (const task of this.queue) if (task.name === 'rename' && same(task.job)) task.job = { ...task.job, ...job };
     if (job.id !== id) this.letGo(id);
   }
+
   next() {
     clearTimeout(this.timer);
     if (this.current || !this.mode || (this.mode === 'thread' && !this.thread)) return;
-    const now = performance.now(), seen = new Set();
+    const now = performance.now(), seen = new Map(); // call -> its first step here
     let soonest = Infinity;
     for (const task of [...this.queue]) {
       const { id } = task.job;
-      if (seen.has(id) || (this.holds.has(id) && !task.first)) continue;
+      if (this.holds.has(id) && !task.first) continue;
+      if (seen.has(id) && !(task.past && seen.get(id).held)) continue;
       if (task.cancelled?.()) {
         this.settle(task, 'resolve', undefined);
         continue;
       }
-      seen.add(id);
+      seen.set(id, task);
       if (task.at <= now) return this.give(task);
       soonest = Math.min(soonest, task.at);
     }
@@ -228,10 +234,11 @@ class CallWrites {
     if (!error) {
       if (FINISHING.has(task.name)) this.unfinished.delete(task.job.id);
       this.settle(task, 'resolve', value);
-    } else if (mayPass(error) && now < task.until) {
+    } else if (mayPass(error, task.waitMs) && now < task.until) {
       task.at = Math.min(now + task.delay, task.until);
       task.delay = Math.min(1000, task.delay * 2);
       task.held = true;
+      task.onHeld?.(error);
       this.answer();
     } else {
       if (FINISHING.has(task.name)) this.unfinished.add(task.job.id);
@@ -378,11 +385,18 @@ class CallWrites {
   get busy() { return this.queue.length > 0; }
 
   /**
-   * Waits until every command is settled. Whether that was in time. quit: a command that has met a held file is
-   * waited for only when it finishes a call. The others hold a file that Call.md can do without.
+   * Waits until every command is settled. Whether that was in time. quit: a command that has met a held file, or waits
+   * behind one, is waited for only when it finishes a call or is the name a person gave. Call.md can do without the others.
    */
   async settled(ms, { quit = false } = {}) {
-    const left = () => this.queue.some(task => !quit || !task.held || FINISHING.has(task.name));
+    const left = () => {
+      const held = new Set();
+      return this.queue.some(task => {
+        if (!quit || ASKED.has(task.name) || !(task.held || (held.has(task.job.id) && !task.past))) return true;
+        held.add(task.job.id);
+        return false;
+      });
+    };
     if (!left()) return true;
     return Boolean(await within(new Promise(resolve => (this.waiting ??= []).push({ left, resolve })), ms));
   }

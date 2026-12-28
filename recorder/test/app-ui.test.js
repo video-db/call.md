@@ -700,7 +700,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done', 'education-skip'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -737,6 +737,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     setDark(dark) { theme.matches = dark; theme.changed(); },
     update: updates => listener({ type: 'update', updates }),
     speak: speaking => listener({ type: 'speaking', speaking }),
+    open: id => listener({ type: 'open', id }),
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -1075,12 +1076,54 @@ test('opening a call focuses its title, and Back by keyboard returns to its row'
   assert.equal(app.doc.activeElement, app.doc.body);
 });
 
+test('going back aims at one render: a row hidden by a search never takes the focus later', async () => {
+  const calls = [{ id: 'd1', title: 'Design review', startedAt: Date.now() - 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' },
+    { id: 'w1', title: 'Weekly sync', startedAt: Date.now() - 2000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }];
+  const app = mountListApp({ calls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.search('Design');
+  app.open('w1'); // opened from outside the list, as the bar or a notification does
+  await settle();
+  await app.doc._emit('keydown', { key: 'Escape', target: app.doc.activeElement });
+  await settle();
+  const search = app.byId.get('call-search');
+  search.focus();
+  await app.search('');
+  await settle();
+  assert.equal(app.doc.activeElement, search, 'clearing the search keeps the focus in the field');
+});
+
+test('after going back to a call a search hides, state updates keep a focused row and an open ⋮ menu', async () => {
+  const calls = [{ id: 'd1', title: 'Design review', startedAt: Date.now() - 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' },
+    { id: 'w1', title: 'Weekly sync', startedAt: Date.now() - 2000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }];
+  const state = { calls, recording: { active: false, status: 'idle', elapsedSec: 0 } };
+  const app = mountListApp(state);
+  await settle();
+  await app.search('Design');
+  app.open('w1');
+  await settle();
+  await app.doc._emit('keydown', { key: 'Escape', target: app.doc.activeElement });
+  await settle();
+  const row = app.doc.querySelector('[data-call-id="d1"]');
+  row.focus();
+  app.pushState(structuredClone(state));
+  app.pushState(structuredClone(state));
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="d1"]'), 'the focused row keeps the focus');
+  await app.doc.querySelector('[data-call-id="d1"] .row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu'));
+  app.pushState(structuredClone(state));
+  app.pushState(structuredClone(state));
+  assert.ok(app.doc.querySelector('.row-menu'), 'an open ⋮ menu stays open');
+  assert.ok(app.doc.querySelector('.row-menu').contains(app.doc.activeElement));
+});
+
 test('Get started focuses the card\'s main button when the person starts a step or presses Next, never on a refresh', async () => {
   const E = require('../lib/education');
   const steps = E.STEPS.map((st) => ({ id: st.id, title: st.title, done: false }));
   const pointer = (step, sel) => ({ step, view: 'calls', sel, title: `Title ${step}`, body: 'Body' });
   const base = { calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, education: { steps, pointer: null, sample: 'sample' } };
-  const app = mountListApp(base, (msg) => (msg.type === 'education-done' ? { ok: true, next: 'find' } : { ok: true }));
+  let onSkip = () => {};
+  const app = mountListApp(base, (msg) => { if (msg.type === 'education-skip') onSkip(); return msg.type === 'education-done' ? { ok: true, next: 'find' } : { ok: true }; });
   await settle();
   // Shown by a refresh, without the person asking: the focus stays where it is.
   app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') } });
@@ -1103,6 +1146,13 @@ test('Get started focuses the card\'s main button when the person starts a step 
   app.pushState({ ...base, education: { ...base.education, pointer: pointer('find', '#search-label') } });
   assert.equal(app.byId.get('edu-coach').dataset.step, 'find');
   assert.equal(app.doc.activeElement, app.byId.get('edu-coach').querySelector('.button.primary'));
+  // Skip ends the guide: as the card goes, the focus moves to Help & what's new, not to the page.
+  const skip = app.byId.get('edu-coach').querySelectorAll('.button.quiet').find((b) => b.textContent === 'Skip');
+  skip.focus();
+  onSkip = () => { app.doc.activeElement = app.doc.body; }; // the card hides, and its button takes the focus with it
+  await skip.click();
+  await settle();
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'));
 });
 
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {

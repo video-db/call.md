@@ -505,7 +505,7 @@
   #panel .picker.call .pick-row[aria-selected="true"] { background: transparent; }
   #panel .picker.call .pick-row.current { background: rgb(var(--fg) / 0.06); box-shadow: none; }
   #panel .picker.call .pick-row:disabled { cursor: default; }
-  #panel .picker.call .pick-row.current .pick-size { font-weight: 600; color: rgb(var(--fg) / 0.55); }
+  #panel .picker.call .pick-row.current .pick-size { font-weight: 600; color: var(--ink-quiet); }
   #panel .picker.call .pick-actions { padding-top: 4px; border-top: 1px solid rgb(var(--fg) / 0.1); }
   #panel .picker.call #pick-audio { flex: 1 1 auto; height: auto; padding: 7px 8px; border-radius: 8px; font-size: 12.5px; font-weight: 500; text-align: left; }
 
@@ -593,7 +593,7 @@
   #bar .ch.screen.live.audio { color: rgb(var(--fg) / 0.55); cursor: default; }
   @media (prefers-reduced-motion: reduce) { .ch.screen.live, .ch.screen.live .screen-name, .ch.screen.live::after { transition: none; } }
   /* The picker's rows: the title, the app under it in small type, "Call" on call windows. */
-  .pick-of { display: block; font-size: 11px; color: rgb(var(--fg) / 0.5); overflow: hidden; text-overflow: ellipsis; }
+  .pick-of { display: block; font-size: 11px; color: var(--ink-quiet); overflow: hidden; text-overflow: ellipsis; }
   .pick-row { align-items: center; }
   .pick-list > * { flex: 0 0 auto; } /* two-line rows: nothing in the list shrinks, the list scrolls */
   .pick-list { max-height: 196px; }

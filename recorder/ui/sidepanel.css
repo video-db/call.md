@@ -22,7 +22,7 @@
 .side [hidden] { display: none; }
 /* Keyboard focus: the app's 2 px accent ring, never for the pointer. Inside the tool box, which clips, it is drawn inset. */
 .side button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.side .box button:focus-visible { outline-offset: -2px; }
+.side .box button:focus-visible, .side .chips button:focus-visible { outline-offset: -2px; }
 
 /* Small icon buttons: the dock button, the tool row's, ×. */
 .ib { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 500 13px/1 var(--font); cursor: pointer; transition: background 0.15s ease, color 0.15s ease, transform 0.12s var(--ease-out); }

@@ -251,7 +251,10 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .call-row:is(:hover, :has(.row-more.open)) { background-color: var(--row-hover); }
 .call-row:is(:focus-visible, :active), .call-row.live:focus { outline: none; background-color: var(--win-pick); }
 /* Keyboard focus keeps the pointer's fill and adds the app's 2 px accent ring, inset. */
-.call-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.call-row:focus-visible, .call-row.live:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The sheet clips at 12 px: its first and last rows take its corners, so their ring isn't cut there. */
+.day-sheet > .call-row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
+.day-sheet > .call-row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
 .call-row:is(:hover, :focus-visible, :active, .live:focus, :has(.row-more.open))::before,
 .call-row:is(:hover, :focus-visible, :active, .live:focus, :has(.row-more.open)) + .call-row::before { opacity: 0; }
 .call-row.live { cursor: default; }
@@ -769,7 +772,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   --side: #1a1815;
   --text: #eeebe5;
   --muted: #9e968d;
-  --faint: #756e65;
+  --faint: var(--win-faint); /* as Settings itself, so small text keeps its shade when Settings appears */
   --hair: rgba(255, 248, 238, 0.065);
   --fill: rgba(255, 248, 238, 0.05);
   --fill-hover: rgba(255, 248, 238, 0.09);
@@ -783,7 +786,6 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
     --side: #f7f5f1;
     --text: #1c1815;
     --muted: #6c635b;
-    --faint: #8e857c;
     --hair: rgba(30, 24, 18, 0.065);
     --fill: rgba(30, 24, 18, 0.042);
     --fill-hover: rgba(30, 24, 18, 0.078);

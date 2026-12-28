@@ -98,10 +98,10 @@
   .settings-rail { flex: 0 0 196px; display: flex; flex-direction: column; min-height: 0; background: var(--side); }
   .search-wrap { flex: none; padding: 14px 10px 10px; border-right: 1px solid var(--hair); }
   .search-box { display: flex; align-items: center; gap: 6px; height: 29px; padding: 0 6px 0 9px; border-radius: 7px; background: var(--fill); color: var(--faint); cursor: text; transition: background-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease; }
-  .search-box:focus-within { background: var(--bg); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent); color: var(--text); }
+  .search-box:focus-within { background: var(--bg); box-shadow: 0 0 0 1px var(--accent); color: var(--text); }
   .search-ico { flex: none; width: 14px; height: 14px; fill: currentColor; }
   #settings-search { flex: 1; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: 500 12.5px/16px var(--font); }
-  #settings-search::placeholder { color: var(--faint); }
+  #settings-search::placeholder { color: var(--muted); }
   #settings-search::-webkit-search-cancel-button, #settings-search::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
   html.win #settings-search:focus-visible { outline: none; }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -444,7 +444,7 @@
   .row .explain { flex: 1; }
   .seg-head h2 { display: inline; font: inherit; margin: 0; }
   textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--fill); color: var(--text); font: 480 13px/19px var(--font); resize: vertical; }
-  textarea:focus { outline: none; background: var(--bg); border-color: color-mix(in srgb, var(--accent) 50%, transparent); box-shadow: 0 0 0 3px var(--accent-tonal); }
+  textarea:focus { outline: none; background: var(--bg); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tonal); }
   #prompt-note { margin-top: 6px; }
   .footer { margin-top: auto; position: sticky; bottom: 0; padding: 12px 2px; background: var(--bg); }
   #msg.error { color: var(--red); }

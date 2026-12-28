@@ -574,10 +574,13 @@
     focusCoachStep = step;
     await action({ type: 'education-point', step });
   }
-  async function stepDone(step) {
+  // When the guide ends from its card, the focus goes to Help & what's new, where it can be replayed, not to the page.
+  function focusAfterGuide() { if (!doc.activeElement || doc.activeElement === doc.body) $('nav-help')?.focus({ preventScroll: true }); }
+  async function stepDone(step, fromCard = false) {
     const reply = await invoke({ type: 'education-done', step }).catch(() => null);
     await refreshState();
     if (reply && reply.next) startStep(reply.next);
+    else if (fromCard) focusAfterGuide();
   }
   function placePointer() {
     const p = S.state.education && S.state.education.pointer, spot = $('edu-spot'), coach = $('edu-coach');
@@ -592,8 +595,8 @@
       coach.dataset.step = p.step;
       const title = el('b', 'edu-title', text(p.title)); title.id = 'edu-coach-title';
       const back = button('Back', 'button quiet', () => startStep(steps[at - 1].id)); back.hidden = at <= 0;
-      const next = button(at === steps.length - 1 ? 'Done' : 'Next', 'button primary', () => stepDone(p.step));
-      const skip = button('Skip', 'button quiet', () => action({ type: 'education-skip' }));
+      const next = button(at === steps.length - 1 ? 'Done' : 'Next', 'button primary', () => stepDone(p.step, true));
+      const skip = button('Skip', 'button quiet', async () => { await action({ type: 'education-skip' }); focusAfterGuide(); });
       const acts = el('div', 'edu-acts'); acts.append(skip, el('span', 'edu-gap'), back, next);
       coach.replaceChildren(el('span', 'edu-step', `Get started · ${at + 1} of ${steps.length}`), title, el('p', 'edu-body', text(p.body)), acts);
       coach.classList.remove('lift'); void coach.offsetWidth; coach.classList.add('lift');
@@ -983,7 +986,7 @@
 
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
-  let focusRow = null;
+  let focusRow = null, focusRowOnce = false;
   function currentLiveSec() {
     const r = S.state.recording || {};
     const base = sec(r.elapsedSec) || 0;
@@ -1154,11 +1157,13 @@
         row.scrollIntoView({ block: 'nearest' });
       }
     }
+    // Going back aims at one render only: a row a search hides is not focused later, out of the search field.
+    if (focusRowOnce) { focusRowOnce = false; focusRow = null; }
   }
   function showCalls(focusSearch = false, { keepNote = false, keepSeeIt = false, focusCall = false } = {}) {
     const from = S.view, id = S.selected;
     // Back by keyboard returns to the call that was open, not the top of the list.
-    if (focusCall && !focusSearch && from === 'call' && id && S.state.calls.some((c) => c.id === id)) focusRow = id;
+    if (focusCall && !focusSearch && from === 'call' && id && S.state.calls.some((c) => c.id === id)) { focusRow = id; focusRowOnce = true; }
     if (!keepNote) S.windowNote = '';
     const run = () => {
       go('calls', { keepSeeIt }); S.selected = null; S.model = null; S.load++; S.detailStamp = ''; S.playerUrl = null; quoteHide();

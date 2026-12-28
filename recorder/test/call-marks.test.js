@@ -365,6 +365,25 @@ test('A finished call is never saved again, also when its folder is gone', async
   assert.deepEqual(fs.readdirSync(root).filter((name) => /price-talk/.test(name)), []);
 });
 
+test('A log that lost a Mute while nobody can tell whose folder it is doesn\'t get "ended": no word from the muted time comes in later', async () => {
+  const { turn } = require('../lib/call-log');
+  const at = folders();
+  F.useData(at.data);
+  const call = record(A, { events: [line(10, 'them', 'Before.')] }), info = call.read(), file = call.file('events.jsonl');
+  const short = fs.statSync(file).size, held = [call.file('info.json'), call.file('.callmd-recording')];
+  turn(call.log, { info, lines: [JSON.stringify(mark(20, true))] });
+  fs.truncateSync(file, short);
+  for (const name of held) fs.renameSync(name, name + '.aside');
+  const spoken = JSON.stringify(line(30, 'them', 'Still said.')), end = JSON.stringify(ended);
+  const out = turn(call.log, { info, lines: [spoken, end], last: true });
+  assert.deepEqual([out.written, out.part, out.error.code], [1, false, 'EBUSY'], 'the words are saved, "ended" waits');
+  assert.equal(turn(call.log, { info, lines: [end], last: true }).written, 0);
+  for (const name of held) fs.renameSync(name + '.aside', name);
+  recorderDied(call.dir);
+  assert.equal(comesBack(call), false);
+  assert.deepEqual(texts(store.readJsonLines(file)), ['Before.', 'Still said.']);
+});
+
 for (const how of ['the disk is full for some more tries', 'the live thread ends']) {
   test(`A Mute whose line was cut short, then ${how}: it is in the log once, and nothing from the muted time comes in later`, async (t) => {
     const { rec, m, flags, logs, writes } = await setup(t, { timing: { eventRetryMs: 30 } });

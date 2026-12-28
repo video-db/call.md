@@ -140,6 +140,7 @@ class CallLog {
       // Where numbers mean something, the opened file also has to be the one in the checked folder.
       if (!opened.isFile() || (sure && drive.verdict(this.call.root)?.steady && identify(stat(this.file)) !== identify(opened))) fail();
       const whole = !sure || opened.size >= this.size ? fd : null;
+      this.short = whole !== null && opened.size < this.size;
       if (whole !== null) fd = null;
       return whole;
     } finally { if (fd !== null) fs.closeSync(fd); }
@@ -147,6 +148,7 @@ class CallLog {
 
   /**
    * Adds lines, in one write. afterPart: the last try may have left part of one, so these start on a line of their own.
+   * "ended" says that the log is whole, so it isn't added to one that has lost lines and can't be made again now.
    * When the write breaks off, the error says how many whole lines are in the file (written) and whether the
    * file ends with a piece of one (part); or doubt, when that can't be read now: then catchUp is asked before the next try.
    */
@@ -159,6 +161,12 @@ class CallLog {
       fd = this.open() ?? fail();
     }
     try {
+      const end = this.short ? lines.findIndex((line) => line.includes('"t":"ended"')) : -1; // in what somebody said, these quotes would be escaped
+      if (end === 0) fail();
+      if (end > 0) {
+        this.append(lines.slice(0, end), { afterPart });
+        throw Object.assign(new Error('The log has lost lines'), { code: 'EBUSY', written: end, part: false });
+      }
       const text = (afterPart ? '\n' : '') + lines.map((line) => line + '\n').join('');
       try { fs.writeFileSync(fd, text); }
       catch (error) {

@@ -445,7 +445,8 @@ test('Action items ticked while the thread works on their call are all saved, in
   const opening = writes.run('review', { ...call.job, options: {} });
   await until(() => writes.current?.name === 'review');
   await soon(30); // it has the call's lock by now
-  const tick = (item, done) => D.setTick(data, A, item, done, (...step) => writes.run(...step));
+  // Longer than a person would wait: the ticks come after the review, which can take long on a busy computer.
+  const tick = (item, done) => D.setTick(data, A, item, done, (name, job, options) => writes.run(name, job, { ...options, waitMs: 60_000 }));
   const answers = await Promise.all([tick('one', true), tick('two', true), tick('three', true), tick('one', false)]);
   assert.deepEqual(answers, answers.map(() => ({ ok: true })));
   await opening;

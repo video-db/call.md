@@ -9,10 +9,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const vm = require('vm');
 require('./helpers'); // a throwaway meetings folder
 const SF = require('../lib/secret-file');
 const { savedSignIns } = require('../lib/credentials');
 const D = require('../lib/diagnostics');
+const { holdReads } = require('./held-file');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-credentials-'));
 const POSIX = process.platform !== 'win32'; // Windows has no owner-only file mode to read back
@@ -136,6 +138,84 @@ for (const platform of ['darwin', 'linux']) {
     assert.equal(make().credentials.unreadable(), true);
   });
 }
+
+for (const [platform, name] of [['win32', 'auth.enc'], ['darwin', 'auth.enc'], ['linux', 'credentials.key']]) {
+  test(`${platform}: a ${name} another program holds at launch doesn't sign the person out`, (t) => {
+    const dir = tmp();
+    const lines = [];
+    const make = () => savedSignIns({ platform, safeStorage: platform === 'win32' ? windowsStorage() : forbidden(), dataDir: dir, log: (level, msg) => lines.push(msg) }).credentials;
+    make().save(SIGN_IN);
+    const file = path.join(dir, name);
+    const bytes = fs.readFileSync(file);
+    // Held for a moment: the first look waits for it.
+    let hold = holdReads(t, file, { times: 3 });
+    let c = make();
+    assert.deepEqual(c.load(), SIGN_IN);
+    assert.equal(c.unreadable(), false);
+    assert.equal(hold.refused(), 3);
+    assert.deepEqual(lines, []);
+    // Held longer: nobody is signed in for now, and it isn't remembered. Later looks don't wait, and it is logged once.
+    hold = holdReads(t, file);
+    c = make();
+    assert.equal(c.load(), null);
+    assert.equal(c.unreadable(), true);
+    const waited = hold.refused();
+    assert.equal(c.load(), null);
+    assert.equal(hold.refused(), waited + 1);
+    assert.deepEqual(lines, ['the saved sign-in could not be read']);
+    hold.release();
+    assert.deepEqual(c.load(), SIGN_IN, 'signed in again in the same run');
+    assert.equal(c.unreadable(), false);
+    assert.deepEqual(fs.readFileSync(file), bytes, 'reading changes nothing');
+  });
+}
+
+test('a sign-in held at launch: the "Sign in again" card moves on by itself once the file is free', (t) => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const dir = tmp();
+  const make = () => savedSignIns({ platform: 'win32', safeStorage: windowsStorage(), dataDir: dir }).credentials;
+  make().save(SIGN_IN);
+  const watch = (credentials) => {
+    const seen = { timers: [], cleared: [], refreshed: 0 };
+    const context = vm.createContext({
+      credentials, auth: { status: () => ({ signedIn: Boolean(credentials.load()) }) },
+      refreshSetup: () => { seen.refreshed += 1; },
+      setInterval: (fn) => { seen.timers.push(fn); return { unref() {} }; }, clearInterval: (timer) => seen.cleared.push(timer),
+    });
+    vm.runInContext(`${main.match(/function watchHeldSignIn\(\) \{[\s\S]*?\n\}/)[0]}\nwatchHeldSignIn();`, context);
+    return seen;
+  };
+  const hold = holdReads(t, path.join(dir, 'auth.enc'));
+  const c = make();
+  assert.equal(c.unreadable(), true);
+  const seen = watch(c);
+  seen.timers[0]();
+  assert.deepEqual([seen.refreshed, seen.cleared.length], [0, 0], 'still held: it looks again');
+  hold.release();
+  seen.timers[0]();
+  assert.deepEqual([seen.refreshed, seen.cleared.length], [1, 1]);
+  // Damaged for good: the person signs in again, and nothing is watched.
+  fs.writeFileSync(path.join(dir, 'auth.enc'), 'damaged');
+  const damaged = make();
+  assert.equal(damaged.unreadable(), true);
+  assert.deepEqual(watch(damaged).timers, []);
+});
+
+test('a new sign-in can be saved while the old one or its key stays unreadable', (t) => {
+  for (const name of ['auth.enc', 'credentials.key']) {
+    const dir = tmp();
+    const make = () => savedSignIns({ platform: 'linux', safeStorage: forbidden(), dataDir: dir }).credentials;
+    make().save(SIGN_IN);
+    const hold = holdReads(t, path.join(dir, name), { code: 'EACCES' });
+    const c = make();
+    assert.equal(c.load(), null);
+    const next = { ...SIGN_IN, email: 'other@example.com' };
+    c.save(next);
+    assert.deepEqual([c.load(), c.unreadable()], [next, false]);
+    hold.release();
+    assert.deepEqual(make().load(), next);
+  }
+});
 
 test('Windows keeps the sign-ins with its own storage, as before: no key file', () => {
   const dir = tmp();

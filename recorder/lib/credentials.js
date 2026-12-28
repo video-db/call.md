@@ -15,6 +15,8 @@
  * A file that cannot be read (written by a version that used the keychain, its key missing or
  * damaged, its bytes changed) is unreadable, never guessed at: the person is asked to sign in
  * again, and the next save writes the file afresh, with a new key when one is needed.
+ * A file another program only holds just now (on Windows, an antivirus scan) is read again for a moment, and at the
+ * next look after that: the person is still signed in.
  * Nothing is ever kept as plain text.
  *
  * Dependencies are injected so this file runs in Electron and in tests.
@@ -25,6 +27,7 @@ const store = require('./store');
 const SecretFile = require('./secret-file');
 const { layout, userPath } = require('./paths');
 
+const HELD_TRIES = 10; // about a second in all
 const UNAVAILABLE = 'Secure credential storage is not available on this computer.';
 
 /** Windows: what the system encrypts for this account. */
@@ -63,22 +66,28 @@ function fileBox(keyFile) {
   };
 }
 
-/** One saved value: { load, save, clear, unreadable }. `what` names it in the log; the value never goes there. */
+/** One saved value: { load, save, clear, unreadable, held }. `what` names it in the log; the value never goes there. */
 function savedValue({ file, box, memory, log, what }) {
   let cache;
   let unreadable = false; // the file is there but could not be read
+  let held = false; // another program held it at the last look: only the first look waits for it
   return {
     load() {
       if (memory) return cache || null;
       if (cache !== undefined) return cache;
-      const saved = fs.existsSync(userPath(file));
       try {
-        cache = saved ? JSON.parse(box.open(fs.readFileSync(userPath(file)))) : null;
+        cache = store.retrying(() => JSON.parse(box.open(fs.readFileSync(userPath(file)))), { tries: held ? 1 : HELD_TRIES });
+        unreadable = !cache;
       } catch (error) {
+        const missing = error?.code === 'ENOENT';
+        const again = store.TRANSIENT_IO.has(error?.code);
+        unreadable = !missing;
+        if (!missing && !held) log('warn', `the saved ${what} could not be read`, { error: String((error && error.message) || error).slice(0, 200) });
+        held = again;
+        if (again) return null; // not remembered: the next look reads it again
         cache = null;
-        log('warn', `the saved ${what} could not be read`, { error: String((error && error.message) || error).slice(0, 200) });
       }
-      unreadable = saved && !cache;
+      held = false;
       if (cache?.signedOut) cache = null;
       return cache;
     },
@@ -86,6 +95,8 @@ function savedValue({ file, box, memory, log, what }) {
       this.load();
       return unreadable;
     },
+    /** Another program held the file at the last look: the saved value may be fine. */
+    held: () => held,
     save(value) {
       if (memory) {
         cache = value;
@@ -93,7 +104,7 @@ function savedValue({ file, box, memory, log, what }) {
       }
       store.writeFileAtomic(file, box.seal(JSON.stringify(value)));
       cache = value;
-      unreadable = false;
+      unreadable = held = false;
     },
     clear() {
       if (!memory) {
@@ -106,14 +117,14 @@ function savedValue({ file, box, memory, log, what }) {
               store.writeFileAtomic(file, box.seal(JSON.stringify({ signedOut: true })));
             } catch {
               cache = null;
-              unreadable = false;
+              unreadable = held = false;
               return false;
             }
           }
         }
       }
       cache = null;
-      unreadable = false;
+      unreadable = held = false;
     },
   };
 }

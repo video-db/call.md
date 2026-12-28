@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Y = require('../lib/meetings-sync');
 const J = require('../lib/meetings-job');
+const { READ_BUSY } = require('../lib/store');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 const between = (from, to) => main.slice(main.indexOf(from), main.indexOf(to));
@@ -80,6 +81,8 @@ function harness({ saves = true, configured = false, agent = 'claude', sync = {}
     claudeMcpCheck: { calendar: 'ready' },
     store: {
       readJson: (file, fallback) => (file in files ? JSON.parse(files[file]) : fallback),
+      READ_BUSY,
+      readJsonHeld: (file) => (fake.held === file ? READ_BUSY : file in files ? JSON.parse(files[file]) : null),
       writeJson: (file, doc) => { if (fake.saveFails) throw new Error('disk full'); files[file] = JSON.stringify(doc); },
     },
     L: { upcoming: 'upcoming.json' },
@@ -773,6 +776,30 @@ test('explicit skips stay keyed by id across moves and occurrence/skip entries o
   assert.equal(saved.version, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(saved.handled)), {});
   assert.deepEqual(JSON.parse(JSON.stringify(saved.skipped)), []);
+});
+
+test('while another program holds reminders.json, handled reminders are kept and none shows again', (t) => {
+  const { h, make, drainCheckTimers } = reminderHarness(t);
+  const { fake } = h;
+  const file = path.join(h.context.DATA, 'reminders.json');
+  const doc = () => h.context.store.readJson(file, null);
+  h.context.saveMeetings([make('r1', 'Standup', 60e3)], 'claude');
+  drainCheckTimers();
+  assert.equal(h.context.questions.get('reminder')?.eventId, 'r1');
+  h.context.setPill('reminder', null);
+  h.context.markHandled('r1', true);
+  const before = doc();
+  assert.deepEqual(before.skipped, ['r1']);
+  fake.held = file;
+  h.context.markHandled('other', true);
+  assert.deepEqual(doc(), before, 'nothing is written over it');
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+  fake.held = null;
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder'), undefined, 'still handled');
+  h.context.markHandled('other', true);
+  assert.deepEqual([...doc().skipped].sort(), ['other', 'r1']);
 });
 
 test('legacy id-only reminders.json migrates handled entries to the meeting current start only and preserves explicit skips', (t) => {

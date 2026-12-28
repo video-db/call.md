@@ -214,6 +214,18 @@ function readJson(file, fallback = null, busy = fallback) {
   }
 }
 
+/**
+ * A file that decides a later write: read again for a moment while another program holds it. READ_BUSY when it is still
+ * held then, so the caller doesn't take it for an empty one; null when it is missing or damaged.
+ */
+function readJsonHeld(file, { tries } = {}) {
+  try {
+    return retrying(() => readJsonStrict(file), { tries });
+  } catch (error) {
+    return TRANSIENT_IO.has(error?.code) ? READ_BUSY : null;
+  }
+}
+
 function readInfo(file) {
   return readJson(file, null, READ_BUSY);
 }
@@ -333,6 +345,7 @@ module.exports = {
   NOT_OURS,
   ensureDir,
   retrying,
+  readJsonHeld,
   renameRetrying,
   sleepSync,
   writeFileAtomic,

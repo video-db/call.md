@@ -15,6 +15,7 @@ const { Recorder } = require('../lib/recorder');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const store = require('../lib/store');
 const P = require('../lib/paths');
+const { CAPTURE_DOWN_NOTICE } = require('../lib/mix');
 const { fakeSdk, FakeCaptureClient, holdLog, recorderDied, restedLong, tick, until, useMeetingsDir } = require('./helpers');
 
 const LOG = 'events.jsonl';
@@ -122,6 +123,22 @@ test('Mute, unmute, the folder is taken, Stop: what was muted is still known', a
   assert.deepEqual(after.slice(0, before.length), before);
   for (const what of ['muted', 'paused', 'resumed']) assert.ok(after.includes(what), `${what} in ${after}`);
   assert.ok(info(m.dir).muted_spans.length > 0);
+  assert.deepEqual(shot(other.dir), other.files);
+});
+
+test('The capture ended and ran again before the folder was taken: the log in the new folder still names the file of each run', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a), notices = dir => events(dir).filter(event => event.t === 'notice').map(event => [event.message, event.recording]);
+  m.capture.recordingId = 'file-1';
+  FakeCaptureClient.instances.at(-1).crash();
+  await until(() => !m.captureDown, 3000, 'the restart');
+  const before = notices(m.dir);
+  assert.deepEqual(before.filter(([message]) => message === CAPTURE_DOWN_NOTICE), [[CAPTURE_DOWN_NOTICE, 'file-1']]);
+  const other = takeOver(m);
+  await a.rec.stop();
+  assert.notEqual(m.id, other.id);
+  assert.deepEqual(notices(m.dir).slice(0, before.length), before);
   assert.deepEqual(shot(other.dir), other.files);
 });
 

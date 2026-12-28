@@ -920,3 +920,46 @@ test('a failed call opened while its file is found gets one recording', async (t
   await tick(100);
   assert.deepEqual([infoOf(dir).export.video_id, infoOf(dir).export.source, exported(dir).length, ctx.state.renders.length], ['m-old', 'file', 1, 0]);
 });
+
+for (const [name, exp, take] of [
+  ['the file is taken up', {}, (rec) => rec.claimFile('cap-old')],
+  ['the recording is made from the streams', { status: 'failed', reason: 'timeout', stage: undefined, tracks: undefined }, (rec, id) => rec.retryStreams(id)],
+]) {
+  test(`another call takes the folder just before ${name}: nothing of it is written there`, async (t) => {
+    const ctx = setup(t);
+    const { id, dir } = stuck(ctx, { exp });
+    const other = `${JSON.stringify({ meeting_id: id, title: 'Another call', status: 'complete', started_at: '2026-01-01T10:10:00.000Z', capture_session_id: 'cap-of-another', export: { status: 'failed', reason: 'no_audio' } })}\n`;
+    const locked = Gate.withMutation;
+    let swapped = false;
+    t.mock.method(Gate, 'withMutation', (at, ...rest) => {
+      if (at === id && !swapped) {
+        swapped = true;
+        fs.renameSync(dir, path.join(ctx.dataDir, 'moved-away'));
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'info.json'), other);
+      }
+      return locked(at, ...rest);
+    });
+    assert.ok(!take(ctx.rec, id));
+    assert.ok(swapped);
+    assert.equal(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'), other);
+    assert.deepEqual(fs.readdirSync(dir), ['info.json']);
+  });
+
+  test(`info.json is held when ${name}: the call stays as it was, and the next try does it`, async (t) => {
+    const ctx = setup(t);
+    const { id, dir } = stuck(ctx, { exp });
+    const before = fs.readFileSync(path.join(dir, 'info.json'), 'utf8');
+    const save = Gate.replace;
+    const held = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+      if (path.basename(file) === 'info.json') throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return save(c, file, ...rest);
+    });
+    assert.ok(!take(ctx.rec, id));
+    assert.ok(held.mock.callCount() > 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'), before);
+    held.mock.restore();
+    assert.equal(take(ctx.rec, id), true);
+    assert.equal(infoOf(dir).export.status, 'pending');
+  });
+}

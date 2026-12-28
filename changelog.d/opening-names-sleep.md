@@ -1,0 +1,1 @@
+- After a sleep during a call, saved lines no longer get lost or a wrong name

@@ -750,12 +750,26 @@ test('a recording that lacks a part of the call: the page says that first, with 
     assert.ok(page(partial, 'https://console.videodb.io/player?url=p').includes(`Opens in the VideoDB player. ${note}</span>`), 'a link');
     assert.ok(page(partial, 'https://player.videodb.io/watch?v=example').includes(`<span class="btn-note">${note}</span>`), 'the player');
     assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${note}</span>`), 'shared');
-    // How a published page has it: VideoDB's stream in the page's own player.
-    assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true, streamUrl: 'https://stream.example/p.m3u8' }).includes(`title="Recording"></video></div><span class="btn-note">${note}</span>`), 'shared, playing in the page');
   }
-  const whole = meeting({ exported: false });
-  whole.info.export = { status: 'ready', source: 'file', video_id: 'm-1', player_url: 'https://player.videodb.io/watch?v=example', length_sec: 200 };
-  assert.doesNotMatch(renderHeader(R.buildReview(whole, { now: at(500) }), { shared: true, streamUrl: 'https://stream.example/p.m3u8' }), /btn-note/, 'a whole recording has no note');
+});
+
+test('a published page that plays the recording itself says what is missing, right under its player', () => {
+  const notice = (sec, message, recording) => ({ t: 'notice', ts: at(sec), message, recording });
+  const crash = [notice(60, MIX.CAPTURE_DOWN_NOTICE, 'live-1'), notice(62, MIX.CAPTURE_UP_NOTICE, 'live-2')];
+  // As pages.js publishes it, with the stream of the call's record.
+  const page = (partial, extra) => {
+    const raw = meeting({ exported: false, extra });
+    raw.info.export = { status: 'ready', source: 'file', video_id: 'm-part-1', player_url: 'https://console.videodb.io/player?url=p', stream_url: 'https://play.videodb.io/v1/p.m3u8', length_sec: 138, recording_id: 'live-2', ...(partial && { partial }) };
+    const html = R.renderSharedHtml(R.buildReview(raw, { now: at(500), platform: 'win32' }), { streamUrl: raw.info.export.stream_url });
+    return html.match(/<div class="actions"><div class="player"><video [^>]*data-src="https:\/\/play\.videodb\.io\/v1\/p\.m3u8"[^>]*><\/video><\/div>(.*?)<\/div>/)[1];
+  };
+  const note = text => `<span class="btn-note">${text}</span>`;
+  const part = 'Part of this call is missing from the recording.', side = 'Your microphone isn&#39;t in this recording.';
+  assert.equal(page('interrupted', crash), note(part));
+  assert.equal(page('missing_audio_sources', crash), note(`${part} ${side}`));
+  assert.equal(page('missing_audio_sources', []), note(side));
+  assert.equal(page('interrupted', []), note('It stopped early, so the end of the call may be missing.'));
+  assert.equal(page(null, []), '', 'a whole recording has no note');
 });
 
 test('once the recording is a video in the account, the page offers to connect VideoDB to Claude and to ChatGPT; a test build names its own connector instead [CONN-02]', () => {

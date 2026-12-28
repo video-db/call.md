@@ -402,6 +402,26 @@ test('Action items ticked while the thread works on their call are all saved, in
   assert.deepEqual(await tick('four', true), { ok: false, message: 'This action item is no longer in the summary.' });
 });
 
+test('A tick behind a step that waits for a held file is refused in its own time, and never saved after that', async t => {
+  const { writes, data, flags } = await app(t, { fakes: { hold: ['events.jsonl'] } });
+  const call = record(A);
+  await writes.run('finish', finishing(call));
+  fs.writeFileSync(call.file('summary.json'), JSON.stringify({ status: 'ready', summary: { actionItems: [{ text: 'one' }, { text: 'two' }] } }));
+  const tick = (item, done, waitMs) => D.setTick(data, A, item, done, (name, job, options) => writes.run(name, job, { ...options, waitMs }));
+  Atomics.store(flags, 2, 1e6);
+  Atomics.store(flags, 1, 1);
+  const event = writes.run('event', { ...call.job, event: { t: 'exported', ts: 1 } });
+  await until(() => writes.queue[0]?.held);
+  const began = performance.now();
+  const second = tick('two', true, 5000);
+  assert.deepEqual(await tick('one', true, 150), { ok: false });
+  assert.ok(performance.now() - began < 1500, 'its turn never came');
+  Atomics.store(flags, 1, 0);
+  await event;
+  assert.deepEqual(await second, { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(call.file('actions.json'), 'utf8')), { done: ['two'] });
+});
+
 test('An update waits for this launch\'s own call that cannot be saved, not for an old one that the disk or its record refuses: that one stays as it is, and the next launch tries it again', async t => {
   const { writes, flags, data } = await app(t, { fakes: { hold: ['info.json'] } });
   const old = record(A), own = record(B), broken = record(C);

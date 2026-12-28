@@ -127,7 +127,7 @@ async function setTick(dataDir, id, item, done, run) {
   const info = store.readJsonHeld(path.join(dir, 'info.json'));
   if (!info || info === store.READ_BUSY) return { ok: false };
   try {
-    return await run('tick', { id, ...Info.caller(info), item, done }, { waitMs: TICK_WAIT_MS }) || { ok: false };
+    return await run('tick', { id, ...Info.caller(info), item, done }, { waitMs: TICK_WAIT_MS, fromNow: true }) || { ok: false };
   } catch {
     return { ok: false };
   }

@@ -129,9 +129,10 @@ class CallWrites {
    * Runs a step of call-files.js. job is plain data and names the call: { id, source, session, started, ... }.
    * waitMs: how long a held file is waited for. cancelled: asked before every try; the answer is then undefined.
    * first: it comes before what waits for this call, also while the call is held back. past: it doesn't
-   * wait behind earlier steps of the call that meet a held file. onHeld: told of every failed try.
+   * wait behind earlier steps of the call that meet a held file. fromNow: waitMs counts from now, not from the first
+   * try, and the answer is undefined when its turn hasn't come by then. onHeld: told of every failed try.
    */
-  run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false, past = false, onHeld } = {}) {
+  run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false, past = false, fromNow = false, onHeld } = {}) {
     const refusal = this.refusal(name, job.id);
     if (refusal === WAITS) return Promise.resolve(WAITS);
     if (refusal) return Promise.reject(refusal);
@@ -150,6 +151,10 @@ class CallWrites {
       const task = { n: ++this.number, name, job, waitMs, cancelled, first, past, held, onHeld, resolve, reject, at: 0, delay: this.timing.retryMs };
       const at = first ? this.queue.findIndex(other => other !== this.current && other.job.id === job.id) : -1;
       this.queue.splice(at < 0 ? this.queue.length : at, 0, task);
+      if (fromNow) {
+        task.until = performance.now() + waitMs;
+        setTimeout(() => { if (task !== this.current) this.settle(task, 'resolve', undefined); }, waitMs).unref();
+      }
       this.next();
     });
   }

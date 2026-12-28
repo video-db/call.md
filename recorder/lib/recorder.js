@@ -7906,7 +7906,7 @@ class Recorder {
     const startedAt = Date.parse(info.started_at);
     let rs = T.recordingOffset(events, startedAt, s);
     let re = T.recordingOffset(events, startedAt, e);
-    const clock = PlayTime.fileClock({ info: { ...info, export: rec }, events });
+    const clock = PlayTime.fileClock({ info: { ...info, export: rec }, events }, { platform: this.d.platform });
     if (clock) {
       const cut = PlayTime.clipOf(clock, s, e);
       [rs, re] = cut.none ? [0, 0] : [cut.from, cut.to];

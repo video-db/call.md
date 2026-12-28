@@ -6144,7 +6144,8 @@ async function filed(t, relay, { before } = {}) {
   relay(c.folder, startedAt);
   await ctx.rec.stop('user');
   const file = path.join(dir, 'events.jsonl');
-  fs.appendFileSync(file, [{ t: 'paused', ts: at(25) }, { t: 'resumed', ts: at(45) }].map((e) => `${JSON.stringify(e)}\n`).join(''));
+  const pause = [{ t: 'paused', ts: at(25) }, { t: 'resumed', ts: at(45) }]; // before the end, as a call logs it
+  fs.writeFileSync(file, eventsIn(dir).flatMap((e) => (e.t === 'ended' ? [...pause, { ...e, ts: at(105) }] : [e])).map((e) => `${JSON.stringify(e)}\n`).join(''));
   store.writeJson(path.join(dir, 'info.json'), { ...infoOf(dir), ended_at: new Date(at(105)).toISOString() });
   c.fileReady({ durationSeconds: 110 });
   await until(() => relays(c).length === 1, 1000, 'the token');
@@ -6159,8 +6160,11 @@ const beganAt = (ms) => JSON.stringify({ media: { media_start_time_unix_ms: ms }
 test('when the file began is saved with the recording, and a clip after a pause is cut where it was said', async (t) => {
   const { ctx, dir, startedAt } = await filed(t, (folder, start) => relaySays(beganAt(start - 4800))(folder));
   assert.equal(infoOf(dir).export.began_at, new Date(startedAt - 4800).toISOString());
-  assert.equal((await ctx.rec.clip({ start: '00:56', end: '01:06' })).ok, true);
-  assert.deepEqual(ctx.state.timeline.map((r) => r.map(Math.round)), [[61, 71]]);
+  for (const [platform, cut] of [['darwin', [36, 46]], ['linux', [61, 71]], ['win32', [61, 71]]]) {
+    ctx.rec.d.platform = platform; // on macOS the file leaves the pause out
+    assert.equal((await ctx.rec.clip({ start: '00:56', end: '01:06' })).ok, true);
+    assert.deepEqual(ctx.state.timeline.map((r) => r.map(Math.round)), [cut], platform);
+  }
   assert.deepEqual(await ctx.rec.clip({ start: '02:00', end: '02:10' }), { ok: false, message: 'That moment is outside the recording.' });
 });
 

@@ -4,7 +4,8 @@
  * Where a moment of a call is in its recording, when that is the file the capture program wrote (export source "file").
  *
  * The file runs on its own clock. It begins some seconds before the call's start, or later when the capture ended during
- * the call and a later file was sent (delivery.js). Pauses and mutes stay in it as silence. The times on the page leave
+ * the call and a later file was sent (delivery.js). Pauses and mutes stay in it as silence on Windows and Linux. On macOS
+ * the file leaves them out, so a call with one plays there as it did before this file. The times on the page leave
  * pauses out (review.js), so they are not places in the file. VideoDB's own export and the mix (mix.js) have clocks of
  * their own and are not handled here.
  *
@@ -12,7 +13,7 @@
  */
 
 const { captureRuns, clockFor } = require('./mix');
-const { segmentsFrom } = require('./transcript');
+const { recordingOffset, segmentsFrom } = require('./transcript');
 
 const FIT_SEC = 3; // two lengths this close are the same: stopping takes a moment
 const EARLY_SEC = 15; // a call's first file begins at most this long before the call's start (1.8 to 4.8 s measured)
@@ -25,8 +26,8 @@ const EDGE_SEC = 2; // a moment this little outside the file is its first or las
  * sleeps: those the file doesn't have. lostFrom: from here on a sleep makes the place uncertain. headTo: before it come
  * only the opening lines filled in from the recording (transcript.js headLines), whose times are the file's own.
  */
-function fileClock(raw) {
-  const clock = clockOf(raw);
+function fileClock(raw, { platform = process.platform } = {}) {
+  const clock = clockOf(raw, platform);
   if (!clock || clock.unknown) return clock;
   const { events, startedAt } = clockFor(raw);
   const lines = segmentsFrom(events, startedAt); // in order
@@ -39,11 +40,14 @@ function fileClock(raw) {
   return { ...clock, headTo: Math.min(live, Math.max(...head.map((s) => s.end)) + 0.001) };
 }
 
-function clockOf(raw) {
+function clockOf(raw, platform) {
   const exp = raw?.info?.export;
   const length = Number(exp?.length_sec);
   if (exp?.source !== 'file' || exp.status !== 'ready' || !(length > 0)) return null;
   const { events, startedAt, endedAt, endSec } = clockFor(raw);
+  // Any pause, and any stretch with both sides muted. A sleep is judged by the length below.
+  const quiet = endSec - recordingOffset(events.filter((e) => e?.t !== 'slept'), startedAt, endSec);
+  if (platform === 'darwin' && quiet > 0) return null;
   const runs = captureRuns(events, startedAt, endedAt);
   const several = runs.length > 1; // the capture ended and ran again: nothing says which run's file this is
   const end = several ? endSec : runs[0]?.to ?? endSec;

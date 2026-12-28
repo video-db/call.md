@@ -33,7 +33,7 @@
     },
     {
       "fragment": "play-time.md",
-      "text": "- Clicks and clips in a paused call land on the right moment.",
+      "text": "- **Windows and Linux:** Clicks and clips in a paused call land on the right moment.",
       "number": 348,
       "type": "fix"
     },

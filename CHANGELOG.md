@@ -9,7 +9,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - Updates install even when a call is stuck in processing.
 - Late summaries and coach insights stay with the call they came from.
 - Transcripts no longer start with words from the middle of the call.
-- Clicks and clips in a paused call land on the right moment.
+- **Windows and Linux:** Clicks and clips in a paused call land on the right moment.
 - Your meeting index keeps earlier calls when its file is briefly unavailable.
 - Automatic recording now catches calls that start right after another ends.
 - Shared call pages stay complete when another program has a call's file open.

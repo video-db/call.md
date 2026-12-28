@@ -34,9 +34,9 @@ const call = (end, events, exp) => ({
   events: [{ t: 'started', ts: t0 }, ...events, { t: 'ended', ts: ms(end) }].sort((a, b) => a.ts - b.ts),
 });
 /** Where a click on each line plays, and where a clip of it is cut: seconds of the file, or why there is none. */
-const places = (raw) => {
-  const model = buildReview(raw, { claudeApp: false, platform: 'win32' });
-  const clock = fileClock(raw);
+const places = (raw, platform = 'win32') => {
+  const model = buildReview(raw, { claudeApp: false, platform });
+  const clock = fileClock(raw, { platform });
   const round = (v) => Math.round(v * 10) / 10;
   return {
     play: model.segments.map((l) => { const p = playShown(model.recording, l.start); return p.none || round(p.at); }),
@@ -64,7 +64,7 @@ test('opening lines filled in from the recording play where they are in it, and 
   for (const saved of [{ began_at: iso(-4.803) }, {}]) { // an earlier call too
     const raw = call(105.277, [...live, ...filled], { length_sec: 110.08, ...saved });
     both(raw, [7.8, 17.9, 60.8]);
-    const clock = fileClock(raw);
+    const clock = fileClock(raw, { platform: 'win32' });
     assert.deepEqual(clipOf(clock, 7.803, 15).from, 7.803);
     assert.ok(Math.abs(clipOf(clock, 7.803, 15).to - 19.803) < 0.01, 'the end is a live line');
     // The first live line is said at 13.089 s. A clip and a summary name it by its whole second, and mean the same line.
@@ -91,7 +91,7 @@ test('opening lines that run up to the first live line leave its whole second to
   const live = [says(13.4)];
   const filled = T.headLines(words, live, t0);
   assert.ok(filled.length && (filled.at(-1).end - t0) / 1000 > 13, 'the last opening line ends after 0:13');
-  const clock = fileClock(call(60, [...live, ...filled], { length_sec: 64.8, began_at: iso(-4.8) }));
+  const clock = fileClock(call(60, [...live, ...filled], { length_sec: 64.8, began_at: iso(-4.8) }), { platform: 'win32' });
   assert.deepEqual([12, 13, 13.4].map((sec) => Math.round(playShown({ clock: { ...clock, skips: [] } }, sec).at * 10) / 10), [12, 17.8, 18.2]);
 });
 
@@ -111,10 +111,25 @@ test("without an opening line every time is the call's, also with a line filled 
   const later = { ...says(30), filled: true };
   const pause = [{ t: 'paused', ts: ms(6) }, { t: 'resumed', ts: ms(8) }];
   for (const events of [[], [says(13)], [says(13), later], [{ ...says(4), backfill: true }, says(13)], [...pause, says(13)], [...crash(6, 8), says(13)]]) {
-    const clock = fileClock(call(60, events, { length_sec: 64.8, began_at: iso(-4.8) }));
+    const clock = fileClock(call(60, events, { length_sec: 64.8, began_at: iso(-4.8) }), { platform: 'win32' });
     assert.equal(clock.headTo, undefined);
     assert.ok(Math.abs(playShown({ clock: { ...clock, skips: [] } }, 5).at - 9.8) < 0.01);
   }
+});
+
+test('on macOS the file leaves pauses out: a call with one is as before, and any other uses the start of its file', () => {
+  for (const quiet of [measured.slice(0, 2), [...mute(68.2, true), ...mute(83.2, false)]]) {
+    for (const exp of [{ length_sec: 90.08, began_at: iso(-4.803) }, { length_sec: 110.08 }]) {
+      const raw = call(105.277, [...quiet, says(13.089), says(93.056)], exp);
+      assert.equal(fileClock(raw, { platform: 'darwin' }), null);
+      assert.equal(buildReview(raw, { claudeApp: false, platform: 'darwin' }).recording.clock, undefined);
+      assert.ok(fileClock(raw, { platform: 'linux' }) || exp.length_sec === 90.08);
+    }
+  }
+  const oneSide = [mute(20, true)[0], mute(30, false)[0], says(13.089)];
+  const p = places(call(105.277, oneSide, { length_sec: 110.08, began_at: iso(-4.803) }), 'darwin');
+  assert.deepEqual([p.play, p.clip], [[17.9], [17.9]]);
+  assert.deepEqual(places(call(148.5, restarted, { length_sec: 55.5, began_at: iso(93) }), 'darwin').play, [OUTSIDE, 13.3, 53]);
 });
 
 test('a length that does not show the pauses, and a recording that is no file: as before', () => {
@@ -205,7 +220,7 @@ test('after a sleep the length says whether the file has it; when it says neithe
 });
 
 test('a clip keeps the part that is in the file, and the first and last moments play', () => {
-  const clock = fileClock(call(148.5, restarted, { length_sec: 55.5, began_at: iso(93) }));
+  const clock = fileClock(call(148.5, restarted, { length_sec: 55.5, began_at: iso(93) }), { platform: 'win32' });
   assert.deepEqual(clipOf(clock, 80, 100), { from: 0, to: 7 });
   assert.deepEqual(clipOf(clock, 140, 200), { from: 47, to: 55.5 });
   assert.deepEqual(clipOf(clock, 50, 93.5), { none: OUTSIDE });

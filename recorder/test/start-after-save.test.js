@@ -72,7 +72,7 @@ async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, fr
     lastStatus: 'idle', lastClosing: false, minimiseOn: () => false, minimiseWas: false, qaFullBar: false, barSmall: false, endDuring: noop, duringTicker: null, duringStep: noop,
     DURING_TICK_MS: 1000, stopAgentRuns: noop, setPill: (slot, card) => context.questions.set(slot, card), widget: null, setWidgetVisible: noop, tipCallTimes: noop, capturingKeys: false,
     registerHotkeys: noop, connectCard: null, setupShowing: () => false, setup: {}, questions: new Map(), BOTH_MUTED: '', guideSignIn: noop, openingTimer: null,
-    hideWhenIdle: noop, tipSoon: noop, lastSignedIn: true, analytics: { identify: noop }, lastAccount: null, appWindow: { refresh: noop }, settingsChanged: noop,
+    hideWhenIdle: noop, tipSoon: noop, whatsNewSoon: noop, lastSavedCardUntil: 0, lastSignedIn: true, analytics: { identify: noop }, lastAccount: null, appWindow: { refresh: noop }, settingsChanged: noop,
     live: (status) => status === 'recording' || status === 'paused',
     // Quit, with its real functions: only the exit itself is written down.
     Q, path, DATA: dataDir, store: { writeJson: noop }, notify: noop, queueMicrotask, updateRestartTimer: null, publishUpdate: noop, updater: null,

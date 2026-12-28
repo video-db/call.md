@@ -382,7 +382,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false, CAPTURE_EXIT_MS: 1,
     heldCall: null, waitingCall: null, waitingStart: null, counting: false, countedUntil: 0, heldError: null, canRecord: () => true, askMicrophoneFirst: async () => {}, trackPermissions: noop, CARD_WAIT_MS: 10_000,
     BUSY_WORDS: {}, widgetShown: () => false, widget: null, PLUGIN: {}, activeKeys: {}, hotkeysRegistered: noop, accelText: noop, contentProtected: false,
-    CC, IS_MAC: true, frontApp: async () => null, callCards: [], notNow: new Map(), dndActive: () => false, upcomingMeetings: () => [], dropCard: noop, putCard: noop, showDetected: noop,
+    CC, IS_MAC: true, frontApp: async () => null, callCards: [], notNow: new Map(), dndActive: () => false, upcomingMeetings: () => [], dropCard: noop, putCard: noop, showDetected: noop, whatsNewGone: noop,
     recordAction: (source) => seen.begun.push(source), startRecording: (opts) => seen.begun.push(opts.source),
     Date: class extends Date { static now() { return now; } },
     setTimeout: (fn, ms) => setTimeout(fn, ms >= 1000 ? ms / 200 : ms), clearTimeout,

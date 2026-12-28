@@ -11,6 +11,7 @@ const path = require('path');
 
 const { Recorder } = require('../lib/recorder');
 const T = require('../lib/transcript');
+const { fileClock } = require('../lib/play-time');
 const store = require('../lib/store');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { atLaunch, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
@@ -461,6 +462,18 @@ test('an unnamed line ends at another voice, at a silence of 2 s after a sentenc
   // Lines with a side keep their rule: one a sentence, and a new one after a silence.
   const side = [...around.map((x) => line(...x)), gap('them', 20, 110)];
   assert.deepEqual(T.gapLines([...indexOf(around), ...spoken(24, 26, 'Good news.', 'B'), ...spoken(27, 30, 'The launch is in May.', 'B')].sort((a, b) => a.start - b.start), side, START).lines.map((l) => l.text), ['Good news.', 'The launch is in May.']);
+});
+
+test('a missed line never begins before the first live line: what is before it is on the recording\'s own clock', () => {
+  const around = TURNS.filter((x) => x[1] > 11);
+  const events = [line('me', 1, 1.3, 'Hi'), ...around.map((x) => line(...x)), gap('them', 0, 11, [[0, 11]])].sort((a, b) => a.ts - b.ts);
+  // One long word, from before the first live line to after it.
+  const words = [{ word: 'Welcome', start: 0.4, end: 3, speaker: 'B' }, ...spoken(3, 5, 'to the call', 'B'), ...indexOf(around)];
+  const [first] = T.gapLines(words, events, START).lines;
+  assert.deepEqual([first.text, first.start], ['Welcome to the call', at(1)]);
+  // So a click on it plays by the call's time.
+  const info = { started_at: new Date(START).toISOString(), ended_at: new Date(at(70)).toISOString(), export: { status: 'ready', source: 'file', length_sec: 74, began_at: new Date(at(-4)).toISOString() } };
+  assert.equal(fileClock({ info, events: [...events, first] }).headTo, undefined);
 });
 
 test('an unnamed line is in what is read, and in nothing that counts or names the sides', () => {

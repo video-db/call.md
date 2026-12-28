@@ -12,6 +12,7 @@
  */
 
 const { captureRuns, clockFor } = require('./mix');
+const { linesFrom } = require('./transcript');
 
 const FIT_SEC = 3; // two lengths this close are the same: stopping takes a moment
 const EARLY_SEC = 15; // a call's first file begins at most this long before the call's start (1.8 to 4.8 s measured)
@@ -19,11 +20,26 @@ const START_EARLY_SEC = 60; // a saved start further before the call is not this
 const EDGE_SEC = 2; // a moment this little outside the file is its first or last
 
 /**
- * The file's clock: { began, length, sleeps, lostFrom }, { unknown: true } when one of several files was sent and its
+ * The file's clock: { began, length, sleeps, lostFrom, headTo }, { unknown: true } when one of several files was sent and its
  * start is not known, or null when the recording is no such file or its length doesn't show how it fits the call.
- * sleeps: those the file doesn't have. lostFrom: from here on a sleep makes the place uncertain.
+ * sleeps: those the file doesn't have. lostFrom: from here on a sleep makes the place uncertain. headTo: before it come
+ * only the opening lines filled in from the recording (transcript.js headLines), whose times are the file's own.
  */
 function fileClock(raw) {
+  const clock = clockOf(raw);
+  if (!clock || clock.unknown) return clock;
+  const { events, startedAt } = clockFor(raw);
+  const lines = linesFrom(events, startedAt); // in order, with the ones whose speaker isn't known
+  const first = lines.find((s) => !s.filled)?.start ?? Infinity; // the first live line
+  const head = lines.filter((s) => s.filled && s.start < first); // a missed line filled in later has the call's time, and none begins before it
+  if (!head.length) return clock;
+  // A clip or a summary names the live line by its whole second, unless an opening line begins in the same second.
+  const second = Math.floor(first);
+  const live = head.some((s) => s.start >= second) ? first : second;
+  return { ...clock, headTo: Math.min(live, Math.max(...head.map((s) => s.end)) + 0.001) };
+}
+
+function clockOf(raw) {
   const exp = raw?.info?.export;
   const length = Number(exp?.length_sec);
   if (exp?.source !== 'file' || exp.status !== 'ready' || !(length > 0)) return null;
@@ -62,6 +78,7 @@ function fileClock(raw) {
 /** The place of a moment in the file, in seconds, also outside it; null when it isn't known. */
 function placeOf(clock, sec) {
   if (clock.unknown || sec >= clock.lostFrom) return null;
+  if (sec < clock.headTo) return sec;
   return sec - clock.began - clock.sleeps.reduce((n, s) => n + Math.max(0, Math.min(sec, s.to) - s.from), 0);
 }
 

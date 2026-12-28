@@ -805,7 +805,7 @@ function* gapSteps(words, events, startedAtMs) {
         const voice = other ? voices[w.speaker] : null;
         if (t < span[0] || t > span[1] || (voice && voice === other) || (voice ? taken : nearly)(t) || !plainOf(w) || used.has(w)) continue;
         used.add(w);
-        run.push({ ...w, start: w.start - offset, end: w.end - offset });
+        run.push({ ...w, start: Math.max(live[0].start, w.start - offset), end: w.end - offset }); // what is before the first live line is the head's, on the recording's clock
       }
       // Words at the edges that the live line just before or after has too; further away the same word is said again.
       const plain = (x) => (x ? String(x.text).split(/\s+/).map(plainWord).filter(Boolean) : []);

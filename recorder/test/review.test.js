@@ -772,6 +772,28 @@ test('a published page that plays the recording itself says what is missing, rig
   assert.equal(page(null, []), '', 'a whole recording has no note');
 });
 
+test('a video that stopped partway while the sound ran on: no page says that the end of the call is missing', () => {
+  const notice = (sec, message, recording) => ({ t: 'notice', ts: at(sec), message, recording });
+  const crash = [notice(60, MIX.CAPTURE_DOWN_NOTICE, 'live-1'), notice(62, MIX.CAPTURE_UP_NOTICE, 'live-2')];
+  const link = 'https://console.videodb.io/player?url=p', player = 'https://player.videodb.io/watch?v=example', stream = 'https://play.videodb.io/v1/p.m3u8';
+  const model = ({ url = link, recorded = true, source = 'file', extra = [] } = {}) => {
+    const raw = meeting({ exported: false, extra });
+    raw.info.screen = { recorded };
+    raw.info.export = { status: 'ready', source, video_id: 'm-1', player_url: url, stream_url: stream, length_sec: 138, recording_id: 'live-2', partial: 'video_dropout' };
+    return R.buildReview(raw, { now: at(500), platform: 'darwin' });
+  };
+  const published = given => R.renderSharedHtml(model(given), { streamUrl: stream });
+  const dropout = 'The video stopped partway. The audio runs to the end.', early = 'It stopped early, so the end of the call may be missing.';
+  assert.ok(published().includes(`</video></div><span class="btn-note">${dropout}</span>`), 'published, playing in the page');
+  assert.ok(renderHeader(model(), { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${dropout}</span>`), 'published, with a link');
+  assert.ok(renderHeader(model()).includes(`Opens in the VideoDB player. ${dropout}</span>`), 'on this computer, with a link');
+  assert.ok(renderHeader(model({ url: player })).includes(`<span class="btn-note">${dropout}</span>`), 'on this computer, with the player');
+  assert.ok(published({ extra: crash }).includes(`<span class="btn-note">Part of this call is missing from the recording. ${dropout}</span>`), 'after a missing part');
+  // Without a video of the screen the reason says nothing about the picture, as in the app.
+  assert.ok(published({ recorded: false }).includes(`<span class="btn-note">${early}</span>`), 'sound only');
+  assert.ok(published({ source: 'mix' }).includes(`<span class="btn-note">${early}</span>`), 'no video sent');
+});
+
 test('once the recording is a video in the account, the page offers to connect VideoDB to Claude and to ChatGPT; a test build names its own connector instead [CONN-02]', () => {
   const video = meeting({ exported: false });
   video.info.export = { status: 'ready', source: 'file', video_id: 'm-file-1', player_url: 'https://console.videodb.io/player?url=f', stream_url: 'https://s.example/f.m3u8', length_sec: 200 };

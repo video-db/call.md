@@ -44,6 +44,7 @@ function harness({ select, summary, onSummary, platform, capturing, screenApi, e
       super(); this.options = options; this.visible = false; this.destroyed = false; this.minimized = false; this.sent = [];
       this.webContents = new EventEmitter();
       this.webContents.mainFrame = { frames: [] };
+      this.webContents.focus = () => { this.webContents.focused = true; };
       this.webContents.send = (...args) => this.sent.push(args);
       this.webContents.setWindowOpenHandler = fn => { this.openHandler = fn; };
       this.children = [];
@@ -485,6 +486,34 @@ test('openSettings({ tab, focus }) routes to the tab or field, before and after 
   h.controller.openSettings({ tab: 'coach', focus: 'apikey' });
   same(v.webContents.sent.slice(3), [['settings', { type: 'focus', tab: 'coach' }], ['settings', { type: 'focus', field: 'apikey' }]]);
   assert.equal(h.views.length, 1);
+});
+
+test('Get started points at a setting: the keyboard stays with its card until the person goes into Settings', () => {
+  for (const warmed of [true, false]) {
+    const h = harness(); h.controller.open();
+    const w = h.current(); let keys = null;
+    w.webContents.focus = () => { keys = 'window'; };
+    w.webContents.emit('did-finish-load');
+    w.focus();
+    if (warmed) { h.send({ type: 'warm-settings' }); h.view().webContents.emit('dom-ready'); }
+    h.controller.openSettings({ tab: 'general', focus: 'open-calls', point: true });
+    const pane = h.view().webContents;
+    pane.focus = () => { keys = 'settings'; pane.emit('focus'); };
+    if (!warmed) { pane.focus(); pane.emit('dom-ready'); } // a page can take the focus by itself while it loads
+    assert.equal(keys, 'window', `the card keeps the keyboard, Settings ${warmed ? 'ready' : 'still loading'}`);
+    keys = null; w.emit('focus');
+    assert.equal(keys, 'window', 'also after another app was in front');
+    pane.focus(); keys = null; w.emit('focus');
+    assert.equal(keys, 'settings', 'once the person is in Settings, it keeps the keyboard');
+    // Opened any other way, Settings takes it.
+    for (const how of [{}, { tab: 'about' }, { focus: 'detect-calls' }, { tab: 'ai', pulse: 'summary-language' }]) {
+      h.controller.openSettings({ focus: 'open-calls', point: true });
+      assert.equal(keys, 'window');
+      h.controller.openSettings(how);
+      assert.equal(keys, 'settings', JSON.stringify(how));
+    }
+    w.close();
+  }
 });
 
 test('only the app main frame can request the bundled Settings layout', async () => {

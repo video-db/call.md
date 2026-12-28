@@ -1165,6 +1165,46 @@ test('Get started focuses the card\'s main button when the person starts a step 
   assert.equal(app.doc.activeElement, app.byId.get('nav-help'), 'Skip: the focus is on Help & what\'s new');
 });
 
+test('Replay guide by keyboard moves the focus to the first step of the fresh checklist, never away from where the person went', async () => {
+  const E = require('../lib/education');
+  const education = (done) => ({ steps: E.STEPS.map((st) => ({ id: st.id, title: st.title, done })), pointer: null, sample: 'sample' });
+  const base = { calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } };
+  const mount = async (state) => { const app = mountListApp(state, () => ({ ok: true })); await settle(); return app; };
+  const replay = async (app, detail) => { await app.byId.get('nav-help').click(); app.byId.get('help-replay').focus(); await app.byId.get('help-replay').dispatch('click', { detail }); await settle(); };
+  const first = (app) => app.doc.querySelector('.gs-step');
+  // The guide was closed: the checklist comes with a later state.
+  let app = await mount(base);
+  await replay(app, 0);
+  app.pushState({ ...base, education: education(false) });
+  assert.ok(first(app));
+  assert.equal(app.doc.activeElement, first(app), 'the first step has the focus');
+  app.doc.activeElement = app.doc.body;
+  app.pushState({ ...base, education: { ...education(false), steps: education(true).steps } });
+  app.pushState({ ...base, education: education(false) });
+  assert.equal(app.doc.activeElement, app.doc.body, 'a later refresh never moves it');
+  // Steps were ticked: the old row, about to be drawn again, doesn't get it.
+  app = await mount({ ...base, education: education(true) });
+  await replay(app, 0);
+  app.pushState({ ...base, education: education(false) });
+  assert.equal(app.doc.activeElement, first(app));
+  // The checklist was fresh already: nothing is drawn again.
+  app = await mount({ ...base, education: education(false) });
+  await replay(app, 0);
+  assert.equal(app.doc.activeElement, first(app));
+  // The person went on before it showed.
+  app = await mount(base);
+  await replay(app, 0);
+  app.byId.get('nav-calls').focus();
+  app.pushState({ ...base, education: education(false) });
+  assert.equal(app.doc.activeElement, app.byId.get('nav-calls'));
+  // With the pointer nothing takes the focus.
+  app = await mount(base);
+  await replay(app, 1);
+  app.doc.activeElement = app.doc.body;
+  app.pushState({ ...base, education: education(false) });
+  assert.equal(app.doc.activeElement, app.doc.body);
+});
+
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {
   const now = Date.now();
   const baseCalls = [

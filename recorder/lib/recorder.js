@@ -63,6 +63,7 @@ const KINDS = ['session', 'me', 'them']; // one live connection for the capture 
 const TICK_MS = 5_000;
 const COACH_EVERY_MS = 15_000;
 const EXPORT_STALE_MS = 24 * 60 * 60 * 1000;
+const SILENT_SEC = 0.5; // a file with less recorded sound than this has none: a mute and the capture's end are never noted at the same instant
 const MIX_PAST_MS = 7 * 24 * 60 * 60 * 1000; // at launch, meetings this recent without a recording link get the mixed recording
 const MIX_TRACK_ERRORS = 5; // a stream whose export keeps failing is left out of the mix after this many tries
 const MIX_RENDER_TRIES = 2; // a mix render that fails is tried once more
@@ -691,6 +692,7 @@ class Recorder {
       canSend: sessionId => this.ownsDelivery(sessionId),
       mayClaim: sessionId => this.mayClaimFile(sessionId),
       claim: (sessionId, file) => this.claimFile(sessionId, file),
+      sound: sessionId => this.fileSound(sessionId),
       answering: sessionId => ['request_running', 'answer_saved'].includes(this.fileClaim(sessionId)),
       onLeft: (sessionId, reason) => this.leftWaiting(sessionId, reason),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
@@ -3816,9 +3818,9 @@ class Recorder {
     return m.renewing;
   }
 
-  notice(m, level, message) {
+  notice(m, level, message, more = {}) {
     this.log(level, message);
-    if (m && m.dir) this.append(m, { t: 'notice', level, message });
+    if (m && m.dir) this.append(m, { t: 'notice', level, message, ...more });
   }
 
   /** A warning the user must see: on the controls, and in events.jsonl for Claude. */
@@ -4259,12 +4261,46 @@ class Recorder {
     for (const side of SIDES) this.syncTranscript(m, side);
   }
 
+  /** What the capture program calls the file it writes now: each time the capture runs it writes another one. */
+  fileNamed(m) {
+    const id = m.capture && m.capture.recordingId;
+    return id ? { recording: id } : {};
+  }
+
+  /**
+   * Which of a call's files have sound: Map of recording id to true, or to false for a file in which nothing was
+   * recorded: the call was paused for as long as it ran, or both sides were muted and no window or display was recorded.
+   * A file that is neither, or that the log doesn't name, is left out. Null: the log can't settle it. Undefined: it
+   * can't be read now, or isn't complete yet.
+   */
+  fileSound(sessionId) {
+    const id = this.folderOfSession(sessionId);
+    if (!id) return null;
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const info = store.readInfo(path.join(dir, 'info.json'));
+    if (info === store.READ_BUSY) return undefined;
+    if (!info) return null;
+    let events;
+    try {
+      events = store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: true });
+    } catch {
+      return undefined;
+    }
+    // Written last: what was unmuted or shown before is in the log too. Not after Call.md itself was closed in the call.
+    const ended = events.find((e) => e.t === 'ended');
+    if (!ended) return info.status === 'recording' ? undefined : null;
+    if (ended.reason === 'interrupted') return null;
+    const { startedAt, endedAt } = MIX.clockFor({ info, events });
+    const says = (r) => (r.sec >= SILENT_SEC ? true : r.on < SILENT_SEC || !r.screen ? false : null);
+    return new Map(MIX.soundByRun(events, startedAt, endedAt).filter((r) => r.recording).map((r) => [r.recording, says(r)]));
+  }
+
   /** The capture process ended mid-meeting: start it again in the same session, at most twice; otherwise stop and say why. */
   onCaptureExit(m, info) {
     if (this.m !== m || !m.live || m.stopping || m.closed || m.captureDown) return;
     m.captureDown = true;
     this.resetEndSignals(m);
-    this.notice(m, 'error', MIX.CAPTURE_DOWN_NOTICE);
+    this.notice(m, 'error', MIX.CAPTURE_DOWN_NOTICE, this.fileNamed(m));
     this.log('error', 'capture process ended', { code: info && info.code, signal: info && info.signal });
     this.restartCapture(m).catch((error) => this.log('error', 'capture restart failed', { error: String(error) }));
   }
@@ -4308,7 +4344,7 @@ class Recorder {
       m.captureDown = false;
       m.captureOn = { me: true, them: true };
       this.log('info', MIX.CAPTURE_UP_NOTICE);
-      this.keepEvent(m, { t: 'notice', level: 'info', message: MIX.CAPTURE_UP_NOTICE });
+      this.keepEvent(m, { t: 'notice', level: 'info', message: MIX.CAPTURE_UP_NOTICE, ...this.fileNamed(m) });
       this.syncCapture(m); // before any file is written; the screen follows below
       await commandOut();
       if (gone() || m.captureDown) return; // ended again already: that has its own restart
@@ -5921,6 +5957,7 @@ class Recorder {
       player_url: record.player_url || null,
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
+      ...(record.recording_id ? { recording_id: record.recording_id } : {}), // which of the call's files it is (lib/review.js partMissing)
     }, { sessionId });
     if (record.partial) this.log('warn', record.partial === 'missing_audio_sources' ? "a side's sound is not in the delivered recording" : 'the delivered recording stopped early', { meetingId, reason: record.partial });
     return ready;

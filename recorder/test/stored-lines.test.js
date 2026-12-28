@@ -12,6 +12,7 @@ const path = require('path');
 const { Recorder } = require('../lib/recorder');
 const { VideoDB } = require('../lib/videodb');
 const store = require('../lib/store');
+const { saidWhileMuted } = require('../lib/transcript');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { FakeTranscripts } = require('./fake-transcripts');
@@ -22,6 +23,7 @@ const FAST = {
   captureStopWaitMs: 30, captureStopCapMs: 200, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 200, lateStreamPollMs: 10,
   lateStreamWaitMs: 100, exportFastMs: 50, exportSlowMs: 50, eventStopMs: [5], storedTriesMs: [1, 20, 20, 20], storedOfflineMs: 10,
   storedQuietMs: 40, storedAskMs: 40, storedSureMs: 15, storedEveryMs: 15, storedSlowMs: 60, storedErrorMaxMs: 60, storedSpreadMs: 2, transcriptStartWaitMs: 60_000,
+  muteEdgeMs: 10,
 };
 
 async function call(t, { timing, prepare = () => {}, settings: patch = {} } = {}) {
@@ -466,6 +468,84 @@ test('a second start of the same sentence, a "Yes." 0.4 s later, is a line of it
   for (const at of [now + 100, now + 500]) c.server.sides.me.lines.push({ text: 'Yes.', start: at / 1000, end: (at + 50) / 1000 });
   await ticking(c, () => c.texts('me').length === 2, 2000, 'both');
   assert.deepEqual(c.texts('me'), ['Yes.', 'Yes.']);
+});
+
+// ------------------------------------------------------------------------------------------------- muted and paused
+
+test('a stored line counts as said while muted only when all of it was, and not when it may be from just before', () => {
+  const mute = (ts, src, muted) => ({ t: 'muted', ts, src, muted });
+  const line = (start, end) => ({ start, end });
+  const events = [mute(20_000, 'me', true), mute(40_000, 'me', false), { t: 'paused', ts: 60_000 }, { t: 'resumed', ts: 80_000 }];
+  const me = saidWhileMuted(events, 'me', 1500);
+  assert.equal(me(line(25_000, 28_000)), true);
+  assert.equal(me(line(21_500, 40_000)), true, 'from edge to edge');
+  assert.equal(me(line(18_000, 25_000)), false, 'begins before the mute');
+  assert.equal(me(line(20_800, 21_400)), false, 'a word said just before it, timed 0.8 s late');
+  assert.equal(me(line(38_000, 40_100)), false, 'goes on after the unmute');
+  assert.equal(me(line(40_000, 41_000)), false, 'just after it');
+  assert.equal(me(line(65_000, 70_000)), true, 'paused');
+  const them = saidWhileMuted(events, 'them', 1500);
+  assert.deepEqual([them(line(25_000, 28_000)), them(line(65_000, 70_000))], [false, true], 'the other side: only the pause');
+  // Muted, then paused, then unmuted while paused: one stretch, with no line falling between.
+  const both = saidWhileMuted([mute(20_000, 'me', true), { t: 'paused', ts: 30_000 }, mute(35_000, 'me', false), { t: 'resumed', ts: 50_000 }], 'me', 1500);
+  assert.deepEqual([both(line(28_000, 33_000)), both(line(34_000, 37_000)), both(line(48_000, 51_000))], [true, true, false]);
+  const still = saidWhileMuted([mute(20_000, 'me', true), { t: 'slept', ts: 90_000, from: 50_000, to: 90_000 }, { t: 'ended', ts: 100_000 }], 'me', 1500);
+  assert.deepEqual([still(line(95_000, 100_600)), still(line(10_000, 12_000))], [true, false], 'still muted at Stop');
+  assert.equal(saidWhileMuted([{ t: 'slept', ts: 90_000, from: 50_000, to: 90_000 }], 'me', 1500)(line(60_000, 61_000)), false, 'a sleep is no mute');
+});
+
+/** A side muted, or the call paused, for a moment, while VideoDB stores words of it: before, inside, across the end and after. */
+async function mutedWords(c, how) {
+  const store = (text, start, end) => c.server.sides.me.lines.push({ text, start: start / 1000, end: end / 1000 });
+  const off = () => (how === 'mute' ? c.rec.setMuted('me', true) : c.rec.pause());
+  const on = () => (how === 'mute' ? c.rec.setMuted('me', false) : c.rec.resume());
+  await tick(30);
+  const muted = Date.now();
+  store('Said before it.', muted - 20, muted - 5);
+  await off();
+  await tick(60);
+  store('A private remark.', muted + 25, muted + 40);
+  await on();
+  const back = Date.now();
+  store('Goes on after it.', back - 10, back + 5);
+  return () => assert.doesNotMatch(JSON.stringify([c.logs, c.shown, c.later, c.events()]) + c.transcript(), /private remark/i, how);
+}
+
+test('words stored while the side was muted or the call paused never come in during the call, and the ones around them do', async (t) => {
+  for (const how of ['mute', 'pause']) {
+    const c = await call(t);
+    c.server.say('me', 'Hello there.');
+    await until(() => c.texts().length === 1, 500, 'the live line');
+    const nowhere = await mutedWords(c, how);
+    await ticking(c, () => c.texts('me').includes('Said before it.') && c.texts('me').includes('Goes on after it.'), 2000, `${how}: the lines around it`);
+    await ticking(c, () => c.logged(/muted or paused time were left out/).length === 1, 1000, 'the note in the log');
+    assert.deepEqual(c.logged(/left out/).map((l) => [l.side, l.lines]), [['me', 1]], 'a number only, once');
+    await c.rec.stop('user');
+    await until(() => c.info().stored_lines.status === 'read', 1000, 'the read after Stop');
+    nowhere();
+    await c.rec.shutdown();
+  }
+});
+
+test('nor after Stop, nor when a lost connection is filled in', async (t) => {
+  for (const how of ['mute', 'pause']) {
+    const c = await call(t, { timing: { storedQuietMs: 60_000 } }); // nothing is asked during the call
+    c.server.say('me', 'Hello there.');
+    await until(() => c.texts().length === 1, 500, 'the live line');
+    const nowhere = await mutedWords(c, how);
+    if (how === 'mute') {
+      await c.rec.backfill(c.m, { side: 'me', from: c.m.startedAt, to: Date.now() });
+      assert.ok(c.texts('me').includes('Said before it.'), 'filled in');
+      nowhere();
+    }
+    await c.rec.stop('user');
+    await until(() => c.info().stored_lines.status === 'read', 1000, 'the read after Stop');
+    assert.deepEqual(c.texts('me').sort(), ['Goes on after it.', 'Hello there.', 'Said before it.'], how);
+    const left = c.logged(/left out/).filter((l) => l.meetingId);
+    assert.deepEqual(left.map((l) => [l.side, l.lines]), [['me', 1]]);
+    nowhere();
+    await c.rec.shutdown();
+  }
 });
 
 // ------------------------------------------------------------------------------------------------- after Stop

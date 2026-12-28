@@ -175,6 +175,7 @@ const TIMING = Object.freeze({
   storedErrorMaxMs: 120_000, // after errors the wait doubles, up to this
   storedSpreadMs: 3000, // every wait is up to this much longer, so that many apps don't ask in step
   storedTriesMs: [1000, 5000, 15000, 45000], // after Stop, VideoDB's stored lines are asked for after these waits
+  muteEdgeMs: 1500, // a stored line that begins this soon after a mute or a pause may have been said before it (saidWhileMuted)
   storedOfflineMs: 30000, // without internet it is asked again after this, and that is no try
   sessionCheckMs: 30000,
   oneSidedMs: 3 * 60_000,
@@ -259,6 +260,7 @@ const storedState = () => ({
   mark: 0, // fetching: everything stored up to here is known
   newAt: 0, // when a read last brought something
   suspect: new Set(), // lines missing at the last look
+  leftOut: new Set(), // when lines said while muted or paused began: they are never added (withoutMuted)
   nextAt: 0,
   startAt: 0, // the next question about a transcript that never said it started
   asked: false, // that question got no answer once
@@ -2580,6 +2582,7 @@ class Recorder {
       liveGaveUp: false, // LIVE_UNAVAILABLE was said for this meeting
       transcriptRestarts: { me: 0, them: 0 },
       stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
+      halts: [], // the mute, pause and resume events of the call (withoutMuted)
       transcriptOps: {}, // one start or stop at a time per side
       transcriptLive: false,
       transcriptDirty: false,
@@ -3424,7 +3427,7 @@ class Recorder {
     gap.filling = (async () => {
       try {
         const lines = await this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[gap.side], gap.from - 5000, (gap.to || Date.now()) + 5000));
-        const added = lines.filter((l) => this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5));
+        const added = this.withoutMuted(m, gap.side, lines).filter((l) => this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5));
         gap.filled = true;
         this.lateLines(m, gap.side, added);
         if (added.length) this.log('info', 'filled in the lines the live connection missed', { side: gap.side, added: added.length });
@@ -3494,7 +3497,7 @@ class Recorder {
     s.busy = true;
     try {
       const all = await withTimeout(this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[side], Math.max(from - 60_000, m.startedAt - 60_000), Infinity, { quick: true })), this.t.requestMs, 'The stored lines');
-      const missing = all.filter((l) => !m.lines.has(side, l.text, Math.max(0, (l.start - m.startedAt) / 1000)));
+      const missing = this.withoutMuted(m, side, all.filter((l) => !m.lines.has(side, l.text, Math.max(0, (l.start - m.startedAt) / 1000))));
       let status = null;
       if (always || !missing.length) {
         status = await withTimeout(this.vdbRead(m, () => m.vdb.transcriptStatus(m.streams[side])), this.t.requestMs, 'The transcript status').catch((e) => {
@@ -3550,6 +3553,20 @@ class Recorder {
       }
     }
     if (r.status?.status === 'stopped') this.transcriptHalted(m, side, r.status);
+  }
+
+  /** Stored lines without the ones said while the side was muted or the call paused. The log has their number, never a word. */
+  withoutMuted(m, side, lines) {
+    const muted = T.saidWhileMuted(m.halts, side, this.t.muteEdgeMs);
+    const { leftOut } = m.stored[side];
+    const before = leftOut.size;
+    const kept = [];
+    for (const l of lines) {
+      if (muted(l)) leftOut.add(l.start);
+      else kept.push(l);
+    }
+    if (leftOut.size > before) this.log('info', 'stored lines from a muted or paused time were left out', { side, lines: leftOut.size - before });
+    return kept;
   }
 
   /** Keeps stored lines the app lacks, as lines that came. How many were new. */
@@ -3742,7 +3759,9 @@ class Recorder {
 
   /** The event with its time, in memory only until writeEvents. */
   keepEvent(m, event) {
-    if (m.dir) m.unwritten.push(JSON.stringify({ ts: Date.now(), ...event }));
+    const e = { ts: Date.now(), ...event };
+    if (['muted', 'paused', 'resumed'].includes(e.t)) m.halts.push(e);
+    if (m.dir) m.unwritten.push(JSON.stringify(e));
   }
 
   /** Writes the events in memory, oldest first. Returns the error that stopped it, or null. */
@@ -6286,13 +6305,20 @@ class Recorder {
       if (!failed && !stored.length && events.some((e) => e && e.t === 'transcript' && e.src === side)) {
         failed = Object.assign(new Error(`VideoDB has none of the lines it sent for ${side}`), { answered: true });
       }
+      const muted = T.saidWhileMuted(events, side, this.t.muteEdgeMs);
+      let leftOut = 0;
       for (const l of stored) {
         const start = Math.max(0, (l.start - startedAt) / 1000);
         if (lines.has(side, l.text, start)) continue;
+        if (muted(l)) {
+          leftOut += 1;
+          continue;
+        }
         lines.add(side, l.text, start);
         if (this.addEvent(eventsFile, { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true }, origin.read) === false) throw new MediaPaused();
         added += 1;
       }
+      if (leftOut) this.log('info', 'stored lines from a muted or paused time were left out', { meetingId: id, side, lines: leftOut });
     }
     if (added) {
       const now = origin.read();

@@ -327,6 +327,33 @@ function recordingOffset(events, startedAtMs, wallSeconds) {
   return Math.max(0, wallSeconds - silent / 1000);
 }
 
+/**
+ * Whether a line VideoDB stored of a side was said while the side was muted or the call paused: a test for { start, end } in
+ * epoch ms. Words said then must not come into the transcript, even if a moment of that sound did reach VideoDB.
+ *
+ * Only a line wholly inside counts. VideoDB times a line up to 0.8 s later than it was said, so one that seems to begin
+ * within edgeMs of the mute may have been said before it, and is kept. A sleep doesn't count: times are not sure around it.
+ */
+function saidWhileMuted(events, side, edgeMs) {
+  const spans = [];
+  let muted = false;
+  let paused = false;
+  let from = null;
+  for (const e of events) {
+    if (!e || !Number.isFinite(e.ts)) continue;
+    if (e.t === 'muted' && e.src === side) muted = Boolean(e.muted);
+    else if (e.t === 'paused' || e.t === 'resumed') paused = e.t === 'paused';
+    else continue;
+    if ((muted || paused) && from === null) from = e.ts;
+    if (!muted && !paused && from !== null) {
+      spans.push([from, e.ts]);
+      from = null;
+    }
+  }
+  if (from !== null) spans.push([from, Infinity]);
+  return (line) => spans.some(([a, b]) => line.start >= a + edgeMs && line.end <= b);
+}
+
 // ---------------------------------------------------------- the call's first seconds
 
 const HEAD_MIN_SEC = 2; // a live transcript that began this soon after the start leaves nothing worth filling
@@ -765,6 +792,7 @@ module.exports = {
   beginsWithCall,
   restarted,
   missedSpans,
+  saidWhileMuted,
   gapLines,
   gapSteps,
   headGap,

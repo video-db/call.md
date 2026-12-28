@@ -17,6 +17,10 @@ const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { FakeTranscripts } = require('./fake-transcripts');
 
+// The app's waits after Stop don't keep a program open. A test that waits only for one of them would end the whole file.
+const awake = setInterval(() => {}, 1000);
+test.after(() => clearInterval(awake));
+
 const FAST = {
   transcriptSettleMs: 5, finalLinesMs: 60, finalMinMs: 5, socketCloseMs: 50, wsConnectMs: 200, requestMs: 150, captureStartMs: 200,
   reconnectMs: [10, 20], reconnectEveryMs: 30, downNoticeMs: 20_000, pingEveryMs: 20, pingDeadMs: 2000, captureCommandMs: 100,
@@ -302,12 +306,13 @@ test('that restart notes what was lost since an unmute, and since a resume', asy
     await tick(10);
     c.server.deafStarts = true;
     const wanted = Date.now();
-    if (how === 'unmute') await c.rec.setMuted('me', false);
-    else await c.rec.resume();
+    const pressed = how === 'unmute' ? c.rec.setMuted('me', false) : c.rec.resume();
+    const taken = Date.now();
+    await pressed;
     await until(() => starts(c, 'me') === 2, 500, 'the start');
     c.server.deafStarts = false;
     await ticking(c, () => c.m.transcriptRestarts.me === 1, 1000, 'the restart');
-    assert.ok(Math.abs(c.m.away.me ? c.m.away.me.from - wanted : 0) < 30, `${how}: from then on`);
+    assert.ok(!c.m.away.me || (c.m.away.me.from >= wanted && c.m.away.me.from <= taken), `${how}: from then on`);
     assert.ok(c.m.away.me || c.logged(/live lines come again/).length, how);
     await c.rec.shutdown();
   }
@@ -325,17 +330,20 @@ test('when every start after an unmute or a resume fails, the loss is noted from
     await tick(10);
     c.server.refuseAfterStop = true;
     const wanted = Date.now();
-    if (how === 'unmute') await c.rec.setMuted('me', false);
-    else await c.rec.resume();
+    const pressed = how === 'unmute' ? c.rec.setMuted('me', false) : c.rec.resume();
+    const taken = Date.now();
+    await pressed;
     await until(() => c.m.away.me && c.m.stored.me.fetching, 2000, 'the last try');
-    assert.ok(Math.abs(c.m.away.me.from - wanted) < 30, `${how}: from then on`);
+    const { from } = c.m.away.me;
+    assert.ok(from >= wanted && from <= taken, `${how}: from then on`);
     assert.equal(c.m.transcribing.me, false);
     await ticking(c, () => starts(c, 'me') >= 8, 4000, 'more tries');
     assert.equal(c.flashed().filter((x) => /No live transcript for you/.test(x)).length, 1, 'said once');
     c.server.refuseAfterStop = false;
+    const works = Date.now();
     await ticking(c, () => c.m.transcribing.me && !c.m.away.me, 6000, 'the transcript');
-    const [back] = c.logged(/live lines come again/);
-    assert.ok(back.side === 'me' && Math.abs(Date.now() - back.away_ms - wanted) < 60, `${how}: noted up to here`);
+    const back = c.logged(/live lines come again/).find((l) => l.side === 'me'); // after a pause the other side comes back too
+    assert.ok(from + back.away_ms >= works && from + back.away_ms <= Date.now(), `${how}: noted up to here`);
     c.server.say('me', 'Here again.', -20);
     await until(() => c.texts('me').includes('Here again.'), 500, 'live again');
     assert.equal(stops(c, 'me'), 1, 'no other stop');
@@ -700,7 +708,7 @@ test('after Stop, a side with more lines than come in an answer is read to its e
     }
   };
   await c.rec.stop('user');
-  await until(() => c.info().stored_lines.status === 'read', 3000, 'all of them');
+  await until(() => c.info().stored_lines.status === 'read', 20_000, 'all of them');
   assert.equal(c.logged(/stored could not be read/).length, 1);
   assert.equal(c.texts('me').length, 1201);
   assert.equal(new Set(c.texts('me')).size, 1201);

@@ -486,6 +486,18 @@ function summary(job) {
   });
 }
 
+/** What the person's own assistant wrote for summary.md: the sections, under the header lines that are there now. */
+function recap(job) {
+  return onCall(job, (c, info) => {
+    if (info.status === 'recording') refuse('The call is still being recorded');
+    const was = textOf(c, 'summary.md');
+    const header = was?.split(/^## /m)[0] ?? md.renderSummaryMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec: info.duration_sec, attendees: info.attendees || [],
+      playerUrl: info.export?.player_url, recordingPending: info.export?.status !== 'ready' }).split(/^## /m)[0];
+    put(c, 'summary.md', `${header.trimEnd()}\n\n${job.text.trim()}\n`, { was });
+    return true;
+  });
+}
+
 /** coach-review.md, from what the folder says now. */
 function review(job) {
   const R = require('./review');
@@ -505,7 +517,7 @@ function sweep(job) {
   return onCall(job, c => { sweepUp(c); return true; });
 }
 
-const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, link, summary, review, sweep };
+const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, link, summary, recap, review, sweep };
 
 /** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
 async function prepare(job) {

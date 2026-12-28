@@ -194,6 +194,40 @@ test('live --since takes 10m, 10 min, 90s or 1h, and means the end of a meeting 
   assert.match(nothing.out, /No transcript was recorded for this meeting\./);
 });
 
+// ------------------------------------------------------------ recap
+
+test('recap saves its sections under the header lines summary.md has now, and removes the file it was given', () => {
+  const data = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.'] });
+  const summary = path.join(dir, 'summary.md'), input = path.join(data, 'recap-input.md');
+  fs.writeFileSync(summary, '# Pricing call\n\n**Recording:** [Watch the recording](https://example.com/v)\n\n## Overview\n\n*Not written yet.*\n');
+  fs.writeFileSync(input, '# An old title\r\n\r\n## Overview\r\n\r\nThey agreed on ten seats.\r\n\r\n## Decisions\r\n- Ten seats\r\n');
+  const r = cli(['recap', '--from', input, '--meeting', 'pricing'], { data });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(fs.readFileSync(summary, 'utf8'), '# Pricing call\n\n**Recording:** [Watch the recording](https://example.com/v)\n\n## Overview\n\nThey agreed on ten seats.\n\n## Decisions\n- Ten seats\n');
+  assert.equal(fs.existsSync(input), false);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['events.jsonl', 'info.json', 'summary.md', 'transcript.md']);
+});
+
+test('recap changes nothing without sections, during the recording, or for a call that is being deleted', () => {
+  const data = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z' });
+  const info = path.join(dir, 'info.json'), before = fs.readFileSync(path.join(dir, 'summary.md'), 'utf8');
+  const refused = (input, words) => {
+    const r = cli(['recap', '--from', '-'], { data, input });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out + r.err, words);
+    assert.equal(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), before);
+  };
+  refused('Only some words.', /no sections/);
+  const saved = fs.readFileSync(info, 'utf8');
+  fs.writeFileSync(info, JSON.stringify({ ...JSON.parse(saved), status: 'recording' }));
+  refused('## Overview\n\nx', /still being recorded/);
+  fs.writeFileSync(info, saved);
+  fs.writeFileSync(path.join(dir, '.callmd-deleting'), '');
+  refused('## Overview\n\nx', /wasn't saved/);
+});
+
 // ------------------------------------------------------------ review --refresh
 
 test('review --refresh leaves a legacy public link without an owner read-only', () => {

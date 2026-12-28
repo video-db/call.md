@@ -72,6 +72,7 @@ const STEPS = {
   state: { before: finished, job: () => ({ name: 'delivery-tokens.json', value: { a: 1 } }) },
   link: { before: finished, job: () => ({ url: 'https://example.com/v' }) },
   summary: { before: finished, job: () => ({ summary: { overview: [{ text: 'We talked about the price.', at: 10 }], keyPoints: [], decisions: [], actionItems: [] } }) },
+  recap: { before: finished, job: () => ({ text: '## Overview\n\nWe talked about the price.' }) },
   review: { before: finished, job: () => ({ options: { now: T0 + 3600e3 } }) },
   sweep: { before: finished, job: () => ({}) },
 };

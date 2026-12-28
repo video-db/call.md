@@ -326,6 +326,7 @@ const steps = call => ({
   state: ['summary.json', 'coach.json', 'actions.json', 'delivery-tokens.json'].map(name => ({ name, value: {} })),
   link: [{ url: 'https://example.com/v' }],
   summary: [{ summary: { overview: 'x', topics: [], decisions: [], actionItems: [], questions: [] } }],
+  recap: [{ text: '## Overview\n\nx' }],
   review: [{ options: {} }],
   row: [{}],
   sweep: [{}],

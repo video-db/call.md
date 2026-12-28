@@ -131,7 +131,7 @@ const DIRECT = {
   'recorder/lib/settings.js': [1, DATA],
   'recorder/lib/tidy.js': [1, DATA],
   'recorder/main.js': [18, DATA],
-  'scripts/callmd.mjs': [1, DATA],
+  'scripts/callmd.mjs': [2, DATA],
   'scripts/install-runtime.mjs': [20, DATA],
   'scripts/lib/common.mjs': [33, DATA],
   'scripts/monitor.mjs': [3, DATA],

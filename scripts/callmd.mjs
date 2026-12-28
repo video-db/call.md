@@ -2,7 +2,7 @@
 // The Call.md CLI: what the skills run. Reads meeting files directly and talks to
 // the running recorder for actions. Plain text output, --json for raw data.
 //
-//   status | start | stop | pause | resume | mute | unmute | extend | live | coach | review | settings
+//   status | start | stop | pause | resume | mute | unmute | extend | live | coach | recap | review | settings
 //   watch | watchers | unwatch | share | unshare | clip | meetings | show | upcoming | invite-note | follow | unfollow
 //   signin | signout | doctor | ensure | path | help
 //
@@ -76,6 +76,7 @@ export const SPEC = {
   extend: {},
   live: { options: { last: 'value', since: 'value', meeting: 'value' }, words: 'the meeting' },
   coach: { options: { meeting: 'value' }, words: 'the meeting' },
+  recap: { options: { meeting: 'value', from: 'value' }, words: 'the meeting' },
   review: { options: { meeting: 'value', 'no-open': 'switch', refresh: 'switch' }, words: 'the meeting' },
   settings: {},
   watch: { options: { prompt: 'value', label: 'value' }, words: 'what to watch for' },
@@ -112,6 +113,7 @@ const EXAMPLES = {
   end: ' 14:10',
   limit: ' 10',
   set: ' upcoming.json',
+  from: ' recap-input.md',
   key: ' -',
   data: ' <folder>',
 };
@@ -440,6 +442,7 @@ const commands = {
         'extend                              Keep going: 30 more minutes past the longest length set in Settings',
         'live [--last N] [--since 10m] [--meeting M]   transcript lines so far',
         'coach [--meeting M]                 talk ratio, pace, questions, monologues',
+        'recap --from FILE|- [--meeting M]   save a recap into summary.md, under its header lines',
         'review [--meeting M] [--no-open] [--refresh]   the call review page; --refresh only updates a page that exists',
         'watch "what to flag" [--label L] | watchers | unwatch ID   live agents',
         'share [--meeting M] [--what recording|transcript|page]',
@@ -712,6 +715,41 @@ const commands = {
 
   async settings() {
     return result(await call('POST', '/settings', {}), 'Opened Call.md Settings on the screen. Changes there save as they are made.');
+  },
+
+  /** The recap skill's text goes into summary.md through the same check as Call.md's own writes: never into another call, or one that is deleted. */
+  async recap() {
+    const { from } = opts;
+    if (from === undefined) return fail('Say which file has the recap: recap --from recap-input.md');
+    const input = from === '-' ? 0 : path.resolve(from);
+    let text;
+    try {
+      text = fs.readFileSync(input, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    } catch (error) {
+      return fail(`Could not read ${from === '-' ? 'the recap from standard input' : from} (${error.code || error.message}).`);
+    }
+    // Its own header lines, if it has any, are dropped: the ones in the file may have changed since.
+    const at = text.search(/^## /m);
+    if (at < 0) return fail('The recap has no sections. Start it with "## Overview".');
+    const id = pickMeeting(meetingQuery());
+    const info = store.readInfo(path.join(paths.meetingDir(dataDir, id), 'info.json'));
+    if (info?.status === 'recording') return fail('That meeting is still being recorded.', { meeting_id: id });
+    const { step } = require('../recorder/lib/call-files.js');
+    let saved = null;
+    try {
+      await Gate.investigate(id);
+      saved = await store.patiently(() => info && info !== store.READ_BUSY && step('recap', { id, source: Gate.look(id), ...Gate.whoIs(info), text: text.slice(at) }));
+    } catch (error) {
+      if (!store.TRANSIENT_IO.has(error.code)) throw error;
+    }
+    if (saved === false) return fail("The recap wasn't saved: that call was deleted, or another call is in its folder now.", { meeting_id: id });
+    if (!saved) return fail("The recap wasn't saved: another program is using the call's files. Try again in a moment.", { meeting_id: id });
+    // The file the recap skill writes has words of the call, and is used once. As with upcoming-input.json, no link decides what goes.
+    if (input && path.basename(input) === 'recap-input.md' && paths.realFolder(path.dirname(input)) === dataDir) {
+      fs.rmSync(paths.userPath(path.join(dataDir, 'recap-input.md')), { force: true });
+    }
+    const file = path.join(paths.meetingDir(dataDir, id), 'summary.md');
+    return print(`Saved: ${file}`, { ok: true, meeting_id: id, file });
   },
 
   async review() {

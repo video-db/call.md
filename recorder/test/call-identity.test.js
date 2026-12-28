@@ -58,7 +58,7 @@ function pair(steady) {
   return { at, one, two, base, fin, aside, swap };
 }
 const jobs = ({ one, base, fin }) => ({
-  event: { event: line(30, 'them', 'Late.') }, fill: { words: [] }, change: { base, next: { ...JSON.parse(base), x: 1 } },
+  event: { event: line(30, 'them', 'Late.') }, fill: { words: [] }, stored: { side: 'them', lines: [{ text: 'Late.', start: T0 + 26000, end: T0 + 30000 }], whole: true, edgeMs: 1500, status: 'read' }, change: { base, next: { ...JSON.parse(base), x: 1 } },
   rename: { title: 'Mine', titleRevision: 'r' }, autoTitle: { was: 'Second', wasSource: 'time', title: 'T', titleRevision: 'r' },
   state: { name: 'summary.json', value: { a: 1 } }, link: { url: 'https://example.com/v' }, summary: { summary: SUMMARY }, review: { options: {} },
   finish: fin, recover: page, row: {}, sweep: {},

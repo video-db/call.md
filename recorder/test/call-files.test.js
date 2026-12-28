@@ -285,11 +285,41 @@ test('Two calls stopped together, and a recovery beside a new call, each keep th
   for (const id of [A, B, C, '2026-01-01-1013-delta', '2026-01-01-1016-epsilon']) assert.equal(at.index().split('](' + id + ')').length, 2, id);
 });
 
+test('Lines VideoDB stored are added once, without those said while muted, and never after the record says that they were read', () => {
+  setup();
+  const muted = (sec, on) => ({ t: 'muted', src: 'them', muted: on, ts: T0 + sec * 1000 });
+  const call = record(A, { events: [line(10, 'me', 'First.'), muted(30, true), muted(40, false)], info: { stored_lines: { status: 'pending' } } });
+  F.step('finish', finishing(call));
+  const texts = () => jsonl(call.text('events.jsonl')).filter(e => e.t === 'transcript').map(e => e.text);
+  const job = { ...call.job, side: 'them', whole: true, edgeMs: 1500, lines: [line(20, 'them', 'Second.'), line(38, 'them', 'Said while muted.'), line(50, 'them', 'Third.')] };
+  assert.deepEqual(F.step('stored', job), { added: 2, leftOut: 1, none: false });
+  assert.equal(call.read().stored_lines.status, 'pending');
+  assert.deepEqual(F.step('stored', { ...job, side: 'me', lines: [], whole: true }), { added: 0, leftOut: 0, none: true }, 'VideoDB lost what it had sent');
+  assert.deepEqual(F.step('stored', { ...job, status: 'read', before: 3 }), { added: 0, leftOut: 1, none: false });
+  assert.deepEqual([call.read().stored_lines.status, call.read().stored_lines.lines], ['read', 3]);
+  assert.deepEqual(F.step('stored', { ...job, lines: [line(55, 'them', 'Too late.')] }), { added: 0 });
+  assert.deepEqual(texts(), ['First.', 'Second.', 'Third.']);
+  assert.deepEqual([...call.text('transcript.md').matchAll(/(First|Second|Third|Said|Too)/g)].map(m => m[0]), ['First', 'Second', 'Third']);
+});
+
+test('Lines nobody can say who spoke stay in the transcript when a later step writes it again', () => {
+  setup();
+  const call = record(A, { events: [line(10, 'me', 'First.'), { ...line(20, null, 'Somebody said this.'), t: 'unnamed', filled: true }] });
+  F.step('finish', finishing(call));
+  assert.match(call.text('transcript.md'), /Unknown speaker:\*\* Somebody said this\./);
+  F.step('event', { ...call.job, event: line(30, 'them', 'Late.') });
+  assert.match(call.text('transcript.md'), /First\.[^]*Unknown speaker:\*\* Somebody said this\.[^]*Late\./);
+  F.step('autoTitle', { ...call.job, title: 'Price talk', was: 'alpha', wasSource: 'time', titleRevision: 'r' });
+  assert.match(call.text('transcript.md'), /# Transcript: Price talk[^]*Somebody said this\.[^]*Late\./);
+  assert.deepEqual(F.takeNotes(), []);
+});
+
 const steps = call => ({
   finish: [{ claim: call.claim, ended: { ended_at: new Date(T0).toISOString(), duration_sec: 1 }, exported: {} }],
   recover: [{ exported: {} }],
   event: [{ event: { t: 'exported' } }, { event: line(30, 'me', 'late') }],
   fill: [{ words: [] }],
+  stored: [{ side: 'me', lines: [line(30, 'me', 'late')], whole: true, edgeMs: 1500 }, { status: 'failed' }],
   change: [{ base: Info.base(call.read()), next: { ...call.read(), x: 1 } }],
   rename: [{ title: 'Other', titleRevision: 'r' }],
   autoTitle: [{ title: 'Other', was: 'alpha', wasSource: 'time' }],

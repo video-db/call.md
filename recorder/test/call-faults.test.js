@@ -64,6 +64,8 @@ const STEPS = {
   'event, another kind': { step: 'event', before: finished, job: () => ({ event: { t: 'exported', ts: T0 } }) },
   fill: { events: [{ t: 'watching', ts: T0 }, line(40, 'me', 'So we start here.')], before: finished,
     job: () => ({ words: ['Hello', 'everyone.', 'Thanks', 'for', 'joining.'].map((word, i) => ({ word, start: 1 + i, end: 1.5 + i })) }) },
+  stored: { info: { stored_lines: { status: 'pending' } }, before: finished,
+    job: () => ({ side: 'them', whole: true, edgeMs: 1500, status: 'read', lines: [line(30, 'them', 'Ten people pay half.'), line(44, 'them', 'See you then.')] }) },
   change: { before: finished, job: call => ({ base: Info.base(call.read()), next: { ...call.read(), label: { video_id: 'v' } } }) },
   rename: { before: finished, job: () => ({ title: 'Mine', titleRevision: 'r', pageEdit: 'p' }) },
   autoTitle: { before: finished, job: () => ({ title: 'Price talk', was: 'alpha', wasSource: 'time', titleRevision: 'r' }) },
@@ -84,7 +86,7 @@ async function once(name, watcher) {
   const plan = typeof STEPS[name] === 'function' ? { job: STEPS[name] } : STEPS[name];
   const at = folders();
   const writes = new CallWrites({ dataDir: at.data, inline: true, timing: { retryMs: 1, waitMs: 3000 } });
-  const call = record(A, { events: plan.events || TALK });
+  const call = record(A, { events: plan.events || TALK, info: plan.info });
   await plan.before?.(writes, call, at);
   const job = { ...call.job, ...plan.job(call) };
   watch = watcher && ((op, file) => file.startsWith(at.root) || file.startsWith(at.data) ? watcher(op, path.basename(file), file) : null);

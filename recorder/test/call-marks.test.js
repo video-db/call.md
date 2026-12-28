@@ -384,6 +384,31 @@ test('A log that lost a Mute while nobody can tell whose folder it is doesn\'t g
   assert.deepEqual(texts(store.readJsonLines(file)), ['Before.', 'Still said.']);
 });
 
+test('A disk that takes only a part of the marks without an error: the rest is written too, or the file doesn\'t count as kept', async (t) => {
+  const { open } = fs.promises;
+  let room = Infinity;
+  const partly = () => t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await open(...args), write = handle.write.bind(handle);
+    handle.write = async (buffer, from, length, place) => {
+      const bytes = Math.min(300, length, room);
+      room -= bytes;
+      return bytes ? write(buffer, from, bytes, place) : { bytesWritten: 0, buffer };
+    };
+    return handle;
+  });
+  const slow = await leftCall();
+  partly();
+  await slow.write();
+  t.mock.restoreAll();
+  assert.equal(comesBack(slow.call), true);
+  const full = await leftCall();
+  partly();
+  room = 300;
+  await assert.rejects(full.write(), { code: 'ENOSPC' });
+  t.mock.restoreAll();
+  assert.equal(comesBack(full.call), false);
+});
+
 for (const how of ['the disk is full for some more tries', 'the live thread ends']) {
   test(`A Mute whose line was cut short, then ${how}: it is in the log once, and nothing from the muted time comes in later`, async (t) => {
     const { rec, m, flags, logs, writes } = await setup(t, { timing: { eventRetryMs: 30 } });

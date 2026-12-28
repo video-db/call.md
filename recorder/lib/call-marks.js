@@ -53,7 +53,12 @@ async function patiently(run) {
 async function put(file, flag, text) {
   const handle = await patiently(() => fs.promises.open(file, flag, 0o600));
   try {
-    await handle.write(Buffer.from(text.padEnd(ROOM)), 0, undefined, 0);
+    const bytes = Buffer.from(text.padEnd(ROOM));
+    for (let at = 0; at < bytes.length;) { // a disk that fills up can take a part of it without an error
+      const { bytesWritten } = await handle.write(bytes, at, bytes.length - at, at);
+      if (!bytesWritten) throw Object.assign(new Error('No room for the marks of the call'), { code: 'ENOSPC' });
+      at += bytesWritten;
+    }
     await handle.sync();
   } finally { await handle.close(); }
 }

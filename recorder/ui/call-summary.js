@@ -120,9 +120,66 @@
       else { pane.append(el('p', '', line)); ul = null; }
     }
   }
+  // What a paid account gets. app.css has the widths these words need.
+  const UPGRADE_LABEL = { long: 'Record more calls and get speaker names', short: 'Record more calls' };
+  const UPGRADE_LABEL_NO_NAMES = { long: UPGRADE_LABEL.short, short: UPGRADE_LABEL.short }; // Speaker names is off in Settings
+  const upgradeInfo = (minTopup, names = true) => `A free account becomes paid with its first top-up${Number(minTopup) > 0 ? `, from $${Number(minTopup)}` : ''}. The free recording limit then ends${names ? ', and new calls name speakers when their names come up' : ''}.`;
+  /** The strip shows on a summary the Free plan's smaller model wrote, while main says the account is free (state.upgrade). */
+  const upgradeShows = (model, state) => Boolean(state && state.upgrade === true && model && model.summaryData && model.summaryData.plan === 'free' && summaryState(model).kind === 'ready');
+  /** On the page only: never in summaryData, so no copy, file, shared page or assistant has it. */
+  function upgradeStrip(ctx) {
+    const { el, button, S } = ctx, box = el('div', 'upgrade'), row = el('div', 'allow-row upgrade-row'), label = el('span', 'allow-text'), acts = el('span', 'upgrade-acts');
+    const names = S.state.speakerNames !== false, words = names ? UPGRADE_LABEL : UPGRADE_LABEL_NO_NAMES;
+    if (!names) box.classList.add('no-names'); // tells updateUpgrade which words it has
+    box.id = 'upgrade'; row.setAttribute('role', 'note'); row.setAttribute('aria-label', 'What a paid account gets');
+    label.append(el('span', 'long', words.long), el('span', 'short', words.short), ctx.infoMark(upgradeInfo(S.model.summaryData.min_topup, names)));
+    const go = button('Upgrade', 'button tonal small', () => ctx.action({ type: 'upgrade' })); go.id = 'upgrade-go'; go.setAttribute('aria-label', 'Upgrade, opens billing in your browser');
+    const hide = button('', 'icon-button tipped upgrade-hide', () => {
+      S.state.upgrade = false; takeAway(ctx, box); // at once; main keeps it for 30 days
+      ctx.action({ type: 'upgrade-hide' });
+    });
+    hide.id = 'upgrade-hide'; hide.dataset.tip = 'Hide for 30 days'; hide.setAttribute('aria-label', 'Hide for 30 days'); hide.append(ctx.icon('x'));
+    acts.append(go, hide); row.append(label, acts); box.append(row);
+    return box;
+  }
+  /** Focus inside the strip goes to the Summary tab, never to the top of the window. */
+  function takeAway({ doc }, box) {
+    const held = box.contains(doc.activeElement), tab = doc.getElementById('tab-Summary');
+    box.remove();
+    if (held && tab) tab.focus({ preventScroll: true });
+  }
+  /** Tells main what is on the page, for its events and the plan, once for each. Nothing while the window is hidden. */
+  function sayShown(ctx, prompt) {
+    const { doc, S } = ctx, data = S.model.summaryData, key = `${S.selected}:${prompt}`;
+    if (!data || data.model !== 'basic' || !S.selected || (S.summaryShown ??= new Set()).has(key)) return;
+    if (doc.hidden) {
+      if (!S.shownWaits) { S.shownWaits = true; doc.addEventListener('visibilitychange', () => { S.shownWaits = false; updateUpgrade(ctx); }, { once: true }); }
+      return;
+    }
+    S.summaryShown.add(key);
+    ctx.invoke({ type: 'summary-shown', id: S.selected, prompt }).catch(() => {});
+  }
+  /** After a state from main: the strip arrives below the read line, or goes, without drawing the summary again. */
+  function updateUpgrade(ctx) {
+    const { doc, S } = ctx, pane = doc.getElementById('tab-content'), read = pane && pane.querySelector('.read');
+    if (S.view !== 'call' || S.tab !== 'Summary' || !read || !S.model) return;
+    const strip = doc.getElementById('upgrade'), shows = upgradeShows(S.model, S.state);
+    if (strip && !shows) takeAway(ctx, strip);
+    if (strip && shows && strip.classList.contains('no-names') !== (S.state.speakerNames === false)) { // the setting changed under it: its words too
+      const at = strip.contains(doc.activeElement) ? doc.activeElement : null, box = upgradeStrip(ctx);
+      strip.after(box); strip.remove();
+      if (at) (at.id ? doc.getElementById(at.id) : box.querySelector('.info')).focus({ preventScroll: true });
+    }
+    if (!strip && shows) { const box = upgradeStrip(ctx); box.classList.add('arrives'); read.after(box); }
+    if (summaryState(S.model).kind === 'ready') sayShown(ctx, shows);
+  }
+
   function render(ctx, pane) {
     const { el, button, S } = ctx, s = summaryState(S.model);
     if (s.kind === 'ready' || s.kind === 'markdown') pane.append(el('div', 'read', `Summary · ${readingMinutes(s)} min read`));
+    const upgrade = upgradeShows(S.model, S.state);
+    if (upgrade) pane.append(upgradeStrip(ctx));
+    if (s.kind === 'ready') sayShown(ctx, upgrade);
     if (s.kind === 'ready') structured(ctx, pane, s.data);
     else if (s.kind === 'markdown') markdown(ctx, pane, s.markdown);
     else if (s.kind === 'pending') ctx.skeleton(pane, [90, 70, 80]); // a shimmer where the summary will be
@@ -133,7 +190,7 @@
     }
   }
 
-  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render };
+  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render, updateUpgrade, upgradeShows, upgradeInfo, UPGRADE_LABEL, UPGRADE_LABEL_NO_NAMES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).summary = api;
 })(typeof window !== 'undefined' ? window : null);

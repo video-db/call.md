@@ -76,6 +76,7 @@ const AI_TIP_MIN_WORDS = 60; // and only when enough was said in the last five m
 const AI_TIP_TIMEOUT_MS = 30_000; // a tip that takes longer is no longer timely
 const AI_TIP_BACKOFF_MS = 300_000; // after a failed call, wait five minutes
 const AI_REVIEW_TIMEOUT_MS = 180_000;
+const SMALLER_MODEL = 'basic'; // writes when VideoDB refuses the larger one
 /** The summary from the person's Claude Code (lib/claude-direct.js): { ok, text } or { ok: false, reason }. */
 function claudeText(prompt, log, canSend) {
   const agent = claudeDirect.agentFor();
@@ -420,7 +421,7 @@ function passingStartError(error) {
   if (error.code === 'timeout') return true;
   // A stop that reached the start is a Stop, never a failure to try again.
   if (error.code === 'cancelled' || error.code === 'CAPTURE_INTERRUPTED' || /CAPTURE_INTERRUPTED/.test(String(error.message || ''))) return false;
-  if (typeof error.code === 'string' && /^(permission_needed|cancelled|insufficient_credit)$/.test(error.code)) return false;
+  if (typeof error.code === 'string' && /^(permission_needed|cancelled|insufficient_credit|usage_limit_reached)$/.test(error.code)) return false;
   const status = Number((error.response && error.response.status) || error.status) || 0;
   if (status) return status >= 500 && status < 600;
   const message = String(error.message || error);
@@ -2815,9 +2816,13 @@ class Recorder {
   }
 
   blockAccount(info) {
+    const { plan } = info;
+    // The Free plan's limit on something other than recordings, or met during one: nothing here stops recording.
+    if (plan && (this.m || plan.action !== 'capture_session')) return { ok: false, ...info };
     this.account = { ...info, at: new Date().toISOString() };
     const m = this.m;
-    if (!m) this.track('callmd_recording_start_failed', { error_code: 'insufficient_credit' });
+    if (!m) this.track('callmd_recording_start_failed', { error_code: plan ? 'free_limit' : 'insufficient_credit' });
+    if (plan) this.track('callmd_upgrade_prompt_shown', { place: 'recordings' }); // the card, the notification and the bar: one refused start
     if (m && m.dir) this.append(m, { t: 'account', status: info.status, console_url: info.console_url, message: info.message });
     if (!m) this.status = 'idle';
     this.publish();
@@ -2827,8 +2832,11 @@ class Recorder {
     }
     this.d.notify({
       title: 'Call.md',
-      body: 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.',
-      onClick: () => this.d.openExternal(info.console_url),
+      body: plan ? credits.planLimitText(plan) : 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.',
+      onClick: () => {
+        if (plan) this.d.upgradeClicked?.();
+        this.d.openExternal(info.console_url);
+      },
     });
     return { ok: false, ...this.account };
   }
@@ -2861,6 +2869,13 @@ class Recorder {
       const vdb = await this.client();
       if (!vdb) return { ok: true };
       try {
+        const used = this.account?.plan;
+        if (used) {
+          // The balance says nothing about this one. A plan that can't be read lets the start ask VideoDB itself.
+          const plan = await this.readPlan(vdb).catch(() => null);
+          if (account !== this.balanceAccount) return { ok: true, checked: false };
+          if (plan?.limited && plan.recordings?.remaining === 0) return { ok: false, console_url: this.billingUrl(), plan: used };
+        }
         const usage = await withTimeout(this.readClient(vdb, (client) => client.usage()), CREDIT_CHECK_MS, 'The credit check');
         if (account !== this.balanceAccount) return { ok: true, checked: false };
         this.noteBalance(usage);
@@ -2914,6 +2929,48 @@ class Recorder {
     const balance = credits.balanceOf(usage);
     this.balance = Number.isFinite(balance) ? { balance, currency: credits.currencyOf(usage) } : null;
     this.balanceTried = Date.now();
+  }
+
+  /** The account's plan from VideoDB, or null when signed out. */
+  async readPlan(client) {
+    const vdb = client || await this.client();
+    if (!vdb) return null;
+    return withTimeout(this.readClient(vdb, (c) => c.plan()), CREDIT_CHECK_MS, 'The plan check');
+  }
+
+  /**
+   * The summary's and the coach's text. A free account may not use the larger model, so when VideoDB refuses the model
+   * itself, the same prompt goes once to the smaller one. Every other failure is the caller's, as it is. The larger one is
+   * asked first every time: a refusal costs nothing, and someone who has just paid gets it with the next text.
+   * A sign-in renewed meanwhile gets each request one more try with the new token. A reply lost while waiting for it
+   * is written, and paid for, a second time; never a third.
+   * goOn: whether the text is still wanted before another request. Resolves { raw, model, refused }, or null when it isn't.
+   */
+  async writeText(vdb, collectionId, prompt, { model, ...options }, goOn, what) {
+    const unwanted = Symbol('unwanted');
+    const account = this.balanceAccount;
+    const ask = (name) => {
+      let expired = null;
+      return this.readClient(vdb, async (client) => {
+        if (expired && !await goOn()) return unwanted;
+        // Signed in as someone else meanwhile: this call's text is not sent to that account.
+        if (expired && account !== this.balanceAccount) throw expired;
+        vdb = client;
+        return withTimeout(client.generateText(collectionId, prompt, { ...options, model: name }), AI_REVIEW_TIMEOUT_MS, what);
+      }, (error) => { expired = error; });
+    };
+    let refused = null;
+    try {
+      const raw = await ask(model);
+      return raw === unwanted ? null : { raw, model, refused };
+    } catch (error) {
+      refused = credits.asModelRefusal(error);
+      if (!refused) throw error;
+      this.log('info', 'VideoDB refused the larger model; the smaller one writes', { free: refused.free });
+    }
+    if (!await goOn()) return null;
+    const raw = await ask(SMALLER_MODEL);
+    return raw === unwanted ? null : { raw, model: SMALLER_MODEL, refused };
   }
 
   /**
@@ -7622,7 +7679,8 @@ class Recorder {
         return done;
       })
       .catch((error) => {
-        if (credits.asInsufficientCredit(error)) people.asks = SP.NAME_MAX_ASKS;
+        // A refused model stays refused for this call. The smaller one gets names wrong, and "Speaker A" is better than a wrong name.
+        if (credits.asInsufficientCredit(error) || credits.asModelRefusal(error)) people.asks = SP.NAME_MAX_ASKS;
         this.log('warn', 'speaker names failed', { error: String(error) });
         return [];
       })
@@ -7718,9 +7776,10 @@ class Recorder {
         return tip;
       })
       .catch((error) => {
-        if (credits.asInsufficientCredit(error)) {
+        const blocked = credits.asInsufficientCredit(error);
+        if (blocked) {
           ai.off = true;
-          if (!ai.creditsTold && this.m === m && !m.stopping) {
+          if (!blocked.plan && !ai.creditsTold && this.m === m && !m.stopping) {
             ai.creditsTold = true;
             this.notice(m, 'warn', 'AI coach tips are off: the VideoDB credits ran out.');
             this.d.ui.flash({ kind: 'hint', tag: 'Coach', text: 'Coach tips are off: out of credits.', ms: 9000 });
@@ -7994,6 +8053,7 @@ class Recorder {
         // The calendar meeting's title only, as untrusted data; never its invitees.
         const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: settings.summary_language });
         let summary = null;
+        let written = null;
         let engine = 'videodb';
         const chosen = summaryEngines.engineOf(settings);
         if (chosen === 'claude' || chosen === 'codex') {
@@ -8025,14 +8085,14 @@ class Recorder {
           const stop = stopped();
           if (stop) return saveState(stop);
           if (!vdb) return saveState({ status: 'failed', ...fallback, reason: 'signin', message: this.credentialMessage('Sign in to VideoDB to write the summary.') });
-          const raw = await withTimeout(vdb.generateText(info.collection_id, promptText, {
+          written = await this.writeText(vdb, info.collection_id, promptText, {
             guard: () => { if (!writable()) throw new MediaPaused(); },
             model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
-          }), AI_REVIEW_TIMEOUT_MS, 'The summary');
+          }, async () => await guard.waitForCapture() && !stopped(), 'The summary');
           if (!await guard.waitForCapture()) return null;
           const after = stopped();
           if (after) return saveState(after);
-          summary = SUMMARY.parseSummary(raw, sources);
+          summary = SUMMARY.parseSummary(written?.raw, sources);
         }
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
         return commit(latest => {
@@ -8049,10 +8109,14 @@ class Recorder {
           if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
           if (store.writeFileAtomic(markdownFile, merged, undefined, { capture: guard.read }) === false) return null;
           // Once Markdown is committed only its JSON state needs retrying.
-          return saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
+          const model = engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : written.model;
+          // On the Free plan when it was written: the smaller model, and what a top-up takes when VideoDB said.
+          const free = written?.refused?.free ? { plan: 'free', ...(written.refused.minTopup ? { min_topup: written.refused.minTopup } : {}) } : {};
+          return saveState({ status: 'ready', engine, ...fallback, model, ...free, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
         });
       } catch (error) {
-        const credit = credits.asInsufficientCredit(error, this.billingUrl());
+        const blocked = credits.asInsufficientCredit(error, this.billingUrl());
+        const credit = blocked && !blocked.plan;
         this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
         return saveState({ status: 'failed', ...fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
       }
@@ -8101,24 +8165,25 @@ class Recorder {
         if (!model) return null;
         const prompt = AI.reviewPrompt(model, AI.coachPromptFrom(settings));
         if (!await guard.waitForCapture()) return null;
-        const raw = await withTimeout(
-          vdb.generateText(info.collection_id, prompt, {
-            guard: () => { if (!writable()) throw new MediaPaused(); },
-            model: AI.REVIEW_MODEL, json: true, maxTokens: AI.REVIEW_MAX_TOKENS, temperature: 0.4,
-          }),
-          AI_REVIEW_TIMEOUT_MS,
-          'The coach'
-        );
+        const written = await this.writeText(vdb, info.collection_id, prompt, {
+          guard: () => { if (!writable()) throw new MediaPaused(); },
+          model: AI.REVIEW_MODEL, json: true, maxTokens: AI.REVIEW_MAX_TOKENS, temperature: 0.4,
+        }, async () => await guard.waitForCapture() && !this.closed && !this.quitting, 'The coach');
         if (!await guard.waitForCapture()) return null;
-        const review = AI.parseCoachReview(raw);
+        if (!written) {
+          await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+          return null;
+        }
+        const review = AI.parseCoachReview(written.raw);
         if (!review) throw new Error('The coach replied in a shape Call.md could not read.');
-        const saved = await saveState({ status: 'ready', at: Date.now(), model: AI.REVIEW_MODEL, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
+        const saved = await saveState({ status: 'ready', at: Date.now(), model: written.model, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
         if (saved?.review !== review) return null;
         if (review.partial) this.log('warn', 'the coach review was cut off at the length limit; what arrived whole is kept', { meetingId });
         this.log('info', 'coach review written', { meetingId, partial: Boolean(review.partial) });
       } catch (error) {
         if (!await guard.waitForCapture()) return null;
-        const credit = credits.asInsufficientCredit(error, this.billingUrl());
+        const blocked = credits.asInsufficientCredit(error, this.billingUrl());
+        const credit = blocked && !blocked.plan ? blocked : null;
         await saveState({
           status: 'failed',
           at: Date.now(),

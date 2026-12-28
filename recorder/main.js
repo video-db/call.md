@@ -79,7 +79,7 @@ const localMcp = require('./lib/local-mcp');
 const codexMcp = require('./lib/codex-mcp');
 const { trayPngs, appIco } = require('./lib/icons');
 const { LANGUAGES } = require('./lib/languages');
-const { BILLING_URL, creditFoot } = require('./lib/credits');
+const { BILLING_URL, creditFoot, isBlocked } = require('./lib/credits');
 const { SERVERS } = require('./lib/release');
 const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
@@ -113,6 +113,7 @@ const SS = require('./lib/screen-share');
 const meetingsJob = require('./lib/meetings-job');
 const Tips = require('./lib/tips');
 const agentSkills = require('./lib/agent-skills');
+const { createUpgrade } = require('./lib/upgrade');
 const summaryEngines = require('./lib/summary-engines');
 const features = require('./lib/features');
 const meetingsSync = require('./lib/meetings-sync');
@@ -1429,7 +1430,7 @@ function onRecorderState(snap) {
   // Out of credits before a recording: the question says why and opens billing. (During one, the recorder says so itself.)
   // forgetCredits can publish again before this older snapshot finishes.
   const account = lastSignedIn ? recorder.account : null;
-  if (account && !lastAccount && status === 'idle') setPill('credits', Q.creditsPill());
+  if (account && !lastAccount && status === 'idle') setPill('credits', Q.creditsPill({ plan: account.plan }));
   if ((!account && lastAccount) || (status !== 'idle' && questions.get('credits'))) setPill('credits', null);
   lastAccount = account;
 }
@@ -1771,6 +1772,7 @@ function pushState(popOutAt) {
     running: recorder.status === 'recording',
     held: recorder.heldMessage(), // a message that stays for as long as it is so
     blocked: Boolean(recorder.account),
+    freeUsed: Boolean(recorder.account?.plan), // blocked by the Free plan's recordings, not by the credit
     signedIn: auth.status().signedIn,
     captions: getSettings().captions !== false,
     txHeight: (getSettings().transcript || {}).height || null, // the live transcript's height, as last resized (widget.js)
@@ -2310,7 +2312,7 @@ async function act(promise, what) {
   try {
     const r = await promise;
     // "Turn on the microphone or the computer audio" is about the next recording's switches: it shares their note's slot, so turning one on clears it.
-    if (r && r.ok === false && r.message && !/^Nothing is recording/.test(r.message) && r.status !== 'insufficient_credit') flash({ kind: 'hint', text: r.message, ms: 8000, ...(r.status === 'nothing' ? { slot: 'next-recording' } : {}) });
+    if (r && r.ok === false && r.message && !/^Nothing is recording/.test(r.message) && !isBlocked(r)) flash({ kind: 'hint', text: r.message, ms: 8000, ...(r.status === 'nothing' ? { slot: 'next-recording' } : {}) });
     return r;
   } catch (error) {
     report(error);
@@ -2333,7 +2335,7 @@ async function askMicrophoneFirst() {
 
 function startRecording(opts) {
   const r = recorder.start(opts);
-  if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') {
+  if (r && r.ok === false && r.message && !isBlocked(r)) {
     // A longer line, so it stays longer. As a notification it is the same words, without the tag.
     const how = recorder.fileUnlisted() ? { ...(widgetShown() ? { tag: 'Recording' } : {}), ms: 12_000 } : { ms: 9000 };
     flash({ kind: 'hint', text: r.message, ...how });
@@ -2400,9 +2402,10 @@ function startWaiting() {
 
 /**
  * Out of credits: the balance is checked again first (credits may have been
- * added since); the billing page opens only if it is still empty.
+ * added since); the billing page opens only if it is still empty, and only for a press: a call that would be
+ * recorded by itself gets the notification alone, as when VideoDB refuses the start.
  */
-async function creditsBack() {
+async function creditsBack(source) {
   let r = null;
   if (typeof recorder.recheckCredits === 'function') {
     try {
@@ -2415,9 +2418,16 @@ async function creditsBack() {
     setPill('credits', null);
     return true;
   }
+  if (source === 'call-detected') {
+    log('info', 'a detected call was not recorded automatically: it needs an upgrade or credit');
+    if (recorder.account && !recorder.m && recorder.status === 'idle') recorder.blockAccount(recorder.account); // else a start began meanwhile: it is that one's to say
+    return false;
+  }
   const url = (r && r.console_url) || (recorder.account && recorder.account.console_url) || BILLING_URL;
+  if (r?.plan && source === 'widget') upgrade.clicked('recordings'); // the bar's own button says Upgrade then
   openWeb(url, BILLING_URL);
-  flash({ kind: 'hint', tag: 'Credits', text: 'Still out of credits. Add them on the billing page, then record.', ms: 10000 });
+  const text = r?.plan ? 'Still on a free account. Upgrade on the billing page, then record.' : 'Still out of credits. Add them on the billing page, then record.';
+  flash({ kind: 'hint', tag: r?.plan ? 'Upgrade' : 'Credits', text, ms: 10000 });
   return false;
 }
 
@@ -2465,7 +2475,7 @@ async function recordActionNow(source, extra = {}) {
     startSignIn({ from: 'record_button' });
     return 'signin';
   }
-  if (recorder.account && !recorder.m && !(await creditsBack())) return 'billing';
+  if (recorder.account && !recorder.m && !(await creditsBack(source))) return 'billing';
   trackPermissions();
   // Recording while a reminder asks: it is that meeting.
   const reminder = questions.get('reminder');
@@ -2698,6 +2708,7 @@ function onPillAction(id, slot, intent) {
     if (result.ok) startSignIn({ from: 'controls' });
     else flash({ kind: 'hint', text: result.message });
   } else if (id === 'billing') {
+    if (recorder.account?.plan) upgrade.clicked('recordings');
     openWeb((recorder.account && recorder.account.console_url) || BILLING_URL, BILLING_URL);
     setPill('credits', null);
   } else if (id === 'signin-reopen') {
@@ -2739,6 +2750,7 @@ function menuState() {
     signingIn: Boolean(auth.pending),
     email: account.email || null,
     outOfCredits: Boolean(snap.account),
+    freeUsed: Boolean(snap.account?.plan), // the free account's recordings, not the credit
     widgetVisible: !widgetGate?.failed && settings.widget.visible !== false,
     captions: settings.captions !== false,
     hasFinishedMeeting: Boolean(recorder.latestFinishedMeetingId()),
@@ -3049,6 +3061,7 @@ const menuAction = (source) => ({
   updates: () => { openSettings({ tab: 'account' }); return checkForUpdates(); },
   diagnostics: () => exportDiagnostics({ from: 'menu' }),
   credits: () => openWeb(menuState().creditsUrl, BILLING_URL),
+  upgrade: () => { upgrade.clicked('recordings'); menuAction(source).credits(); },
   signin: () => startSignIn({ from: 'menu' }),
   'signin-reopen': () => startSignIn({ from: 'menu' }),
   'signin-cancel': () => cancelSignIn(),
@@ -4128,6 +4141,16 @@ function meetingsAbleIds() {
   const list = meetingsJob.assistants();
   return localIds().filter((id) => list.some((a) => a.id === id && a.found && a.allowed) && localCard(id).state === 'ready');
 }
+
+// The strip above a free account's summary on the call's page (lib/upgrade.js).
+const upgrade = createUpgrade({
+  settings: getSettings,
+  save: (upgrade_prompt) => setSettings({ upgrade_prompt }),
+  user: () => { const s = auth ? auth.status() : {}; return s.signedIn ? s.userId || '' : null; },
+  readPlan: () => recorder.readPlan(),
+  track,
+});
+
 /**
  * One question about one call, answered by the person's Codex in that call's folder, read only (lib/acp.js). The
  * answer streams to the page as { type: 'ask-here', token, phase: 'start' | 'text' | 'reset' | 'end', text?, meta?, state? }
@@ -4482,6 +4505,8 @@ async function appState() {
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
     // The sidebar foot's balance: the last one read, never waited for (lib/recorder.js creditBalance); null hides it.
     credit: signed.signedIn && recorder ? creditFoot(recorder.creditBalance(() => appWindow && appWindow.refresh())) : null,
+    upgrade: Boolean(recorder) && upgrade.state(() => appWindow && appWindow.refresh()), // whether that strip may show
+    speakerNames: getSettings().speaker_names !== false, // off: the strip promises none
     updates: updateView(),
     tip: windowTip, // the tip at the foot of the sidebar ({ id, title, line, actions }), or null
   };
@@ -4686,6 +4711,13 @@ async function appAction(msg) {
       return { ok: true };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
+    case 'summary-shown': {
+      const dir = appData.callDir(DATA, msg.id);
+      if (dir && upgrade.shown(msg.id, store.readJson(path.join(dir, 'summary.json'), null), msg.prompt === true)) appWindow?.refresh();
+      return { ok: true };
+    }
+    case 'upgrade': upgrade.clicked('summary'); menuAction('app').credits(); break;
+    case 'upgrade-hide': upgrade.hide(); break;
     case 'retry-summary': {
       // Try again on a failed summary: the one place in the window that may spend credit, and only when asked.
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
@@ -5203,6 +5235,7 @@ function saveFromSettings(patch, { fromThemeToggle = false } = {}) {
   if (hotkeys && Object.keys(hotkeys).some(name => hotkeys[name] !== before.hotkeys[name])) warning = changeHotkeys(hotkeys, before.hotkeys);
   if ('controls_in_screen_share' in rest) applyContentProtection();
   if ('appearance' in rest) applyAppearance();
+  if ('speaker_names' in rest && rest.speaker_names !== before.speaker_names) appWindow?.refresh(); // the Upgrade strip's words
   if ('dnd_until' in rest && dndActive()) dropCard(() => true); // paused: the cards showing go too
   if (rest.show_tips === false || ('dnd_until' in rest && dndActive())) tipsOff(); // and the tips
   if ((rest.show_tips === true || ('dnd_until' in rest && !dndActive())) && recorder && recorder.status === 'idle') whatsNewSoon(800);
@@ -7740,6 +7773,7 @@ async function boot() {
     },
     notify: recorderNotify,
     track: trackFromRecorder,
+    upgradeClicked: () => upgrade.clicked('recordings'), // in the notification
     openExternal: (url) => openWeb(url, BILLING_URL),
     openReview: openCall,
     openNativeCall: (id, opts) => appWindow?.open(id, opts),

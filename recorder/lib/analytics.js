@@ -51,7 +51,9 @@ const SETTINGS_PAGES = ['settings_general', 'settings_coach', 'settings_assistan
 const SETUP_PAGES = ['setup_welcome', 'setup_connect', 'setup_permissions', 'setup_reopen', 'setup_ai', 'setup_ready', 'setup_almost_ready'];
 const APP_PAGES = ['calls', 'call', 'connect', 'settings', 'home', 'whats-new'];
 const START_SOURCES = ['widget', 'hotkey', 'app', 'menu', 'tray', 'dock', 'call_card', 'call_detected', 'reminder', 'coming_up', 'setup', 'cli', 'codex', 'other'];
-const START_ERRORS = ['permission_needed', 'insufficient_credit', 'disk', 'auth', 'network', 'microphone', 'system_audio', 'session_restart', 'videodb_refused', 'not_installed', 'other'];
+const START_ERRORS = ['permission_needed', 'insufficient_credit', 'free_limit', 'disk', 'auth', 'network', 'microphone', 'system_audio', 'session_restart', 'videodb_refused', 'not_installed', 'other'];
+// 'recordings' is clicked where the button says Upgrade; Record pressed again opens billing too, without a click.
+const UPGRADE_PLACES = ['summary', 'recordings']; // above a summary, or where a free account's recordings are used up
 const STOP_REASONS = ['user', 'ended', 'call_ended', 'quit', 'limit', 'idle', 'slept', 'failed', 'other'];
 const FAIL_REASONS = ['capture_stopped', 'timeout', 'failed', 'no_audio', 'mix_failed', 'file_failed', 'file_missing', 'delivery_failed', 'interrupted', 'other'];
 const SETUP_ACTIONS = ['welcome_sign_in', 'sign_in', 'open_again', 'cancel', 'allow_mic', 'allow_screen', 'open_mic_settings', 'open_screen_settings', 'reopen', 'record', 'ai_connect', 'ai_skip', 'ai_done', 'done', 'close'];
@@ -108,6 +110,9 @@ const EVENTS = Object.freeze({
   callmd_recording_ready: { first: bool, delivery: oneOf('file', 'mix', 'export'), minutes_to_ready: count },
   callmd_recording_failed: { stage: oneOf('capture', 'save', 'delivery', 'export'), error_code: oneOf(...FAIL_REASONS) },
   callmd_summary_finished: { status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'disabled', 'existing', 'credits', 'signin', 'interrupted', 'error'), custom_prompt: bool },
+  callmd_summary_basic_shown: {},
+  callmd_upgrade_prompt_shown: { place: oneOf(...UPGRADE_PLACES) },
+  callmd_upgrade_clicked: { place: oneOf(...UPGRADE_PLACES) },
   callmd_tip_shown: { tip_id: oneOf(...TIP_IDS), surface: oneOf('idle', 'call', 'after', 'window', 'bar') },
   callmd_tip_used: { tip_id: oneOf(...TIP_IDS) },
   callmd_tip_closed: { tip_id: oneOf(...TIP_IDS) },

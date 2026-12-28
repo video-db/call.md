@@ -9,6 +9,7 @@ const path = require('path');
 
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
+const { InvalidRequestError } = require('videodb');
 const { BILLING_URL } = require('../lib/credits');
 const { CAPTURE_UP_NOTICE } = require('../lib/mix');
 const P = require('../lib/paths');
@@ -240,6 +241,54 @@ test('no credits: nothing starts and the Add credits link is shown', async () =>
   assert.deepEqual(ctx.opened, [BILLING_URL]);
   const state = store.readJson(path.join(ctx.dataDir, 'state.json'));
   assert.equal(state.account.action_required, 'add_credits');
+  await ctx.rec.shutdown();
+});
+
+/** VideoDB's answer to a free account whose recordings are used up, as the SDK gives it. */
+const recordingsUsed = (limit = 4) => new InvalidRequestError({ status: 429, statusText: 'TOO MANY REQUESTS', data: {
+  success: false, error_code: 'usage_limit_reached', min_topup: 5,
+  message: `Your free plan includes ${limit} recordings, and they are used up. Add credits (from $5) to keep going: https://console.example/billing`,
+  data: { action: 'capture_session', window: 'total', limit, resets_at: null, billing_url: 'https://console.example/billing' },
+} });
+
+test('a free account with its recordings used up: the reason is the plan, never the credit', async () => {
+  const sent = [];
+  const ctx = setup({ sdkOverrides: { createError: recordingsUsed() } });
+  ctx.rec.d.track = (...e) => sent.push(e);
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  const { status, plan, action_required, console_url } = ctx.rec.account;
+  assert.deepEqual({ status, plan, action_required, console_url }, { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 }, action_required: 'upgrade', console_url: BILLING_URL });
+  assert.deepEqual(ctx.notes.map((n) => n.body), ['Free accounts include 4 recordings. Upgrade to record more.']);
+  assert.doesNotMatch(JSON.stringify(ctx.rec.account.message), /out of|credit/i);
+  assert.deepEqual(sent.filter(([e]) => /upgrade|start_failed/.test(e)), [['callmd_recording_start_failed', { error_code: 'free_limit' }], ['callmd_upgrade_prompt_shown', { place: 'recordings' }]]);
+  let clicks = 0;
+  ctx.rec.d.upgradeClicked = () => { clicks++; };
+  ctx.notes[0].onClick();
+  assert.deepEqual([clicks, ctx.opened], [1, [BILLING_URL]]);
+
+  // Pressed again: still on the free plan opens billing, though there is credit; upgraded, or a plan that can't be read, records.
+  const plan2 = async () => ctx.rec.recheckCredits();
+  const answers = [
+    [{ limited: true, actions: { captureSession: { total: { limit: 4, remaining: 0 } } } }, false],
+    [{ limited: false, actions: {} }, true],
+  ];
+  const real = ctx.rec.client.bind(ctx.rec);
+  let answer = null;
+  ctx.rec.client = async () => {
+    const vdb = await real();
+    vdb.conn.vhttp = { get: async (parts) => { assert.deepEqual(parts, ['billing', 'usage_limits']); if (!answer) throw new Error('offline'); return { data: answer }; } };
+    return vdb;
+  };
+  for (const [data, ok] of answers) {
+    answer = data;
+    const r = await plan2();
+    assert.equal(r.ok, ok);
+    assert.equal(Boolean(ctx.rec.account), !ok);
+    if (ok) ctx.rec.account = { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 } };
+  }
+  answer = null;
+  assert.equal((await plan2()).ok, true, 'the start asks VideoDB itself');
   await ctx.rec.shutdown();
 });
 

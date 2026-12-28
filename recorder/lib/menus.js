@@ -13,7 +13,7 @@
  *   status: 'idle' | 'signin' | 'starting' | 'recording' | 'paused' | 'stopping',
  *   title,            // the meeting being recorded
  *   muted: { me, them },  // during a recording: muted; before one: what the next recording leaves out
- *   signedIn, email, outOfCredits,
+ *   signedIn, email, outOfCredits, freeUsed,
  *   signingIn,        // a browser sign-in is waiting (from the button, the menu or a recording start)
  *   widgetVisible, captions, hasFinishedMeeting,
  *   recentCalls: [{ id, title, started_at, ended_at }],  // the newest finished calls, newest first
@@ -362,7 +362,7 @@ function trayMenu(s) {
   const sending = sendingLine(s);
   if (sending) items.push({ label: sending, enabled: false });
   // Out of credits: the fix is on the first screen of the menu, not only in the account submenu.
-  if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits', icon: ICONS.credits, action: 'credits' });
+  if (s.outOfCredits) items.push({ label: s.freeUsed ? 'Upgrade to Record More' : 'Add VideoDB Credits', icon: ICONS.credits, action: s.freeUsed ? 'upgrade' : 'credits' });
   // Claude and ChatGPT first. No Screen ▸ here: the screen is chosen on the controls.
   const use = useItems(s);
   items.push(SEP, ...(use.length ? [...use, SEP] : []), ...recordingItems(s), ...audioItems(s), SEP);
@@ -380,7 +380,7 @@ function trayMenu(s) {
 /** The right-click menu on the floating controls: the same actions, shorter, and nothing about the MCP server. */
 function controlsMenu(s) {
   const items = [...recordingItems(s), ...audioItems(s)]; // the screen: on the controls' own button
-  if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits', icon: ICONS.credits, action: 'credits' });
+  if (s.outOfCredits) items.push({ label: s.freeUsed ? 'Upgrade to Record More' : 'Add VideoDB Credits', icon: ICONS.credits, action: s.freeUsed ? 'upgrade' : 'credits' });
   const use = useItems(s);
   items.push(SEP, ...(use.length ? [...use, SEP] : []), recentCallsItem(s), SEP);
   items.push({ label: 'Show Live Transcript', type: 'checkbox', icon: ICONS.transcript, checked: s.captions !== false, action: 'toggle-captions' });

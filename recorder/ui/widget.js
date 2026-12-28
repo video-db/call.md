@@ -160,7 +160,7 @@ function updateStopText(text, badge, live) {
 function renderStop(v, now) {
   const starting = v === 'starting';
   if (starting && lastView !== v) startingSince = now;
-  const status = { stopping: 'Saving', signin: 'Signing in', blocked: 'Add credits' }[v] || '';
+  const status = { stopping: 'Saving', signin: 'Signing in', blocked: state.freeUsed ? 'Upgrade' : 'Add credits' }[v] || '';
   if (statusEl.textContent !== status) statusEl.textContent = status;
   statusEl.hidden = !status;
   stopBtn.hidden = !starting && !inRecording(state);
@@ -205,7 +205,7 @@ function mainTitle(v) {
     case 'stopping':
       return 'Saving the recording';
     case 'blocked':
-      return 'Out of VideoDB credits: check again, or add credits';
+      return state.freeUsed ? 'Free recordings used: upgrade to record more' : 'Out of VideoDB credits: check again, or add credits';
     default:
       return `Record${k.record ? `: ${k.record}` : ''}`;
   }

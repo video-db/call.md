@@ -221,6 +221,35 @@ test('index.md keeps one row per meeting, newest first', () => {
 
 // --------------------------------------------------------------- credits
 
+test('the free plan is told apart from missing credit, with the number VideoDB names', () => {
+  const answer = (error_code, data, message) => Object.assign(new Error(`Error 429: ${message}`), { status: 429, code: error_code, data: { success: false, error_code, message, data } });
+  const used = 'Your free plan includes 3 recordings, and they are used up. Add credits (from $5) to keep going: https://console.example';
+  const byCode = credits.asInsufficientCredit(answer('usage_limit_reached', { action: 'capture_session', limit: 3 }, used), 'https://pay.example');
+  assert.deepEqual([byCode.status, byCode.plan, byCode.console_url], ['free_limit_reached', { action: 'capture_session', limit: 3 }, 'https://pay.example']);
+  // The capture program hands the refusal over as words.
+  assert.deepEqual(credits.asInsufficientCredit(new Error(`Server error: Status: 429 ${used}`)).plan, { action: 'capture_session', limit: 3 });
+  // Another limit, or a paid-only feature: neither is about recordings, nor about credit.
+  for (const error of [
+    answer('usage_limit_reached', { action: 'clip_edit', limit: 5 }, 'Your free plan includes 5 clip edits, and they are used up. Add credits (from $5) to keep going'),
+    answer('feature_requires_pro', { feature: 'download' }, 'Downloading and exporting is available once you add credits (from $5)'),
+  ]) {
+    const r = credits.asInsufficientCredit(error);
+    assert.equal(r.status, 'free_limit_reached');
+    assert.doesNotMatch(r.message, /recording|credit/i);
+  }
+  const plan = (limit) => credits.planLimitText({ action: 'capture_session', limit });
+  assert.equal(plan(2), 'Free accounts include 2 recordings. Upgrade to record more.');
+  assert.equal(plan(1), 'Free accounts include 1 recording. Upgrade to record more.');
+  assert.equal(plan(null), 'Free recordings used. Upgrade to record more.');
+  const clips = (limit) => credits.planLimitText({ action: 'clip_edit', limit });
+  assert.equal(clips(5), 'Free accounts include 5 clip edits. Upgrade to make more.');
+  assert.equal(clips(1), 'Free accounts include 1 clip edit. Upgrade to make more.');
+  assert.equal(clips(null), 'Free clip edits used. Upgrade to make more.');
+  assert.equal(credits.planLimitText({ action: null, limit: null }), 'This needs a paid account. Upgrade to use it.');
+  assert.equal(credits.asPlanLimit(new Error('Insufficient credit balance')), null);
+  assert.equal(credits.asPlanLimit(answer('429', {}, 'Too many requests')), null, 'a rate limit');
+});
+
 test('out-of-credit errors become an Add credits result', () => {
   const by402 = credits.asInsufficientCredit({ response: { status: 402, data: { message: 'Payment required' } } });
   assert.equal(by402.status, 'insufficient_credit');

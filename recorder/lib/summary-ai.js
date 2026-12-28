@@ -68,16 +68,31 @@ function summaryPrompt(sources, userPrompt = '', { title = '', language = 'auto'
   ].filter(Boolean).join('\n');
 }
 
+/**
+ * An item's text without the ids of its lines, which a model sometimes repeats at the end ("Book the van. [33,34]"). Only a
+ * list of lines that were sent, its own source among them: any other bracket is the text's. One number alone goes only
+ * after the end of a sentence: in "Go with option [3]" it can be the text's too.
+ */
+function itemText({ text, source }, byId) {
+  const whole = clean(text, Infinity);
+  const [list, ids, stop] = /\s*\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]\s*([.。।]?)$/.exec(whole) || [];
+  const cited = ids ? ids.split(',').map(Number) : [];
+  if (!cited.includes(source) || !cited.every(id => byId.has(id))) return clean(whole);
+  const kept = whole.slice(0, -list.length);
+  if (cited.length === 1 && kept && !/[.。।?!]$/.test(kept)) return clean(whole);
+  return clean(kept && !/[.!?…。।]$/.test(kept) ? kept + stop : kept);
+}
+
 function parseSummary(raw, sources) {
   const reply = extractJson(raw);
   if (!reply || typeof reply !== 'object') return null;
   const byId = new Map(sources.map(s => [s.id, s]));
   const summary = {};
   for (const key of SECTIONS) {
-    summary[key] = (Array.isArray(reply[key]) ? reply[key] : []).filter(item => item && typeof item === 'object' && clean(item.text) && Number.isInteger(item.source) && byId.has(item.source)).slice(0, key === 'overview' ? 3 : 8).map(item => {
-      const source = byId.get(item.source);
+    summary[key] = (Array.isArray(reply[key]) ? reply[key] : []).filter(item => item && typeof item === 'object' && Number.isInteger(item.source) && byId.has(item.source))
+      .map(item => ({ text: itemText(item, byId), source: byId.get(item.source) })).filter(item => item.text).slice(0, key === 'overview' ? 3 : 8).map(({ text, source }) => {
       // An earlier Call.md names a quote by its time, after the last speaker it knows: for a line without one it gets no time.
-      return { text: clean(item.text), ...(source.speaker === UNNAMED ? { unnamed_at: source.at } : { at: source.at }), quote: source.quote };
+      return { text, ...(source.speaker === UNNAMED ? { unnamed_at: source.at } : { at: source.at }), quote: source.quote };
     });
   }
   return summary.overview.length ? summary : null;

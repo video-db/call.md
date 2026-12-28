@@ -37,6 +37,16 @@ test('the quiet ink, Quit and the live label read at 4.5:1 or more on the bar, i
   assert.doesNotMatch(widget, /#ff8a6a|#7fd48a/, 'the bar uses the named colours, not fixed ones');
 });
 
+test('the What\'s new card\'s × takes the ink in light, on its pale button', () => {
+  const widget = read('widget.html');
+  assert.match(widget, /@media \(prefers-color-scheme: light\) \{ \.panel\[data-kind="whatsnew"\] \.msg\.banner \.close svg \{ color: rgb\(var\(--fg\) \/ 0\.85\); \} \}/);
+  // It must come after the rule that makes other cards' × white in light, or that rule would win.
+  assert.ok(widget.indexOf('.panel[data-kind="whatsnew"] .msg.banner .close svg { color: rgb(var(--fg) / 0.85)') > widget.indexOf('.msg.banner .close svg { color: #fff; }'));
+  const lightInk = over([26, 26, 25], 0.85, [255, 255, 255]);
+  const button = over([26, 26, 25], 0.1, over([252, 252, 251], 0.94, [255, 255, 255]));
+  assert.ok(ratio(lightInk, button) >= 3, `× on its button ${ratio(lightInk, button).toFixed(2)}`);
+});
+
 test('the transcript window and Settings use the readable faint ink, and an off switch has a visible edge in light', () => {
   assert.match(read('sidepanel.css'), /--faint:\s*var\(--ink-quiet\)/);
   const settings = read('settings.html');

@@ -54,6 +54,8 @@ const claudeHere = (env = process.env) => {
 const ANSWER_LIMIT_MS = 3 * 60 * 1000;
 const HOLD_CHARS = 200;
 const READ_TOOLS = Object.freeze(['Read', 'Grep', 'Glob']);
+// Tools that could change or send anything, turned off by name for the meetings job (lib/meetings-job.js).
+const NO_TOOLS = Object.freeze(['Bash', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'TodoWrite', 'KillShell', 'BashOutput', 'SlashCommand']);
 
 /** The arguments for one answer: only the reading tools, and only in the folder it runs in. */
 function answerArgs(prompt) {
@@ -411,4 +413,4 @@ function agentFor({ find = findProgram, env = process.env } = {}) {
   return file ? { id: 'claude', name: 'Claude', file } : { id: 'claude', reason: 'not found' };
 }
 
-module.exports = { CLAUDE_MEETINGS, CLAUDE_MCP_CHECK, CLAUDE_ANSWERS, CLAUDE_SUMMARY, SHIPPED, claudeFlags, claudeHere, READ_TOOLS, answerArgs, ownConnection, completeArgs, complete, loginFromAuthStatus, accountFromAuthStatus, reasonOf, cleanError, ask, check, agentFor, exists: (f) => fs.existsSync(f) };
+module.exports = { CLAUDE_MEETINGS, CLAUDE_MCP_CHECK, CLAUDE_ANSWERS, CLAUDE_SUMMARY, SHIPPED, claudeFlags, claudeHere, READ_TOOLS, NO_TOOLS, answerArgs, ownConnection, completeArgs, complete, loginFromAuthStatus, accountFromAuthStatus, reasonOf, cleanError, ask, check, agentFor, exists: (f) => fs.existsSync(f) };

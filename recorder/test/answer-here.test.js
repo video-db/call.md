@@ -58,7 +58,7 @@ test('the line under an answer, for each way it ends, naming the next step, and 
   assert.equal(A.metaLine({ ok: false, reason: 'failed' }), "Codex couldn't answer this time. Try again.");
   assert.equal(A.consentText('codex'), "Codex works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can't change anything.");
   assert.equal(A.consentText('claude'), "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. It can't change anything.", 'only Claude Code is kept to the folder');
-  assert.equal(A.consentText('claude', { ownSettings: true }), "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. A provider, proxy or key helper in your Claude Code settings isn't used here. It can't change anything.");
+  assert.equal(A.consentText('claude', { ownSettings: true }), "Claude Code can read only this call's folder on your computer. Your Claude Code settings for a provider, proxy or key helper aren't used here, so what it reads goes to Anthropic under your Claude account. It can't change anything.");
   assert.equal(A.consentText('codex', { ownSettings: true }), A.consentText('codex'));
 });
 

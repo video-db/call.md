@@ -91,7 +91,11 @@ const metaLine = (result, id = 'codex') => ending(result, id).text;
  */
 function consentText(id = 'codex', { ownSettings = false } = {}) {
   const w = words(id);
-  if (id === 'claude') return `Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account.${ownSettings ? " A provider, proxy or key helper in your Claude Code settings isn't used here." : ''} It can't change anything.`;
+  if (id === 'claude') {
+    const goes = `hat it reads goes to ${w.company} under your ${w.account} account.`;
+    const where = ownSettings ? `Your Claude Code settings for a provider, proxy or key helper aren't used here, so w${goes}` : `W${goes}`;
+    return `Claude Code can read only this call's folder on your computer. ${where} It can't change anything.`;
+  }
   return `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to ${w.company} under your ${w.account} account. It can't change anything.`;
 }
 

@@ -397,23 +397,40 @@ function headLines(words, events, startedAtMs) {
   return filledLines(head, 'them', startedAtMs);
 }
 
-/** Words of one side as filled-in transcript events, or without a side (src null) as unnamed ones: a new line after a silence or a long run, or at another voice. */
+const UNNAMED_GAP_SEC = 2; // a silence this long ends an unnamed line, once its sentence is over
+const UNNAMED_LINE_WORDS = 30; // from here an unnamed line ends with its sentence
+const UNNAMED_MAX_WORDS = 45; // and here in any case, as in a transcript without punctuation
+/** The end of a sentence, in the scripts VideoDB transcribes: with a closing quote or bracket after it too. */
+const SENTENCE_END = /[.?!…।॥؟۔。？！]["'”’»)\]]*$/;
+
+/**
+ * Words of one side as filled-in transcript events: a new line after a sentence, a silence or a long run, or when the
+ * index says another voice speaks (the side stays the same). Without a side (src null) they are unnamed ones, each shown
+ * by itself, so a break there reads as someone else: only another voice, or a silence or a long run after a sentence,
+ * begins a new one. Without punctuation that leaves another voice and UNNAMED_MAX_WORDS.
+ */
 function filledLines(words, src, startedAtMs) {
   const lines = [];
   let line = [];
+  let voice = null; // the last voice the index gave a word of this line: some words have none
   const close = () => {
     if (!line.length) return;
     const startMs = Math.round(startedAtMs + line[0].start * 1000);
     const endMs = Math.max(startMs, Math.round(startedAtMs + line[line.length - 1].end * 1000));
     lines.push({ ...(src ? { t: 'transcript', ts: endMs, src } : { t: 'unnamed', ts: endMs }), text: line.map((w) => w.word).join(' '), start: startMs, end: endMs, filled: true });
     line = [];
+    voice = null;
+  };
+  const ends = (last, w) => {
+    const silence = w.start - last.end;
+    if (src) return silence >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS || (w.speaker && last.speaker && w.speaker !== last.speaker) || /[.?!]$/.test(last.word);
+    if (w.speaker && voice && w.speaker !== voice) return true;
+    return line.length >= UNNAMED_MAX_WORDS || (SENTENCE_END.test(last.word) && (silence >= UNNAMED_GAP_SEC || line.length >= UNNAMED_LINE_WORDS));
   };
   for (const w of words) {
-    // A new line after a silence, a long run, or when the index says another voice speaks (the side stays the same).
-    const last = line[line.length - 1];
-    if (last && (w.start - last.end >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS || (w.speaker && last.speaker && w.speaker !== last.speaker))) close();
+    if (line.length && ends(line[line.length - 1], w)) close();
     line.push(w);
-    if (/[.?!]$/.test(w.word)) close();
+    voice = w.speaker || voice;
   }
   close();
   return lines;

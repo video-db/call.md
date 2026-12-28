@@ -249,12 +249,36 @@ test('both sides away at once: the words come back without a speaker, however cl
   const r = T.gapLines(indexOf(TURNS), missing(['me', 20, 50], ['them', 20, 50]), START);
   assert.deepEqual(r.lines.map((l) => [l.t, l.src, l.text, l.filled]), [3, 4, 5].map((i) => ['unnamed', undefined, TURNS[i][3], true]));
   assert.deepEqual(r.lines.map((l) => Math.round((l.start - START) / 1000)), [24, 31, 37]);
-  // The index's voices saying nothing changes only where a line breaks.
-  assert.deepEqual(T.gapLines(indexOf(TURNS, { voices: false }), missing(['me', 20, 50], ['them', 20, 50]), START).lines.map((l) => l.t), ['unnamed', 'unnamed', 'unnamed']);
+  // Without the index's voices the same words come back; only where a line breaks changes (here nothing ends a sentence).
+  assert.deepEqual(T.gapLines(indexOf(TURNS, { voices: false }), missing(['me', 20, 50], ['them', 20, 50]), START).lines.map((l) => [l.t, l.text]), [['unnamed', [3, 4, 5].map((i) => TURNS[i][3]).join(' ')]]);
   // Where only one was away its lines have their side.
   const one = missing(['me', 20, 36], ['them', 20, 50]);
   assert.deepEqual(T.missedSpans(one, START), { me: [], them: [[36, 50]], both: [[17, 36]] });
   assert.deepEqual(T.gapLines(indexOf(TURNS), one, START).lines.map((l) => [l.src, l.text]), [[undefined, TURNS[3][3]], [undefined, TURNS[4][3]], ['them', TURNS[5][3]]]);
+});
+
+test('an unnamed line ends at another voice, at a silence of 2 s after a sentence, or when it is long', () => {
+  const both = [['me', 20, 110], ['them', 20, 110]];
+  const around = [TURNS[0], TURNS[1], TURNS[2], ['me', 112, 116, TURNS[6][3]], ['them', 118, 123, TURNS[7][3]]];
+  const events = [...around.map((x) => line(...x)), ...both.map((g) => gap(...g))];
+  const fill = (...said) => T.gapLines([...indexOf(around), ...said.flat()].sort((a, b) => a.start - b.start), events, START).lines.map((l) => l.text);
+  const one = (from, to, text) => spoken(from, to, text, 'A');
+  assert.deepEqual(fill(one(24, 26, 'We could move the'), one(30, 32, 'launch to May.')), ['We could move the launch to May.'], 'a pause inside a sentence');
+  assert.deepEqual(fill(one(24, 26, 'Good news.'), one(27, 30, 'The launch is in May.')), ['Good news. The launch is in May.'], 'a short pause after one');
+  assert.deepEqual(fill(one(24, 26, 'The launch is in May.'), one(29, 32, 'Who tells the press?')), ['The launch is in May.', 'Who tells the press?'], 'a long one');
+  assert.deepEqual(fill(one(24, 26, 'We could move the'), spoken(26, 28, 'launch to May.', 'B')), ['We could move the', 'launch to May.'], 'another voice, sentence or not');
+  assert.deepEqual(fill(one(24, 26, 'We could move'), spoken(26, 27, 'the launch'), spoken(27, 28, 'to May.', 'B')), ['We could move the launch', 'to May.'], 'also after words the index gives no voice');
+  // The end of a sentence in other scripts, and with a quote after it.
+  assert.deepEqual(fill(one(24, 26, 'बैठक सोमवार को है।'), one(29, 32, 'एजेंडा कौन भेजेगा?')), ['बैठक सोमवार को है।', 'एजेंडा कौन भेजेगा?']);
+  assert.deepEqual(fill(one(24, 26, 'He said “maybe.”'), one(29, 32, 'Then he left.')), ['He said “maybe.”', 'Then he left.']);
+  // Long: from 30 words at the end of the sentence, and at 45 without one.
+  const count = (n, from = 1) => Array.from({ length: n }, (_, i) => `w${from + i}`).join(' ');
+  assert.deepEqual(fill(one(24, 40, `${count(20)}. ${count(15, 21)}. ${count(5, 36)}.`)).map((x) => x.split(' ').length), [35, 5]);
+  // No punctuation at all: a silence says nothing, so another voice or 45 words.
+  assert.deepEqual(fill(one(24, 50, count(60)), one(55, 75, count(40, 61))).map((x) => x.split(' ').length), [45, 45, 10]);
+  // Lines with a side keep their rule: one a sentence, and a new one after a silence.
+  const side = [...around.map((x) => line(...x)), gap('them', 20, 110)];
+  assert.deepEqual(T.gapLines([...indexOf(around), ...spoken(24, 26, 'Good news.', 'B'), ...spoken(27, 30, 'The launch is in May.', 'B')].sort((a, b) => a.start - b.start), side, START).lines.map((l) => l.text), ['Good news.', 'The launch is in May.']);
 });
 
 test('an unnamed line is in what is read, and in nothing that counts or names the sides', () => {

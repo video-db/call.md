@@ -39,6 +39,29 @@ test('a Delete that a launch cut short goes on, and one that asked for nothing i
   assert.equal((await z.row()).deletion, undefined);
 });
 
+test('a Delete never holds an update back, and one that the update\'s restart cuts short goes on after it', async t => {
+  let x = await ready(t);
+  const open = [];
+  x.db.answers.asset = () => new Promise(resolve => open.push(resolve));
+  const free = () => assert.deepEqual([x.rec.holdsUpdate('quit'), x.rec.holdsUpdate('restart'), x.rec.stuckCalls()], [[], [], []]);
+  x.remove();
+  await until(() => x.db.asked.length === 2);
+  free();
+  x = { ...await relaunch(t, x, { version: '2' }), beta: x.beta };
+  x.rec.resumeExportPolls({ resumeDeletions: true });
+  free();
+  await until(() => x.db.asked.length === 3);
+  free();
+  x = { ...await relaunch(t, x, { version: '3' }), beta: x.beta };
+  free();
+  delete x.db.answers.asset;
+  for (const end of open) end(); // answers of apps that are gone
+  x.rec.resumeExportPolls({ resumeDeletions: true });
+  await until(() => !x.left().length && !x.rec.deletes.state(A));
+  assert.deepEqual(x.db.asked, ['page-1', 'm-video', 'm-video', 'm-video']);
+  deleted(x);
+});
+
 test('a state that a power cut brings back after the end asks VideoDB once more at most, and ends', async t => {
   const x = await ready(t), folder = path.join(x.data, FOLDER), states = new Map();
   x.db.seen = () => { try { for (const name of fs.readdirSync(folder)) states.set(name, fs.readFileSync(path.join(folder, name))); } catch { /* not there yet */ } };

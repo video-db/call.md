@@ -86,7 +86,7 @@ test('Stop writes what still waits before the call counts as saved, and Quit doe
     assert.deepEqual(kinds.slice(-2), ['muted', 'ended']);
     assert.match(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /Line 9\./);
     assert.equal(fs.existsSync(path.join(m.dir, '.callmd-recording')), false);
-    await writes.close(5000);
+    assert.equal(await writes.close(5000), true, 'every thread has ended');
     assert.equal(writes.ended, true);
   }
 });
@@ -219,7 +219,7 @@ test('A live thread that ends in the middle of its work: no line is lost, and no
     assert.deepEqual(events(m).filter((e) => e.t === 'transcript').map((e) => e.text), [0, 1, 2, 3].map((i) => `Line ${i}.`), `after operation ${n}`);
     assert.equal((await rec.stop('user')).saved, true);
     assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'New name');
-    await writes.close(5000);
+    assert.equal(await writes.close(5000), true, 'every thread has ended');
   }
 });
 
@@ -273,7 +273,7 @@ for (const what of ['the drive is unplugged', 'the drive is unplugged, and comes
     } });
     assert.equal((await rec.stop('user')).saved, true);
     await until(() => asked, 5000, 'the page is sent');
-    await rec.writes.settled(5000);
+    assert.equal(await rec.writes.settled(5000), true, 'nothing waits any more');
     const away = root + ' away';
     if (what.startsWith('the drive')) fs.renameSync(root, away);
     if (what === 'its folder is renamed') fs.renameSync(m.dir, m.dir + ' mine');

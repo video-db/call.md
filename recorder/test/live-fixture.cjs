@@ -39,7 +39,7 @@ async function setup(t, { timing, hold, fetch, thread = true, dataDir = fs.mkdte
     held.fill(0);
     Atomics.notify(flags, 1);
     if (!rec.closed) await rec.shutdown(); // as at Quit: what still waits for a file ends with it, so nothing keeps the test open
-    await writes.close(5000);
+    assert.equal(await writes.close(5000), true, 'every thread has ended');
   });
   await rec.start({ title: 'Price talk' });
   await rec.startPromise;

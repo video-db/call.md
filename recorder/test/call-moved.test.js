@@ -90,7 +90,7 @@ test('Another call takes the live call\'s folder, then Stop: both have everythin
   assert.deepEqual(store.readJson(follow).entries.map(entry => entry.meeting_id), [m.id, m.id, 'an-earlier-one']);
   await say(m, 'me', 'And once more.', 12);
   assert.equal((await a.rec.stop()).meeting_id, m.id);
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   assert.deepEqual(words(m.dir), ['Before the folder was taken.', 'After it was taken.', 'And once more.']);
   assert.match(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /Before the folder[^]*After it was[^]*And once more/);
   assert.deepEqual([info(m.dir).status, info(m.dir).capture_session_id], ['processing', session]);
@@ -202,7 +202,7 @@ for (const first of [true, false]) {
     if (!first) {
       await recording(a);
       await a.rec.stop();
-      await a.rec.writes.settled(2000);
+      assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
     }
     assert.equal(fs.existsSync(path.join(a.calls, 'index.md')), !first);
     const m = await recording(a), session = m.captureSessionId;
@@ -231,7 +231,7 @@ test('The live folder is renamed inside the calls folder: after the next launch 
   assert.equal(m.id, was, 'its name was free again');
   await a.rec.stop();
   await until(() => info(m.dir).status === 'processing', 2000, 'the call to be saved');
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   await a.rec.shutdown();
   const b = app(a.dataDir);
   t.after(() => b.rec.shutdown());
@@ -254,7 +254,7 @@ test('A renamed folder of a call that has one of its own is left alone, also lon
   await until(() => fs.existsSync(m.dir), 4000, 'the call to move');
   await a.rec.stop();
   await until(() => info(m.dir).status === 'processing', 2000, 'the call to be saved');
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   await a.rec.shutdown();
   recorderDied(renamed);
   restedLong(renamed);
@@ -273,7 +273,7 @@ test('A call whose only folder was renamed still gets its recording, but not whi
   const m = await recording(a), session = m.captureSessionId;
   await say(m, 'me', 'One.', 1);
   await a.rec.stop();
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   await a.rec.shutdown();
   const renamed = `${m.id}-old`;
   fs.renameSync(m.dir, path.join(a.calls, renamed));
@@ -405,7 +405,7 @@ test('A recording mark that could not be removed from a finished call goes with 
     return unlinkSync(file);
   });
   assert.equal((await a.rec.stop()).saved, true, 'the call is saved all the same');
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   await a.rec.shutdown();
   assert.ok(mock.mock.callCount() > 1, 'its row tried again');
   assert.ok(fs.existsSync(mark));
@@ -420,7 +420,7 @@ test('What a small save left in a call when Call.md was cut off goes at the next
   const a = app();
   const m = await recording(a);
   await a.rec.stop();
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   await a.rec.shutdown();
   const left = path.join(m.dir, `.callmd-save-${P.profileId(m.id.normalize('NFC').toLowerCase())}-3f0c1f8e-6a7b-4c1d-9e2f-0a1b2c3d4e5f`);
   fs.writeFileSync(left, '{"half":');
@@ -437,7 +437,7 @@ async function renamedCall() {
   const m = await recording(a), session = m.captureSessionId;
   await say(m, 'me', 'One.', 1);
   await a.rec.stop();
-  await a.rec.writes.settled(2000);
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
   await a.rec.shutdown();
   const id = `${m.id}-old`, dir = path.join(a.calls, id);
   fs.renameSync(m.dir, dir);

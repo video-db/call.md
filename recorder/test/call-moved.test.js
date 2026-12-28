@@ -20,6 +20,8 @@ const drive = require('../lib/drive');
 const Info = require('../lib/meeting-info');
 const { step } = require('../lib/call-files');
 const { summaryBodyHash } = require('../lib/summary-ai');
+const { ownMark } = require('../lib/delete-checks');
+const { useProfile } = require('../lib/meeting-lock');
 const { CAPTURE_DOWN_NOTICE } = require('../lib/mix');
 const { fakeSdk, FakeCaptureClient, holdLog, recorderDied, restedLong, tick, until, useMeetingsDir } = require('./helpers');
 
@@ -75,8 +77,12 @@ const info = dir => store.readJson(path.join(dir, 'info.json'));
 test('Another call takes the live call\'s folder, then Stop: both have everything', async t => {
   const a = app();
   t.after(() => a.rec.shutdown());
+  useProfile(a.dataDir); // as at every launch
   const m = await recording(a), session = m.captureSessionId;
   await say(m, 'me', 'Before the folder was taken.', 1);
+  const mark = info(m.dir).made_by;
+  assert.ok(mark);
+  assert.equal(mark, ownMark());
   const other = takeOver(m), follow = path.join(a.dataDir, 'follow.json');
   store.writeJson(follow, { entries: [{ mode: 'meeting', meeting_id: other.id, at: Date.now() }, { mode: 'off', meeting_id: other.id, at: Date.now() }, { mode: 'meeting', meeting_id: 'an-earlier-one', at: Date.now() }] });
   await say(m, 'them', 'After it was taken.', 6);
@@ -85,6 +91,7 @@ test('Another call takes the live call\'s folder, then Stop: both have everythin
   assert.deepEqual(words(m.dir), ['Before the folder was taken.', 'After it was taken.']);
   assert.deepEqual(events(m.dir).filter(event => event.t === 'started').map(event => event.meeting_id), [m.id]);
   assert.equal(info(m.dir).meeting_id, m.id);
+  assert.equal(info(m.dir).made_by, mark, 'still this profile\'s own call');
   assert.equal(store.readJson(a.rec.paths.current).meeting_id, m.id);
   assert.equal(a.rec.snapshot().meeting.dir, m.dir);
   assert.deepEqual(store.readJson(follow).entries.map(entry => entry.meeting_id), [m.id, m.id, 'an-earlier-one']);

@@ -12,7 +12,7 @@ const Gate = require('../lib/meeting-guard');
 const { DeleteDisk } = require('../lib/delete-disk');
 const { FOLDER, DeleteJournal } = require('../lib/delete-journal');
 const { record, other } = require('./call-fixture.cjs');
-const { OWNER, READY, setup, finished, change, rested } = require('./delete-fixture.cjs');
+const { OWNER, READY, setup, finished, change, rested, picture } = require('./delete-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta';
 const HOUR = 60 * 60_000;
@@ -252,6 +252,30 @@ test('undoing never gives up a call that it can\'t find aside', async () => {
   fs.rmdirSync(at.call.dir);
   assert.equal(Steps.undo(A, at.tools), true);
   assert.equal(fs.existsSync(at.call.file('info.json')), true);
+});
+
+test('an earlier state that a power cut brings back after the end touches no folder, and ends by itself', async () => {
+  const at = await ready();
+  const entry = at.aside(), dir = path.join(at.data, FOLDER), first = at.left()[0];
+  const states = { undo: fs.readFileSync(path.join(dir, first)) };
+  online(at, entry);
+  const last = at.left()[0];
+  states.removeFiles = fs.readFileSync(path.join(dir, last));
+  Steps.removeFiles(A, at.tools);
+  deleted(at);
+  for (const [step, name] of [['undo', first], ['removeFiles', last]]) {
+    fs.writeFileSync(path.join(dir, name), states[step], { mode: 0o600 });
+    const others = picture(at.beta.dir);
+    assert.equal(Steps[step](A, at.tools), true, step);
+    deleted(at);
+    // Another call that got this name, for example from an earlier version of the app.
+    const later = finished(A);
+    const was = picture(later.dir);
+    fs.writeFileSync(path.join(dir, name), states[step], { mode: 0o600 });
+    assert.equal(Steps[step](A, at.tools), true, step + ', with another call of this name');
+    assert.deepEqual([picture(later.dir), picture(at.beta.dir), at.left()], [was, others, []]);
+    fs.rmSync(later.dir, { recursive: true });
+  }
 });
 
 test('a journal alone, or a folder aside alone, removes nothing', async () => {

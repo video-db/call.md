@@ -129,4 +129,4 @@ function matches(dir, files, { partly = false } = {}) {
   });
 }
 
-module.exports = { look, lookAgain, namesIn, matches, SYSTEM, lasting, stampOf, refused, LOG_RESTS_MS, FILE_RESTS_MS, SAVE_MS };
+module.exports = { look, lookAgain, namesIn, matches, SYSTEM, WRITTEN, lasting, stampOf, refused, LOG_RESTS_MS, FILE_RESTS_MS, SAVE_MS };

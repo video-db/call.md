@@ -6,12 +6,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const Checks = require('../lib/delete-checks');
-const { matches, lasting } = require('../lib/delete-files');
+const { matches, lasting, WRITTEN } = require('../lib/delete-files');
 const { madeFor } = require('../lib/delete-media');
 const Gate = require('../lib/meeting-guard');
 const L = require('../lib/meeting-lock');
 const { DeleteDisk } = require('../lib/delete-disk');
-const { tryNow, record, other } = require('./call-fixture.cjs');
+const F = require('../lib/call-files');
+const { tryNow, record, line, jobOf, other } = require('./call-fixture.cjs');
 const { OWNER, READY, setup, finished, change, rested, picture } = require('./delete-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta';
@@ -139,6 +140,49 @@ test('somebody else\'s call has to rest: its log for 4 hours, its other files fo
   assert.equal(said(Date.now() + 11 * MIN), undefined);
 });
 
+/** A launch finishes a call that Stop never did. */
+const recover = () => F.step('recover', { ...jobOf(A), exported: { status: 'pending' }, page: true });
+const settle = call => change(call, { status: 'ready', export: READY, media_owner: OWNER, page_owner: OWNER, page_pending: undefined, index_pending: undefined });
+
+test('a call that a launch finished gets no mark from it, so it has to rest from the last line of its log', async () => {
+  const at = await ready();
+  const call = record(A);
+  fs.unlinkSync(path.join(call.dir, Gate.RECORDING)); // up to 2.2.0 there was none
+  rested(call.dir, 5 * HOUR);
+  assert.equal(recover().info.status, 'processing');
+  assert.match(call.text('events.jsonl'), /"reason":"interrupted"/);
+  assert.equal(call.read().made_by, undefined);
+  settle(call);
+  const now = Date.now() + 5 * HOUR; // nobody can set the time of a file's last change
+  const asked = ago => {
+    fs.utimesSync(call.file('events.jsonl'), new Date(now - ago), new Date(now - ago));
+    return Checks.check({ id: A, account: OWNER }, { ...at.tools, now }).refused;
+  };
+  assert.equal(asked(4 * HOUR - MIN), 'busy');
+  assert.equal(asked(4 * HOUR + MIN), undefined);
+  fs.appendFileSync(call.file('events.jsonl'), JSON.stringify(line(30, 'me', 'One more line, from the computer that still records.')) + '\n');
+  assert.equal(Checks.check({ id: A, account: OWNER }, { ...at.tools, now: Date.now() + 4 * HOUR - MIN }).refused, 'busy');
+  assert.equal(Checks.check({ id: A, account: OWNER }, { ...at.tools, now: Date.now() + 4 * HOUR + MIN }).refused, undefined);
+  change(call, { made_by: Checks.ownMark() });
+  assert.equal(ask(at, call).refused, undefined, 'with the mark of this profile there is no waiting');
+});
+
+test('after a crash the claim refuses until a launch has cleared it', async () => {
+  const at = await ready();
+  const call = record(A, { info: { made_by: Checks.ownMark() } }), file = call.file(Gate.RECORDING), claim = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const parts = claim.owner.split('.');
+  parts[4] = 'e'.repeat(12); // another run of our own process id
+  const left = JSON.stringify({ ...claim, owner: parts.join('.') });
+  fs.writeFileSync(file, left);
+  recover();
+  settle(call);
+  fs.writeFileSync(file, left); // the crash came before the claim went
+  refuses(at, call, 'busy');
+  assert.equal(recover().already, true);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(ask(at, call).refused, undefined);
+});
+
 test('its own call doesn\'t have to rest, and the mark allows nothing else', async t => {
   const at = await ready();
   const call = finished(A, { ago: 0, info: { made_by: undefined } });
@@ -248,6 +292,22 @@ test('the person\'s own file in the folder is refused, and what the system puts 
   fs.rmSync(call.file('.DS_Store'));
   fs.symlinkSync(at.data, call.file('.DS_Store'));
   refuses(at, call, 'failed');
+});
+
+test('every file name the app uses is known: one it writes in a call, or one it keeps elsewhere', () => {
+  const ELSEWHERE = new Set(['CHANGELOG.md', 'Call.md', 'README.md', 'README.txt', 'SKILL.md', 'amplitude.json', 'answer-schema.json', 'answer.json', 'app.html', 'boot.log',
+    'call.md', 'callmd.json', 'card.html', 'codex-entry.json', 'current.json', 'dev-servers.json', 'disk-module.json', 'failures.json', 'follow.json', 'index-pending.json',
+    'index.md', 'install.log', 'installed_plugins.json', 'latest-linux.json', 'latest-mac.json', 'latest-win.json', 'launch.json', 'left-recording.json', 'local-mcp.json',
+    'manifest.json', 'owed.json', 'package.json', 'plugin.json', 'private-page-notice.json', 'queue.json', 'quit.json', 'recorder.json', 'recorder.log', 'relay.json',
+    'release.json', 'reminders.json', 'report.json', 'settings.html', 'settings.json', 'sidepanel.html', 'state.json', 'upcoming-input.json', 'upcoming.json', 'widget.html']);
+  const root = path.join(__dirname, '..'), used = new Map();
+  const files = [...fs.readdirSync(root).filter(name => name.endsWith('.js')), ...fs.readdirSync(path.join(root, 'lib'), { recursive: true }).filter(name => name.endsWith('.js')).map(name => path.join('lib', name))];
+  for (const file of files) for (const [, name] of fs.readFileSync(path.join(root, file), 'utf8').matchAll(/['"`/]([.\w-]+\.(?:jsonl?|md|html|txt|log))['"`]/g)) used.set(name, file);
+  assert.ok(used.size > 50, 'the names are found');
+  for (const [name, file] of used) {
+    // A new name in a call's folder belongs in WRITTEN (delete-files.js), else Delete takes that file for the person's own and refuses.
+    assert.ok(WRITTEN.has(name) !== ELSEWHERE.has(name), `${name} in ${file}: say where it is written`);
+  }
 });
 
 test('an unfinished save of this process holds up a Delete', async () => {

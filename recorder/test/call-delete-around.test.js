@@ -139,6 +139,62 @@ test('the real disk module crashes the app in the second after Record: the recor
   assert.deepEqual(y.db.asked, []);
 });
 
+/** Has the app make a call's page, and kills it right before the request's mark is saved, or right after the request went out. */
+function killedPage(x, sent, before) {
+  const run = spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs'), path = require('node:path');
+    const { app } = require('./delete-app.cjs'), { tryNow } = require('./call-fixture.cjs');
+    const F = require('../lib/call-files'), lock = require('../lib/meeting-lock'), store = require('../lib/store');
+    const at = { root: ${JSON.stringify(x.root)}, data: ${JSON.stringify(x.data)}, runtimeDir: ${JSON.stringify(x.runtimeDir)} };
+    tryNow(at.root); F.useData(at.data); lock.useProfile(at.data);
+    const write = store.writeJson;
+    store.writeJson = (file, value, ...more) => {
+      if (${before} && value?.page_pending?.post_in_flight) process.kill(process.pid, 'SIGKILL');
+      return write(file, value, ...more);
+    };
+    app({ after() {} }, { at, call: null }).then(async y => {
+      y.rec.pages.fetch = async (url, { method }) => {
+        fs.appendFileSync(${JSON.stringify(sent)}, method + ' ');
+        if (!${before}) process.kill(process.pid, 'SIGKILL');
+        return new Response(null, { status: 500 });
+      };
+      await y.rec.pages.update('${A}', { immediate: true });
+      console.log('not killed');
+      process.exit(0);
+    });`], { cwd: __dirname, env: { ...process.env, CALL_MD_MEETINGS_DIR: x.root }, encoding: 'utf8', timeout: 30_000 });
+  assert.ok(run.signal === 'SIGKILL' || (process.platform === 'win32' && run.status && !run.stdout.includes('not killed')), run.stdout + run.stderr);
+}
+
+test('killed between the lock of a page request and its mark: no request was sent, and Delete goes on after ten minutes', async t => {
+  const x = await ready(t, { info: {} }), sent = path.join(x.data, 'sent');
+  await x.rec.shutdown();
+  killedPage(x, sent, true);
+  const locks = fs.readdirSync(x.call.dir).filter(name => name.endsWith('.lock'));
+  assert.ok(locks.includes('.page-post.lock'));
+  assert.deepEqual([fs.existsSync(sent), Info.read(x.call.file('info.json')).page_pending?.post_in_flight], [false, undefined]);
+  const y = await relaunch(t, x);
+  assert.equal((await y.remove()).reason, 'busy');
+  const old = new Date(Date.now() - 11 * 60_000);
+  for (const lock of locks.map(name => x.call.file(name))) {
+    rested(lock, 11 * 60_000);
+    fs.utimesSync(lock, old, old);
+  }
+  assert.equal((await y.remove()).ok, true);
+  deleted(y);
+  assert.deepEqual(y.db.asked, ['m-video']);
+});
+
+test('killed right after a page request went out: its mark is on the disk, and Delete is refused', async t => {
+  const x = await ready(t, { info: {} }), sent = path.join(x.data, 'sent');
+  await x.rec.shutdown();
+  killedPage(x, sent, false);
+  assert.equal(fs.readFileSync(sent, 'utf8'), 'POST ');
+  assert.equal(Info.read(x.call.file('info.json')).page_pending.post_in_flight, true);
+  const y = await relaunch(t, x);
+  assert.equal((await y.remove()).reason, 'busy');
+  assert.deepEqual(y.db.asked, []);
+});
+
 test('with Delete on, main lists, opens, starts and resumes through the one place', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
   const part = pattern => main.match(pattern)[0];

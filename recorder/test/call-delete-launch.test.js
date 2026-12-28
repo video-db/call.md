@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const store = require('../lib/store');
 const { FOLDER } = require('../lib/delete-journal');
-const { A, B, HOST, child, until, ready, relaunch, deleted, untouched } = require('./delete-app.cjs');
+const { picture } = require('./delete-fixture.cjs');
+const { A, B, HOST, status, child, until, ready, relaunch, deleted, untouched } = require('./delete-app.cjs');
 
 test('a Delete that a launch cut short goes on, and one that asked for nothing is undone', async t => {
   let x = await ready(t);
@@ -34,6 +35,25 @@ test('a Delete that a launch cut short goes on, and one that asked for nothing i
   await until(() => !z.rec.deletes.state(A));
   assert.deepEqual([fs.existsSync(z.call.dir), fs.existsSync(z.tomb), z.left(), z.db.asked], [true, false, [], []]);
   assert.equal((await z.row()).deletion, undefined);
+});
+
+test('a state that a power cut brings back after the end asks VideoDB once more at most, and ends', async t => {
+  const x = await ready(t), folder = path.join(x.data, FOLDER), states = new Map();
+  x.db.seen = () => { try { for (const name of fs.readdirSync(folder)) states.set(name, fs.readFileSync(path.join(folder, name))); } catch { /* not there yet */ } };
+  assert.equal((await x.remove()).ok, true);
+  deleted(x);
+  const [[name, bytes]] = [...states].filter(([, text]) => JSON.parse(text).phase === 'online');
+  await x.rec.shutdown();
+  fs.writeFileSync(path.join(folder, name), bytes, { mode: 0o600 });
+  x.db.asked.length = 0;
+  x.db.answers = { asset: () => { throw status(404); } };
+  const others = picture(x.beta.dir);
+  const y = await relaunch(t, x);
+  y.rec.deletes.resume();
+  await until(() => !y.left().length);
+  deleted(y);
+  assert.deepEqual(y.db.asked, ['page-1', 'm-video']);
+  assert.deepEqual(picture(x.beta.dir), others);
 });
 
 test('without a journal a launch never opens the disk module', async t => {

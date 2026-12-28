@@ -12,7 +12,7 @@
   --muted: rgb(var(--fg) / 0.64);
   --faint: rgb(var(--fg) / 0.46);
   --on-fill: var(--on-coach); /* theme.css's white for words on a coloured fill: Stop, send, the tab's count */
-  --focus-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  --focus-ring: inset 0 0 0 1px var(--accent);
   display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden;
   background: var(--paper); color: var(--ink);
   font: 450 14px/20px var(--font); -webkit-font-smoothing: auto;
@@ -20,6 +20,9 @@
 /* Buttons and fields take the panel's type and ink unless their own rule says otherwise (:where adds no weight). */
 :where(.side) button, :where(.side) input { font: inherit; color: inherit; outline: none; }
 .side [hidden] { display: none; }
+/* Keyboard focus: the app's 2 px accent ring, never for the pointer. Inside the tool box, which clips, it is drawn inset. */
+.side button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.side .box button:focus-visible { outline-offset: -2px; }
 
 /* Small icon buttons: the dock button, the tool row's, ×. */
 .ib { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 500 13px/1 var(--font); cursor: pointer; transition: background 0.15s ease, color 0.15s ease, transform 0.12s var(--ease-out); }

@@ -646,7 +646,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
     'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
     'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
-    'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+    'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock', 'rec-announce',
     'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
   ];
   for (const id of ids) {
@@ -1009,6 +1009,27 @@ test('a deleted row starts collapsing even when the other calls stay unchanged',
   assert.equal(app.doc.querySelector('.call-row.leaving')?.dataset.callId, deleting.id);
   await new Promise(resolve => setTimeout(resolve, 210));
   assert.deepEqual(app.doc.querySelectorAll('.call-row').map(row => row.dataset.callId), [kept.id]);
+});
+
+test('the recording clock is never a live region; only Recording and Paused are announced, once each', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.html'), 'utf8');
+  const pill = /<span class="rec-pill"[^>]*>/.exec(html)[0];
+  assert.doesNotMatch(pill, /role=|aria-live/, 'the pill with the running clock is not announced');
+  assert.match(html, /<span class="sr" id="rec-announce" role="status" aria-live="polite" aria-atomic="true"><\/span>/);
+  const rec = (over) => ({ calls: [], recording: { active: true, status: 'recording', paused: false, elapsedSec: 69, ...over } });
+  const app = mountListApp(rec());
+  await new Promise((r) => setImmediate(r));
+  const said = app.byId.get('rec-announce');
+  assert.equal(said.textContent, '', 'opening the window mid-call says nothing');
+  app.pushState(rec({ elapsedSec: 70 }));
+  app.pushState(rec({ elapsedSec: 71 }));
+  assert.equal(said.textContent, '', 'the clock moving says nothing');
+  app.pushState(rec({ paused: true, status: 'paused', elapsedSec: 72 }));
+  assert.equal(said.textContent, 'Paused');
+  app.pushState(rec({ paused: false, elapsedSec: 73 }));
+  assert.equal(said.textContent, 'Recording');
+  app.pushState({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  assert.equal(said.textContent, '');
 });
 
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {

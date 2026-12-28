@@ -466,6 +466,15 @@
       send({ type: 'view', view, ...(sample ? { sample: true } : {}) }); // the made-up sample is never counted
     }
   }
+  /** Screen readers hear "Recording" or "Paused" once, when it changes, never the running clock. The first state is only noted, so opening the window mid-call says nothing. */
+  function announceRecording(said) {
+    if (!S.stateAt) return;
+    if (S.recSaid === undefined) { S.recSaid = said; return; }
+    if (said === S.recSaid) return;
+    S.recSaid = said;
+    const node = $('rec-announce');
+    if (node) node.textContent = said;
+  }
   function header() {
     const current = S.view === 'connect' ? 'nav-connect' : S.view === 'settings' ? 'settings' : S.view === 'whats-new' ? 'nav-help' : 'nav-calls';
     for (const id of ['nav-calls', 'nav-connect', 'nav-help', 'settings']) {
@@ -489,6 +498,7 @@
     $('rec-pill').hidden = !active;
     $('rec-pill').classList.toggle('paused', Boolean(r.paused));
     $('rec-label').textContent = r.paused ? 'Paused' : 'Recording';
+    announceRecording(active ? (r.paused ? 'Paused' : 'Recording') : '');
     $('rec-clock').textContent = clock(r.elapsedSec);
     $('stop').disabled = r.status === 'stopping';
     // The sidebar's foot: the signed-in email beside the gear that is Settings.

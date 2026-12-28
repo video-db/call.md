@@ -213,7 +213,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .cu .cu-act.always { opacity: 1; transform: none; margin: 0; }
 .cu-row.joinable:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open)) .cu-grow { grid-template-columns: 1fr; }
 .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open)) :is(.cu-act, .cu-more) { opacity: 1; transform: none; }
-.cu-row:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+.cu-row:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 @property --deg { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 /* The starts-in pie: a hairline ember circle that fills like a clock face over the last 15 minutes. */
 .cu-pie { flex: none; width: 13px; height: 13px; padding: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--accent); background: conic-gradient(var(--accent) var(--deg), transparent 0) content-box; transition: --deg 900ms var(--ease-out); }
@@ -250,6 +250,8 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .call-row + .call-row::before { content: ''; position: absolute; left: 50px; right: 14px; top: 0; height: 1px; background: var(--hair); pointer-events: none; transition: opacity 120ms var(--ease); }
 .call-row:is(:hover, :has(.row-more.open)) { background-color: var(--row-hover); }
 .call-row:is(:focus-visible, :active), .call-row.live:focus { outline: none; background-color: var(--win-pick); }
+/* Keyboard focus keeps the pointer's fill and adds the app's 2 px accent ring, inset. */
+.call-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .call-row:is(:hover, :focus-visible, :active, .live:focus, :has(.row-more.open))::before,
 .call-row:is(:hover, :focus-visible, :active, .live:focus, :has(.row-more.open)) + .call-row::before { opacity: 0; }
 .call-row.live { cursor: default; }
@@ -298,6 +300,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 @keyframes pop-in { from { opacity: 0; transform: scale(.96) translateY(-4px); } }
 .row-menu button { display: block; width: 100%; padding: 5px 9px; border-radius: 8px; text-align: left; }
 .row-menu button:hover, .row-menu button:focus-visible { background: var(--hover); outline: none; }
+.row-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .call-options { width: max-content; min-width: 176px; }
 .call-options button { display: flex; align-items: center; gap: 9px; font-size: 13px; line-height: 18px; font-weight: 520; padding: 6px 9px; }
 .call-options svg.icon { width: 14px; height: 14px; color: var(--muted); }
@@ -366,6 +369,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .pop-menu.open { display: block; transform-origin: top right; animation: pop-in 160ms var(--ease-spring) both; }
 .pop-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px; border-radius: 6px; text-align: left; font: 450 12.5px/16px var(--font); color: var(--text); white-space: nowrap; }
 .pop-menu button:not(:disabled):hover, .pop-menu button:not(:disabled):focus-visible { background: var(--hover); outline: none; }
+.pop-menu button:not(:disabled):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pop-menu button:disabled { opacity: .45; cursor: default; }
 .pop-menu button svg { color: var(--muted); flex: none; }
 /* Each header action anchors its own tip, right-aligned so it never runs off the window. */
@@ -883,6 +887,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .gs-close svg { width: 12px; height: 12px; }
 .gs-step, .gs-sample, .help-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 490 12.5px/17px var(--font); text-align: left; cursor: pointer; transition: background-color var(--t-micro) var(--ease-out); }
 .gs-step:hover, .gs-sample:hover, .help-menu button:hover, .help-menu button:focus-visible { background: var(--hover); outline: none; }
+.help-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .gs-step.done { color: var(--muted); }
 .gs-tick { flex: none; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); display: grid; place-items: center; color: #fff; }
 .gs-step.done .gs-tick { background: var(--sw-on); box-shadow: none; animation: gs-tick var(--t-comp) var(--ease-spring) both; }

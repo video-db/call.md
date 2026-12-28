@@ -150,6 +150,27 @@ test('a file that began late: what was said before it is outside, and the rest p
   both(call(100, [says(5), says(60)], { length_sec: 80, began_at: iso(20) }), [OUTSIDE, 40]);
 });
 
+test('a call cut off by a crash: its file goes on after the last saved line, so only a saved start tells where it began', () => {
+  const crashed = (end, events, exp) => {
+    const raw = call(end, events, exp);
+    raw.events = raw.events.map((e) => (e.t === 'ended' ? { ...e, reason: 'interrupted' } : e));
+    return raw;
+  };
+  // The last line is saved at 60 s, and the file ends at 70 s.
+  const said = [says(13), says(55)];
+  const pause = [{ t: 'paused', ts: ms(25) }, { t: 'resumed', ts: ms(45) }];
+  both(crashed(60, said, { length_sec: 74.8, began_at: iso(-4.8) }), [17.8, 59.8]);
+  both(crashed(60, [...said, ...pause], { length_sec: 74.8, began_at: iso(-4.8) }), [17.8, 59.8]);
+  // Without a saved start its length would say -14.8 s: as before.
+  for (const exp of [{}, { began_at: null }]) {
+    const p = places(crashed(60, said, { length_sec: 74.8, ...exp }));
+    assert.equal(p.clip, null);
+    assert.deepEqual(p.play, [13, 55]);
+  }
+  // Asleep for 10 s, and 10 s more in the file than in the call: the length can't say whether the file has the sleep.
+  both(crashed(60, [...said, { t: 'slept', ts: ms(40), from: ms(30), to: ms(40) }], { length_sec: 64.8, began_at: iso(-4.8) }), [17.8, UNKNOWN]);
+});
+
 test('an earlier call whose capture ran twice: as before', () => {
   const p = places(call(148.5, restarted, { length_sec: 55.5 }));
   assert.equal(p.clip, null);

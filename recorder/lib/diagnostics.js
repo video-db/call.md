@@ -50,6 +50,9 @@ const RULES = [
   [/(https?:\/\/[^\s"'?#]+)\?[^\s"']*/g, '$1?[query redacted]'],
   // Email addresses
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email]'],
+  // A display's own name, which can be a person's ("Zoe's TV"), in the two messages of recorder.js that say it
+  [/(?<="msg":")(?!Display \d+ isn't)(?:[^"\\\n]|\\.)+(?= isn't connected\. Recording audio only\.")/g, 'A display'],
+  [/(?<="msg":"Couldn't record )(?!Display \d+\.)(?:[^"\\\n]|\\.)+(?=\. Recording audio only\.")/g, 'a display'],
 ];
 
 const STAMP = '\\d{4}-\\d{2}-\\d{2}-\\d{4}-'; // how a call's id starts (newMeetingId in paths.js); its title follows
@@ -154,10 +157,10 @@ anywhere; share it only if you choose to.
 What is inside
 - report.json: Call.md and system versions, your computer's chip, memory, free disk
   space, language and time zone, permission states, whether and how you are signed in,
-  your settings (choices only), the app or display chosen for recording, what Call.md is
-  doing now (recording, or how far sending one has got), an id for this launch, and the
-  state of your recent recordings (dates, lengths, VideoDB's id for the recording session
-  and whether they reached VideoDB).
+  your settings (choices only), the app or the number of the display chosen for recording,
+  what Call.md is doing now (recording, or how far sending one has got), an id for this
+  launch, and the state of your recent recordings (dates, lengths, VideoDB's id for the
+  recording session and whether they reached VideoDB).
 - logs/: Call.md's logs from the last ${REPORT_DAYS} days, with what the recorder said about
   itself.
 
@@ -196,6 +199,13 @@ function recentRecordings(meetingsDir, listIds, n = 20) {
   return out;
 }
 
+/** The facts without the screen button's words: they can be a display's own name. Its number, or the window's app, stays. */
+function withoutDisplayName(facts) {
+  if (!facts.recorder?.screen) return facts;
+  const { label, ...screen } = facts.recorder.screen;
+  return { ...facts, recorder: { ...facts.recorder, screen } };
+}
+
 /**
  * The report's files, keyed by their path in the zip. facts: what main.js
  * knows (app, system, permissions, account, settings, recordings, sending).
@@ -207,7 +217,7 @@ function collectReport(reportId, { facts = {}, callIds = [], logDir = null, extr
   const nameCalls = callCodes(callIds); // one for the whole report: a call has the same code in every file
   const files = {
     'README.txt': Buffer.from(README),
-    'report.json': Buffer.from(redact(JSON.stringify({ reportId, createdAt: now.toISOString(), ...facts }, null, 2), home, nameCalls)),
+    'report.json': Buffer.from(redact(JSON.stringify({ reportId, createdAt: now.toISOString(), ...withoutDisplayName(facts) }, null, 2), home, nameCalls)),
   };
   const since = new Date(now.getTime() - REPORT_DAYS * 24 * 60 * 60 * 1000);
   let budget = REPORT_MAX_LOG_BYTES;

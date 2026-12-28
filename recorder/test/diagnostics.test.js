@@ -211,6 +211,23 @@ test('without a home folder nothing is taken for one, and a plain path on this c
   assert.equal(D.redact(JSON.stringify({ file: path.join(os.homedir(), 'x') })).includes(JSON.stringify(os.homedir()).slice(1, -1)), false);
 });
 
+test('a display is in the report by its number, never by its own name', () => {
+  const dir = tmp();
+  const names = ['Zoe\'s TV', 'The "big" Zoe', 'Zoe. Recording'];
+  const said = [...names, 'Display 2'].flatMap((name) => [`${name} isn't connected. Recording audio only.`, `Couldn't record ${name}. Recording audio only.`]);
+  const others = ["Couldn't record that window. Audio only.", 'The live transcript is back.'];
+  fs.writeFileSync(path.join(dir, 'recorder.log'), [...said, ...others].map((msg) => line({ msg })).join(''));
+  const screen = { available: true, live: false, state: 'next', app: 'Display 2', display: 2, label: 'Zoe\'s TV', on: true };
+  const facts = { recorder: { status: 'idle', sending: null, screen } };
+  const files = D.collectReport('CM-261030-ABCD', { facts, logDir: dir });
+  const { label, ...kept } = screen;
+  assert.deepEqual(JSON.parse(files['report.json']).recorder, { status: 'idle', sending: null, screen: kept });
+  assert.equal(screen.label, label, 'the app\'s own state is not changed');
+  const messages = files['logs/recorder.log'].toString().trim().split('\n').map((l) => JSON.parse(l).msg);
+  const nameless = names.flatMap(() => ["A display isn't connected. Recording audio only.", "Couldn't record a display. Recording audio only."]);
+  assert.deepEqual(messages, [...nameless, ...said.slice(-2), ...others]);
+});
+
 test('two reports give the same call different codes, so a name can\'t be guessed and checked', () => {
   const id = P.newMeetingId('Weekly', WHEN);
   const codes = Array.from({ length: 5 }, () => codesIn(reportOf({ ids: [id], lines: [line({ meeting: id })] }).all)).map((found) => {

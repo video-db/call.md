@@ -651,6 +651,7 @@ svg.icon.talk-chev { width: 12px; height: 12px; color: var(--faint); transform: 
 .pin-mark:hover { transform: scaleY(1.3); }
 .connect { max-width: 600px; padding: 14px 10px; }
 .connect .lede { color: var(--muted); margin: 0 0 14px; }
+.connect .lede > .button { margin-left: 8px; color: var(--text); } /* Sign in, signed out: as Connect's other buttons, not the line's muted ink */
 .connect-group { border-radius: 12px; background: var(--fill); }
 .connect-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
 .connect-chapter { margin: 22px 2px 8px; font: 700 10.5px/14px var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }

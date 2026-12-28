@@ -1658,7 +1658,7 @@
     const lede = el('p', 'lede', signedIn ? 'Ask about any call in Claude or ChatGPT' : 'Sign in to use your calls in Claude or ChatGPT');
     if (signedIn) lede.append(' ', infoMark('Nothing is shared until you ask. Your calls stay in your VideoDB account.'));
     // Signed out, the line offers the same sign-in as Settings, beside it.
-    else lede.append(' ', button('Sign in', 'button small', () => action({ type: 'signin' })));
+    else lede.append(button('Sign in', 'button small', () => action({ type: 'signin' })));
     wrap.append(lede);
     const card = signedIn ? connectCard(S.state.connectCard) : null;
     if (card) wrap.append(card);

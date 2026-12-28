@@ -19,7 +19,9 @@ const AGENTS = Object.freeze({
   claude: Object.freeze({
     name: 'Claude Code',
     minVersion: '2.0.0', // stream-json with partial messages, --strict-mcp-config, auth status
-    answersVersion: '2.1.248', // --restricted, which keeps an answer's reading inside the call's folder (lib/claude-direct.js)
+    // --restricted, which keeps an answer's reading inside the call's folder (lib/claude-direct.js): from 2.1.248, and
+    // from 2.1.295 it and --tools also hold for tools that Claude Code adds after its start
+    answersVersion: '2.1.295',
     // Anthropic's Claude Code documentation
     urls: Object.freeze({ install: 'https://code.claude.com/docs/en/setup#install-claude-code', signin: 'https://code.claude.com/docs/en/authentication', update: 'https://code.claude.com/docs/en/setup#update-claude-code' }),
   }),

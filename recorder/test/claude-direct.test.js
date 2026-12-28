@@ -17,7 +17,7 @@ const folder = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'call
 const agent = { id: 'claude', name: 'Claude', file: 'claude' };
 const viaNode = (mode, extra = {}) => (file, args, opts) => spawnProcess(process.execPath, [FAKE, ...args], { ...opts, env: { ...opts.env, FAKE_CLAUDE: mode, ...extra } });
 
-const VERSION = '2.1.248'; // the oldest an answer uses
+const VERSION = '2.1.295'; // the oldest an answer uses
 
 test('the person\'s own claude, read only: just the reading tools in the folder it runs in, their settings and MCP servers off, nothing saved', () => {
   const a = C.answerArgs('Q');
@@ -55,7 +55,7 @@ test('an answer reads the call\'s folder and nothing outside it, a link that lea
 test('a Claude Code that is too old, or whose version can\'t be read, is never asked', async () => {
   let started = 0;
   const spawn = (...a) => ((started += 1), viaNode('ok')(...a));
-  for (const [version, reason] of [['2.1.247', 'needs update'], ['2.0.0', 'needs update'], [null, 'failed']]) {
+  for (const [version, reason] of [['2.1.294', 'needs update'], ['2.0.0', 'needs update'], [null, 'failed']]) {
     assert.deepEqual(await C.ask({ agent, version, folder: folder(), prompt: 'x', spawn }), { ok: false, reason }, String(version));
   }
   assert.equal(started, 0);
@@ -76,7 +76,12 @@ test('a provider, proxy or key helper in the person\'s settings: a failed answer
     save(s);
     assert.equal(C.ownConnection(env), true, JSON.stringify(s));
   }
-  for (const s of [{}, 'broken {', 'null', { model: 'opus', env: { CLAUDE_CODE_USE_BEDROCK: '0', EDITOR: 'vi' } }, { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } }]) {
+  for (const s of ['broken {', 'null']) {
+    save(s);
+    assert.equal(C.ownConnection(env), null, `can't tell: ${s}`);
+    assert.equal((await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode('auth'), env })).reason, 'signed out', 'not claimed');
+  }
+  for (const s of [{}, { model: 'opus', env: { CLAUDE_CODE_USE_BEDROCK: '0', EDITOR: 'vi' } }, { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } }]) {
     save(s);
     assert.equal(C.ownConnection(env), false, JSON.stringify(s));
   }

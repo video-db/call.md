@@ -19,9 +19,9 @@ test('each agent\'s card: ready, not on this computer, sign in, needs an update;
   assert.equal(L.status({ agent: 'claude', found: true, version: '1.0.3' }).text, 'Claude Code needs an update');
   assert.equal(L.status({ agent: 'codex', found: true, signedIn: null, version: null }).state, 'ready', 'what can\'t be told isn\'t said');
   // An answer about a call needs a newer Claude Code than the rest; Codex's is the same for both.
-  assert.equal(L.status({ agent: 'claude', found: true, version: '2.1.247' }).state, 'ready');
-  assert.equal(L.status({ agent: 'claude', found: true, version: '2.1.247', answers: true }).state, 'needs-update');
-  assert.equal(L.status({ agent: 'claude', found: true, version: '2.1.248', answers: true }).state, 'ready');
+  assert.equal(L.status({ agent: 'claude', found: true, version: '2.1.294' }).state, 'ready');
+  assert.equal(L.status({ agent: 'claude', found: true, version: '2.1.294', answers: true }).state, 'needs-update');
+  assert.equal(L.status({ agent: 'claude', found: true, version: '2.1.295', answers: true }).state, 'ready');
   assert.equal(L.status({ agent: 'codex', found: true, version: '0.175.0', answers: true }).state, 'ready');
   assert.equal(L.fixUrl('signin', 'codex'), 'https://developers.openai.com/codex/auth');
   assert.equal(L.fixUrl('update', 'claude'), 'https://code.claude.com/docs/en/setup#update-claude-code');

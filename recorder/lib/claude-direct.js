@@ -7,11 +7,11 @@
  * relay the usage). No ACP adapter and no Agent SDK.
  *
  * An answer about a call: `claude -p` in the call's folder with only the reading tools (Read, Grep, Glob), which Claude
- * Code itself keeps inside that folder, links included (--restricted, Claude Code 2.1.248 or newer; an older one is
+ * Code itself keeps inside that folder, links included (--restricted, Claude Code 2.1.295 or newer; an older one is
  * never asked). Nothing else is allowed (--permission-mode dontAsk), MCP servers and the person's customizations are off,
  * no session is saved, and the answer streams (stream-json with partial messages). --restricted also leaves out the
- * person's settings file, so a provider, proxy or key helper set there isn't used: when an answer then fails, the
- * reason is 'own settings'. The same rules as Codex's answers (lib/acp.js): what
+ * person's settings file, so a provider, proxy or key helper set there isn't used: the person is told before the
+ * first question (lib/answer-here.js agreed), and when an answer fails, the reason is 'own settings'. The same rules as Codex's answers (lib/acp.js): what
  * Claude says before it uses a tool is progress, not the answer; separate messages are paragraphs; an error is never
  * shown as the answer. Resolves the same results as acp.ask.
  */
@@ -72,14 +72,15 @@ function answerArgs(prompt) {
 // How a person's Claude Code settings reach Anthropic another way than its own sign-in: a key helper, or these in env.
 const OWN_KEYS = Object.freeze(['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh']);
 const OWN_ENV = /^(ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN|CUSTOM_HEADERS|UNIX_SOCKET)|CLAUDE_CODE_(OAUTH_TOKEN|CLIENT_CERT|CLIENT_KEY|USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS))|HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i;
-/** Whether the person's Claude Code settings hold such a setting: yes or no only, never which one or its value. */
+/** Whether the person's Claude Code settings hold such a setting: true, false or null (can't tell), never which one or its value. */
 function ownConnection(env = process.env) {
   try {
     const s = JSON.parse(fs.readFileSync(path.join(claudeConfigDir(env), 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    if (!s || typeof s !== 'object') return null;
     const set = (v) => typeof v === 'string' && !['', '0', 'false'].includes(v.trim().toLowerCase());
     return OWN_KEYS.some((k) => set(s[k])) || Object.entries(s.env || {}).some(([k, v]) => OWN_ENV.test(k) && set(String(v)));
-  } catch {
-    return false; // none, or not readable
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? false : null;
   }
 }
 
@@ -255,7 +256,7 @@ function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset
       }
     });
     // Never reached Claude, and the person's own way there is in the settings an answer doesn't use: said as such.
-    const why = (reason) => (['signed out', 'offline', 'failed', 'timeout'].includes(reason) && !text && !held && ownConnection(env) ? 'own settings' : reason);
+    const why = (reason) => (['signed out', 'offline', 'failed', 'timeout'].includes(reason) && !text && !held && ownConnection(env) === true ? 'own settings' : reason);
     child.on('close', (code) => {
       if (stopped) return finish({ ok: false, reason: why(stopped), text });
       if (result && result.is_error) {

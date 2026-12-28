@@ -85,11 +85,25 @@ function ending(result, id = 'codex') {
 /** The meta line alone (ending). */
 const metaLine = (result, id = 'codex') => ending(result, id).text;
 
-/** What the person agrees to once per agent, before its first answer (#ask-here-consent). Only Claude Code is kept to the folder. */
-function consentText(id = 'codex') {
+/**
+ * What the person agrees to once per agent, before its first answer (#ask-here-consent). Only Claude Code is kept to the
+ * folder. ownSettings: their Claude Code settings hold a provider, proxy or key helper, or it can't be told (agreed).
+ */
+function consentText(id = 'codex', { ownSettings = false } = {}) {
   const w = words(id);
-  if (id === 'claude') return "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. It can't change anything.";
+  if (id === 'claude') return `Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account.${ownSettings ? " A provider, proxy or key helper in your Claude Code settings isn't used here." : ''} It can't change anything.`;
   return `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to ${w.company} under your ${w.account} account. It can't change anything.`;
+}
+
+/**
+ * Whether the person agreed to what an agent's answers send. consent: { codex, claude, claude_settings }, each a date.
+ * With a connection of their own in Claude Code's settings (own() true, or null: can't tell), an answer goes another way
+ * than they set up, so they agree once to that too (claude_settings). own is asked only when it matters.
+ */
+function agreed(id, consent, own) {
+  const c = consent || {};
+  if (!c[id]) return false;
+  return id !== 'claude' || Boolean(c.claude_settings) || own() === false;
 }
 
 /**
@@ -106,4 +120,4 @@ function prompt(question) {
   ].join('\n');
 }
 
-module.exports = { AGENT_WORDS, loginFromStatus, QUESTION_MAX, cleanQuestion, readiness, SIGNED_OUT_NOTE, signedOutNote, ending, metaLine, consentText, prompt };
+module.exports = { AGENT_WORDS, loginFromStatus, QUESTION_MAX, cleanQuestion, readiness, SIGNED_OUT_NOTE, signedOutNote, ending, metaLine, consentText, agreed, prompt };

@@ -4070,6 +4070,18 @@ function answerConsent(s = getSettings()) {
   return c && typeof c === 'object' ? c : {};
 }
 
+const answersAgreed = (agent) => answerHere.agreed(agent, answerConsent(), claudeDirect.ownConnection);
+/** What the person is asked to agree to, and then saves: with the line on their own Claude Code settings only if it showed. */
+const consentShown = {};
+function askConsent(agent) {
+  consentShown[agent] = agent === 'claude' && claudeDirect.ownConnection() !== false;
+  return answerHere.consentText(agent, { ownSettings: consentShown[agent] });
+}
+function saveConsent(agent) {
+  const at = new Date().toISOString();
+  return trySettings({ answer_here_consent: { ...answerConsent(), [agent]: at, ...(agent === 'claude' && consentShown.claude ? { claude_settings: at } : {}) } });
+}
+
 /**
  * Whether Answers in Call.md is on and can run, and with which agent: { on, ready, agent, agents, reason, note,
  * hidden } (Settings and the call page). One choice for answers and meetings (local_agent, #local-agent): the chosen
@@ -4184,8 +4196,8 @@ function askHere(msg) {
   if (!dir) return { ok: false };
   if (!question) return { ok: false, message: 'Type a question first.' };
   const agentId = state.agent;
-  // Nothing goes to an agent's company before the person agreed, once per agent (#ask-here-consent).
-  if (!answerConsent()[agentId]) return { ok: false, needsConsent: true, agent: agentId, text: answerHere.consentText(agentId) };
+  // Nothing goes to an agent's company before the person agreed, once per agent (#ask-here-consent, answersAgreed).
+  if (!answersAgreed(agentId)) return { ok: false, needsConsent: true, agent: agentId, text: askConsent(agentId) };
   if (askHereRun) askHereRun.abort(); // a new question replaces the answer
   const run = new AbortController();
   askHereRun = run;
@@ -4803,7 +4815,7 @@ async function appAction(msg) {
     case 'answer-here-consent': {
       // The person agreed, on the call's page, to what this agent's answers send (answerHere.consentText).
       const agent = answerHereState().agents.some((a) => a.id === msg.agent) ? msg.agent : null;
-      return { ok: Boolean(agent) && trySettings({ answer_here_consent: { ...answerConsent(), [agent]: new Date().toISOString() } }) };
+      return { ok: Boolean(agent) && saveConsent(agent) };
     }
     case 'assistants-check': checkChatGPT(); checkClaudeMcp(); return assistantsState(); // the Connect page shows
     case 'claude-connectors': return openClaudeConnector().then((opened) => ({ opened })); // Open Claude, on Connect
@@ -5545,10 +5557,10 @@ async function featureMessage(event, msg) {
       if (feature === 'meetings') {
         if (agent !== 'claude') return refused();
         if (!trySettings({ meetings_consent: { ...(getSettings().meetings_consent || {}), claude: new Date().toISOString() } })) return refused();
-      } else if (engine !== 'videodb' && !trySettings({ answer_here_consent: { ...answerConsent(), [agent]: new Date().toISOString() } })) return refused();
+      } else if (engine !== 'videodb' && !saveConsent(agent)) return refused();
       log('info', 'engine agreed', { feature, engine });
-    } else if (transcript && engine !== 'videodb' && !answerConsent()[agent]) {
-      return { ...settingsData(), needsConsent: { feature, engine, text: answerHere.consentText(agent) } };
+    } else if (transcript && engine !== 'videodb' && !answersAgreed(agent)) {
+      return { ...settingsData(), needsConsent: { feature, engine, text: askConsent(agent) } };
     }
     if (feature === 'meetings') {
       const r = await settingsInvoke(event, { type: 'local-agent', agent });

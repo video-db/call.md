@@ -1096,7 +1096,7 @@ test('Quit waits for a usable link after processing completes, including across 
   assert.equal(infoOf(m.dir).export.video_id, 'm-file-1');
   menu.advance();
   assert.deepEqual(menu.exits, []);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
   await ctx.rec.shutdown();
   const again = setup({ dataDir: ctx.dataDir, keepCapture: true });
   t.after(() => again.rec.shutdown());
@@ -1742,7 +1742,7 @@ test('Quit waits for the durable ready page step, not later summary or coach upd
   assert.match(infoOf(m.dir).page_step, /^ready:/);
   assert.deepEqual(menu.exits, ['quit']);
   assert.equal(menu.notices.length, 1);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
 });
 
 for (const limited of [false, true]) {
@@ -1794,7 +1794,7 @@ for (const limited of [false, true]) {
       assert.equal(menu.notices.length, 1);
     }
     assert.deepEqual(ctx.requests.map(r => r.method), limited ? ['POST', 'PATCH', 'PATCH'] : ['POST', 'PATCH']);
-    assert.equal(relays(c).length, 1);
+    assert.equal(taken(c).length, 1);
   });
 }
 
@@ -1966,7 +1966,7 @@ test('console settings cannot finish a recording or become its page playback lin
   await until(() => menu.exits.length);
   assertPlayable(m.dir, supportedPlayer);
   assert.ok(ctx.requests.every(r => !r.html.includes('href="https://console.videodb.io/settings"')));
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
 });
 
 for (const delayed of [false, true]) {
@@ -2092,7 +2092,7 @@ test('a player-only page holds Quit until the shared renderer provides playback'
   await until(() => menu.exits.length);
   assert.match(ctx.requests[1].html, /data-player="listen"/);
   assert.match(infoOf(m.dir).page_step, /^ready:/);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
 });
 
 test('Quit after local readiness waits through a rate limit and updates the same page', async t => {
@@ -2514,7 +2514,7 @@ test('a temporary meeting read failure at delivery preserves the result and the 
   await until(() => menu.exits.length);
   assert.equal(failures(), 2);
   assert.equal(verified, true);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
   assert.match(infoOf(m.dir).page_step, /^ready:/);
 });
@@ -3542,7 +3542,7 @@ test('opening and closing the picker at 80% leaves the same sender running throu
   assert.equal(rec.delivery.sender(), c);
   assert.equal(did(c, 'shutdown'), false);
   assert.equal(FakeCaptureClient.instances.length, 2);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
   c.delivered();
   assert.equal(infoOf(m.dir).export.status, 'ready');
 });

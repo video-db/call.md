@@ -715,7 +715,7 @@ test('a recording still processing: the page says processing, how long, and that
   assert.doesNotMatch(renderFixture(R.buildReview(whole, { now: at(500) })), /stopped early/);
 });
 
-test("a recording without a side's sound: the page says that, with a player, a link or shared, and nothing when that side was muted throughout", () => {
+test("a recording without a side's sound: the page says that, with a player, a link or shared (there never as “your microphone”), and nothing when that side was muted throughout", () => {
   const page = (extra, platform, url, options) => {
     const raw = meeting({ exported: false, extra });
     raw.info.export = { status: 'ready', source: 'file', video_id: 'm-part-1', player_url: url, length_sec: 200, partial: 'missing_audio_sources' };
@@ -729,7 +729,7 @@ test("a recording without a side's sound: the page says that, with a player, a l
     const embedded = page([], platform, player);
     assert.match(embedded, /<iframe/);
     assert.ok(embedded.includes(`<span class="btn-note">${note}</span>`), `${platform}, the player`);
-    assert.ok(page([], platform, player, { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${note}</span>`), `${platform}, shared`);
+    assert.ok(page([], platform, player, { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${notes.darwin}</span>`), `${platform}, shared`);
     for (const url of [link, player]) {
       assert.doesNotMatch(page([], platform, url), /stopped early/);
       assert.doesNotMatch(page([{ t: 'muted', ts: at(0), src: 'me', muted: true }], platform, url), /stopped early|in this recording\./);
@@ -746,10 +746,11 @@ test('a recording that lacks a part of the call: the page says that first, with 
     return renderHeader(R.buildReview(raw, { now: at(500), platform: 'win32' }), options);
   };
   const part = 'Part of this call is missing from the recording.';
-  for (const [partial, note] of [[null, part], ['interrupted', part], ['missing_audio_sources', `${part} Your microphone isn&#39;t in this recording.`]]) {
+  const mic = `${part} Your microphone isn&#39;t in this recording.`, side = `${part} One side&#39;s sound isn&#39;t in this recording.`;
+  for (const [partial, note, shared = note] of [[null, part], ['interrupted', part], ['missing_audio_sources', mic, side]]) {
     assert.ok(page(partial, 'https://console.videodb.io/player?url=p').includes(`Opens in the VideoDB player. ${note}</span>`), 'a link');
     assert.ok(page(partial, 'https://player.videodb.io/watch?v=example').includes(`<span class="btn-note">${note}</span>`), 'the player');
-    assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${note}</span>`), 'shared');
+    assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${shared}</span>`), 'shared');
   }
 });
 
@@ -764,7 +765,7 @@ test('a published page that plays the recording itself says what is missing, rig
     return html.match(/<div class="actions"><div class="player"><video [^>]*data-src="https:\/\/play\.videodb\.io\/v1\/p\.m3u8"[^>]*><\/video><\/div>(.*?)<\/div>/)[1];
   };
   const note = text => `<span class="btn-note">${text}</span>`;
-  const part = 'Part of this call is missing from the recording.', side = 'Your microphone isn&#39;t in this recording.';
+  const part = 'Part of this call is missing from the recording.', side = 'One side&#39;s sound isn&#39;t in this recording.';
   assert.equal(page('interrupted', crash), note(part));
   assert.equal(page('missing_audio_sources', crash), note(`${part} ${side}`));
   assert.equal(page('missing_audio_sources', []), note(side));

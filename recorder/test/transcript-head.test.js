@@ -113,6 +113,22 @@ test('a word without a voice belongs to the voice around it, and to nobody betwe
   assert.deepEqual(sides(T.headLines([...a, ...b, ...laterWords], laterLines, START)), [['me', 'Can you all hear me well?'], ['unnamed', 'Yes,'], ['them', 'I can.']]);
 });
 
+test('after a sleep the recording is behind the call: no opening line gets a name from words said then', () => {
+  // I talk nearly all the time. The computer sleeps from 60 to 96 s, so later words stand 36 s earlier in the recording.
+  const slept = { t: 'slept', ts: START + 96_000, from: START + 60_000, to: START + 96_000 };
+  const turns = [];
+  for (let t = 13; t < 300; t += 10) if (t < 50 || t > 96) turns.push(['A', t, 'me', `Point ${t} is about the plan that we have for the coming spring and the summer after it.`]);
+  const answer = ['B', 199.1, 'them', 'That is fine with me and I will tell the others about it.'];
+  const reply = ['B', 53.5, 'them', 'Yes, I can hear you very well over here.'];
+  const fill = (...said) => {
+    const events = [...said.map(([, from, src, sentence]) => live(from, from + sentence.split(' ').length / 3, sentence, src)), slept];
+    const index = said.flatMap(([speaker, from, , sentence]) => saying(speaker, from > 96 ? from - 36 : from, sentence));
+    return sides(T.headLines([...saying('B', 1, 'Good morning, can you hear me?'), ...index], events, START));
+  };
+  assert.deepEqual(fill(...turns, answer), [['unnamed', 'Good morning, can you hear me?']]);
+  assert.deepEqual(fill(...turns, reply, answer), [['them', 'Good morning, can you hear me?']], 'known from before the sleep');
+});
+
 test('with one side muted or not recorded all the while, an opening line is the other side\'s without any voice', () => {
   const head = saying(null, 1, 'Good morning to you all.');
   const mute = (src, sec, muted = true, more = {}) => ({ t: 'muted', src, muted, ts: START + sec * 1000, ...more });

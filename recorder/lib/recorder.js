@@ -70,6 +70,7 @@ const KINDS = ['session', 'me', 'them']; // one live connection for the capture 
 const TICK_MS = 5_000;
 const COACH_EVERY_MS = 15_000;
 const EXPORT_STALE_MS = 24 * 60 * 60 * 1000;
+const SILENT_SEC = 0.5; // a file with less recorded sound than this has none: a mute and the capture's end are never noted at the same instant
 const MIX_PAST_MS = 7 * 24 * 60 * 60 * 1000; // at launch, meetings this recent without a recording link get the mixed recording
 const MIX_TRACK_ERRORS = 5; // a stream whose export keeps failing is left out of the mix after this many tries
 const MIX_RENDER_TRIES = 2; // a mix render that fails is tried once more
@@ -204,6 +205,7 @@ const TIMING = Object.freeze({
   streamPollMs: 2000,
   livePollMs: 500, // while waiting for recording-live: how often to check the meeting is still on
   streamWaitMs: 5 * 60_000,
+  streamAgainMs: [30_000, 60_000, 120_000, 240_000], // no streams came: they are asked for again after these waits, then every last one, until Stop
   lateStreamPollMs: 10000, // a stream that opens late is looked for this often, for lateStreamWaitMs
   lateStreamWaitMs: 5 * 60_000,
   exportFastMs: 5000, // the recording link: checked every 5 s for two minutes, then every 30 s up to an hour
@@ -585,6 +587,17 @@ function pendingPhase(info) {
   return null;
 }
 
+/** Whether a recording was made, or is being made, from the call's streams at VideoDB. */
+const madeFromStreams = (exp) => Boolean(exp && (exp.video_id || (exp.stage && exp.stage !== 'exporting') || exp.render || exp.result ||
+  (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')));
+
+/**
+ * A call that failed on its streams alone: they had no sound, or did not come in time. A mix that ran out of time in an
+ * earlier version left no word of what it had asked VideoDB for (no resume), so that one is not known to be alone.
+ */
+const streamsGaveUp = (exp) => exp?.status === 'failed' && exp.source !== 'file' &&
+  (exp.reason === 'no_audio' || (exp.reason === 'timeout' && (exp.source !== 'mix' || Boolean(exp.resume))));
+
 class Recorder {
   /**
    * deps: dataDir, sdk, CaptureClient, auth, getSettings, patchSettings, log,
@@ -674,7 +687,8 @@ class Recorder {
       log: deps.log,
       canSend: sessionId => this.ownsDelivery(sessionId),
       mayClaim: sessionId => this.mayClaimFile(sessionId),
-      claim: sessionId => this.claimFile(sessionId),
+      claim: (sessionId, file) => this.claimFile(sessionId, file),
+      sound: sessionId => this.fileSound(sessionId),
       answering: sessionId => ['request_running', 'answer_saved'].includes(this.fileClaim(sessionId)),
       onLeft: (sessionId, reason) => this.leftWaiting(sessionId, reason),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
@@ -2595,7 +2609,8 @@ class Recorder {
       startWait: { me: null, them: null }, // since when a started transcript has not said transcript_started
       instant: false, // capture 0.3.6: recording at once, the live streams later (recording-live)
       liveWait: null, // while the transcript waits for recording-live: call it with 'live' or 'unavailable'
-      liveGaveUp: false, // no streams came (LIVE_UNAVAILABLE, or none in time): the transcript starts at the next recording-live
+      liveGaveUp: false, // no streams came (LIVE_UNAVAILABLE, or none in time): askStreamsAgain goes on, and recording-live starts the transcript at once
+      askingStreams: false, // askStreamsAgain runs
       transcriptRestarts: { me: 0, them: 0 },
       stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
       halts: [], // the mute, pause and resume events of the call (withoutMuted)
@@ -3927,9 +3942,9 @@ class Recorder {
     return m.renewing;
   }
 
-  notice(m, level, message) {
+  notice(m, level, message, more = {}) {
     this.log(level, message);
-    if (m && m.dir) this.append(m, { t: 'notice', level, message });
+    if (m && m.dir) this.append(m, { t: 'notice', level, message, ...more });
   }
 
   /** A warning the user must see: on the controls, and in events.jsonl for Claude. */
@@ -4375,12 +4390,46 @@ class Recorder {
     for (const side of SIDES) this.syncTranscript(m, side);
   }
 
+  /** What the capture program calls the file it writes now: each time the capture runs it writes another one. */
+  fileNamed(m) {
+    const id = m.capture && m.capture.recordingId;
+    return id ? { recording: id } : {};
+  }
+
+  /**
+   * Which of a call's files have sound: Map of recording id to true, or to false for a file in which nothing was
+   * recorded: the call was paused for as long as it ran, or both sides were muted and no window or display was recorded.
+   * A file that is neither, or that the log doesn't name, is left out. Null: the log can't settle it. Undefined: it
+   * can't be read now, or isn't complete yet.
+   */
+  fileSound(sessionId) {
+    const id = this.folderOfSession(sessionId);
+    if (!id) return null;
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const info = store.readInfo(path.join(dir, 'info.json'));
+    if (info === store.READ_BUSY) return undefined;
+    if (!info) return null;
+    let events;
+    try {
+      events = store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: true });
+    } catch {
+      return undefined;
+    }
+    // Written last: what was unmuted or shown before is in the log too. Not after Call.md itself was closed in the call.
+    const ended = events.find((e) => e.t === 'ended');
+    if (!ended) return info.status === 'recording' ? undefined : null;
+    if (ended.reason === 'interrupted') return null;
+    const { startedAt, endedAt } = MIX.clockFor({ info, events });
+    const says = (r) => (r.sec >= SILENT_SEC ? true : r.on < SILENT_SEC || !r.screen ? false : null);
+    return new Map(MIX.soundByRun(events, startedAt, endedAt).filter((r) => r.recording).map((r) => [r.recording, says(r)]));
+  }
+
   /** The capture process ended mid-meeting: start it again in the same session, at most twice; otherwise stop and say why. */
   onCaptureExit(m, info) {
     if (this.m !== m || !m.live || m.stopping || m.closed || m.captureDown) return;
     m.captureDown = true;
     this.resetEndSignals(m);
-    this.notice(m, 'error', MIX.CAPTURE_DOWN_NOTICE);
+    this.notice(m, 'error', MIX.CAPTURE_DOWN_NOTICE, this.fileNamed(m));
     this.log('error', 'capture process ended', { code: info && info.code, signal: info && info.signal });
     this.restartCapture(m).catch((error) => this.log('error', 'capture restart failed', { error: String(error) }));
   }
@@ -4424,7 +4473,7 @@ class Recorder {
       m.captureDown = false;
       m.captureOn = { me: true, them: true };
       this.log('info', MIX.CAPTURE_UP_NOTICE);
-      this.keepEvent(m, { t: 'notice', level: 'info', message: MIX.CAPTURE_UP_NOTICE });
+      this.keepEvent(m, { t: 'notice', level: 'info', message: MIX.CAPTURE_UP_NOTICE, ...this.fileNamed(m) });
       this.syncCapture(m); // before any file is written; the screen follows below
       await commandOut();
       if (gone() || m.captureDown) return; // ended again already: that has its own restart
@@ -5798,7 +5847,7 @@ class Recorder {
       if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
       const blocked = this.guardCredit(error);
-      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // the plan says no: waiting for hours is no use
+      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'plan_limit', job.origin); // the plan says no: waiting for hours is no use
       if (blocked || unreachable(error)) return 'pending';
       if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
@@ -5830,7 +5879,8 @@ class Recorder {
   /** The recording could not be saved as a video. The recording link is untouched; the review page stops waiting for it. */
   saveFailed(meetingId, reason, origin) {
     if (this.writeSave(meetingId, { status: 'failed', reason, at: new Date().toISOString() }, {}, origin)) {
-      this.track('callmd_recording_failed', { stage: 'save', error_code: reason });
+      // The plan's refusal is no failure: the recording is ready. So it's not in the usage events.
+      if (reason !== 'plan_limit') this.track('callmd_recording_failed', { stage: 'save', error_code: reason });
       this.log('warn', 'the recording was not saved as a video', { meetingId, reason });
       this.rerenderReview(meetingId, origin);
     }
@@ -6046,6 +6096,7 @@ class Recorder {
       player_url: record.player_url || null,
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
+      ...(record.recording_id ? { recording_id: record.recording_id } : {}), // which of the call's files it is (lib/review.js partMissing)
     }, { sessionId });
     if (record.partial) this.log('warn', record.partial === 'missing_audio_sources' ? "a side's sound is not in the delivered recording" : 'the delivered recording stopped early', { meetingId, reason: record.partial });
     return ready;
@@ -6162,6 +6213,7 @@ class Recorder {
   /**
    * Whether a call that waits for VideoDB's streams may wait for its file instead: the capture program has one for its
    * session, and nothing was made from the streams yet, so the call can't get two recordings. Null: not known now.
+   * The same for a call that gave up on the streams: they had no sound, or never came (streamsGaveUp).
    */
   mayClaimFile(sessionId, key) {
     const claim = this.fileClaim(sessionId, key);
@@ -6176,9 +6228,8 @@ class Recorder {
     if (info === store.READ_BUSY) return 'details_busy';
     if (info?.status === 'recording' || info?.capture_local) return 'has_file';
     const exp = info?.export;
-    if (info?.capture_session_id !== sessionId || exp?.status !== 'pending' || exp.video_id ||
-      (exp.stage && exp.stage !== 'exporting') || exp.render || exp.result || !mediaOwner(info) ||
-      (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')) return 'no';
+    if (info?.capture_session_id !== sessionId || !(exp?.status === 'pending' || streamsGaveUp(exp)) || !mediaOwner(info) ||
+      madeFromStreams(exp) || madeFromStreams(exp.resume)) return 'no';
     if (mediaOwner(info) !== this.pages.owner(key)) return 'other_account';
     if (!Object.hasOwn(info, 'media_pending')) return 'yes';
     // A request to VideoDB began: its answer comes first, while it runs in this process or once it is saved. Otherwise no
@@ -6187,17 +6238,49 @@ class Recorder {
     return savedAnswer(this, info) || 'yes';
   }
 
-  /** A call that waits for its recording is no longer asked about its file: said once per launch, with the reason. */
+  /**
+   * A call is no longer asked about its file: said once per launch, with the reason, when it waits for its recording.
+   * reason: 'no_file' (the list has none) or 'no' (none that can be sent, or its recording comes another way).
+   */
   leftWaiting(sessionId, reason) {
     const id = this.folderOfSession(sessionId);
+    if (id && reason && this.retryStreams(id)) return;
     const claim = reason || this.fileClaim(sessionId);
     if (!id || claim === 'no' || claim === 'has_file' || this.toldWaiting.has(id)) return;
+    if (this.exportNow(id)?.status === 'failed') return; // it waits for nothing
     this.toldWaiting.add(id);
     this.log('info', 'a call goes on waiting for its recording', { meetingId: id, reason: claim === 'yes' ? 'no_list' : claim });
   }
 
-  /** The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile. */
-  claimFile(sessionId) {
+  /**
+   * A recent call that waited in vain for VideoDB's own export, which never comes for audio only: Call.md makes its
+   * recording from the streams now. Any other failed call stays as it is.
+   */
+  retryStreams(id, info = store.readInfo(this.pages.file(id))) {
+    if (this.closed || this.quitting || !info || info === store.READ_BUSY || this.deletes.state(id)) return false;
+    const exp = info.export;
+    const recent = Boolean(info.capture_session_id) && Date.now() - Date.parse(info.ended_at || info.started_at) < MIX_PAST_MS;
+    if (!recent || exp?.status !== 'failed' || exp.reason !== 'timeout' || exp.source === 'mix' || exp.source === 'file') return false;
+    const next = { ...info, export: { status: 'pending', since: Date.now() }, ...(info.status === 'complete' ? { status: 'processing' } : {}) };
+    try {
+      store.writeJson(this.pages.file(id), next, undefined, { ...OUTCOME, base: info });
+    } catch (error) {
+      this.log('warn', 'could not start making a recording from the streams', { meetingId: id, error: String(error.code || error) });
+      return false; // the next launch tries again
+    }
+    this.indexRecording(id, next);
+    this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
+    this.rerenderReview(id);
+    this.pollExport(id);
+    return true;
+  }
+
+  /**
+   * The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile.
+   * file, by the list: 'ready' (closed, and it can be sent), 'open' or 'lost'; 'named' by an event only. A call that already
+   * failed is taken up only for a ready one: null while the list can still say so.
+   */
+  claimFile(sessionId, file = 'named') {
     const m = this.m;
     if (m?.captureSessionId === sessionId && !m.infoSaved) {
       if (m.info) delete m.info.capture_unsure; // Stop saves it
@@ -6208,22 +6291,25 @@ class Recorder {
     const may = this.mayClaimFile(sessionId);
     if (!may) return may;
     const id = this.folderOfSession(sessionId);
-    const file = this.pages.file(id);
-    const info = store.readInfo(file);
+    const infoFile = this.pages.file(id);
+    const info = store.readInfo(infoFile);
     if (!info || info === store.READ_BUSY) return null;
+    const failed = info.export?.status === 'failed';
+    if (failed && file !== 'ready') return file === 'lost' ? false : null;
     // One write: an answer that still comes finds another state of the call, and is refused.
     const unknown = Object.hasOwn(info, 'media_pending') || unknownMedia(info.export);
     delete info.media_pending;
     info.capture_local = true;
-    info.export = this.deliveringRecord(sessionId, Number(info.export.since) || Date.parse(info.ended_at) || Date.now(), 'waiting');
+    info.export = this.deliveringRecord(sessionId, (!failed && (Number(info.export.since) || Date.parse(info.ended_at))) || Date.now(), 'waiting');
+    if (failed && info.status === 'complete') info.status = 'processing';
     if (unknown) info.export.media_unknown = true; // that request may have left something in the account
     try {
-      store.writeJson(file, info, undefined, FILE_CLAIM);
+      store.writeJson(infoFile, info, undefined, FILE_CLAIM);
     } catch (error) {
       this.log('warn', 'could not take up a recording file', { meetingId: id, error: String(error.code || error) });
       return null;
     }
-    this.log('info', 'a recording file was found for a call that waited without one', { meetingId: id });
+    this.log('info', failed ? 'a recording file was found for a call that failed without one' : 'a recording file was found for a call that waited without one', { meetingId: id });
     this.indexRecording(id, info);
     this.rerenderReview(id);
     this.pollExport(id);
@@ -7071,23 +7157,19 @@ class Recorder {
         return failed(error);
       }
     }
+    const ask = () => {
+      if (!recent || info.capture_local || this.mayClaimFile(info.capture_session_id) === false) return false;
+      this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
+      return true;
+    };
     if (retryRepair || info.export?.status === 'pending') {
       // Only the capture journal can tell us if an old local file still exists.
       if (!retryRepair && info.capture_local && info.capture_session_id && !info.export.video_id) this.deliveryStep(id, info);
       // Its capture program may have had a file it could not list when the call began.
-      else if (!retryRepair && recent && !info.capture_local && this.mayClaimFile(info.capture_session_id) !== false) this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
+      else if (!retryRepair) ask();
       // The first poll owns every retry. A failed repair must never enable a new mix.
       this.pollExport(id, { mix });
-    } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
-      // Waited for VideoDB's own export, which never comes for audio only: Call.md makes the recording now.
-      info.export = { status: 'pending', since: Date.now() };
-      if (info.status === 'complete') info.status = 'processing';
-      store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), info, undefined, OUTCOME);
-      this.indexRecording(id, info);
-      this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
-      this.rerenderReview(id);
-      this.pollExport(id);
-    }
+    } else if (info.export?.status === 'failed' && !ask()) this.retryStreams(id, info); // its file first: see leftWaiting
     // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
     if (index >= 30) return; // preserve the previous limit for non-recording recovery
     const saving = recent && this.saveRecord(id) && pinWriting(this, id, info);
@@ -7433,20 +7515,58 @@ class Recorder {
       if (ready === 'unavailable') return this.liveUnavailable(m);
       // 'live', or no word for streamWaitMs: look for the streams as before.
     }
-    let streams;
+    const found = await this.findStreams(m, { timeoutMs: this.t.streamWaitMs, everyMs: this.t.streamPollMs, isCancelled });
+    if (found === null) {
+      m.liveGaveUp = true;
+      this.askStreamsAgain(m);
+    } else if (found) this.beginTranscripts(m, found);
+  }
+
+  /** The call's audio streams at VideoDB: { me, them }, null when there are none so far, or false when nobody needs to look any more. */
+  async findStreams(m, { timeoutMs, everyMs, isCancelled }) {
     try {
-      streams = await this.vdbRead(m, () =>
-        m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs: this.t.streamWaitMs, settleMs: m.absent.me || m.absent.them ? 0 : this.t.streamSettleMs, everyMs: this.t.streamPollMs, isCancelled })
+      const streams = await this.vdbRead(m, () =>
+        m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs, settleMs: m.absent.me || m.absent.them ? 0 : this.t.streamSettleMs, everyMs, isCancelled })
       );
+      return isCancelled() ? false : streams;
     } catch (error) {
       const noCredit = this.guardCredit(error);
       if (noCredit) m.late.over = true; // said in its own words
-      if (noCredit || isCancelled()) return;
+      if (noCredit || isCancelled()) return false;
       this.log('warn', 'the audio streams did not open', { error: String(error) });
-      m.liveGaveUp = true;
-      return;
+      return null;
     }
-    if (isCancelled()) return;
+  }
+
+  /**
+   * No streams came: they are asked for again until they are there or the recording stops, with growing waits (streamAgainMs).
+   * One series at a time. recording-live ends it: the capture says that they are there, and startTranscripts looks for them.
+   */
+  async askStreamsAgain(m) {
+    if (m.askingStreams) return;
+    m.askingStreams = true;
+    const isCancelled = () => this.m !== m || m.stopping || m.closed || !m.liveGaveUp;
+    const waits = this.t.streamAgainMs;
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        await this.pauseFor(m, waits[Math.min(attempt, waits.length - 1)]);
+        if (isCancelled()) return;
+        // Long enough for the second side to follow the first.
+        const found = await this.findStreams(m, { timeoutMs: this.t.streamSettleMs + 2 * this.t.lateStreamPollMs, everyMs: this.t.lateStreamPollMs, isCancelled });
+        if (found === null) continue;
+        if (found) this.beginTranscripts(m, found);
+        return;
+      }
+    } catch (error) {
+      this.log('error', 'transcript start failed', { error: String(error) });
+    } finally {
+      m.askingStreams = false;
+    }
+  }
+
+  /** The streams are there: each side's transcript starts, and a side without one is said. */
+  beginTranscripts(m, streams) {
+    m.liveGaveUp = false;
     this.adoptStreams(m, streams);
     for (const side of SIDES) if (streams[side]) this.syncTranscript(m, side, { initial: true });
     const darwin = this.d.platform === 'darwin';
@@ -7505,6 +7625,7 @@ class Recorder {
     if (m.liveGaveUp) return;
     m.liveGaveUp = true;
     this.log('warn', 'the live streams are not available; recording on this computer only');
+    this.askStreamsAgain(m);
   }
 
   adoptStreams(m, streams) {

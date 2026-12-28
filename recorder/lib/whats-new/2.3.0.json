@@ -5,5 +5,9 @@
     { "id": "summary-language", "title": "Summaries in your language", "body": "Choose one language for new summaries, or keep Automatic.", "target": "settings.ai.summaryLanguage" },
     { "id": "settings-search", "title": "Search across Settings", "body": "Type a word to find matching settings.", "target": "settings.search" }
   ],
-  "notes": []
+  "notes": [
+    "Calls on free accounts now get a summary.",
+    "Words missed during an internet drop are filled in after the call.",
+    "The call page now says when sound is missing from a recording."
+  ]
 }

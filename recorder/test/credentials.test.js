@@ -189,7 +189,7 @@ test('main.js gets the sign-ins from the factory and hands safeStorage over on W
   const uses = main.split('\n').filter((line) => /\bsafeStorage\b/.test(line) && !/^\s*(\*|\/\/)/.test(line));
   assert.deepEqual(uses.map((line) => line.trim().split(' = ')[0]), ['safeStorage,', 'const { credentials }']);
   // Export Diagnostics takes log files from the logs folder only, by name.
-  assert.match(main, /collectReport\(reportId, \{ facts: diagnosticFacts\(\), logDir: L\.logs, extraLogs: \[path\.join\(L\.logs, 'boot\.log'\), path\.join\(L\.logs, 'install\.log'\), path\.join\(L\.logs, 'install\.log\.1'\)\] \}\)/);
+  assert.match(main, /collectReport\(reportId, \{ facts: diagnosticFacts\(\), callIds: P\.listMeetingIds\(DATA\), logDir: L\.logs, extraLogs: \[path\.join\(L\.logs, 'boot\.log'\), path\.join\(L\.logs, 'install\.log'\), path\.join\(L\.logs, 'install\.log\.1'\)\] \}\)/);
   assert.match(main, /Sign in again\. Call\.md could not read the sign-in it saved on this computer\./, 'the message a person sees is unchanged');
 });
 

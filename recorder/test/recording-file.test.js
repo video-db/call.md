@@ -233,7 +233,7 @@ test('a call recorded into a file: its process is kept after Stop, gets a fresh 
   c.delivered({ videoId: 'm-file-1', streamUrl: 'https://stream.example/file-1.m3u8', playerUrl: 'https://console.videodb.io/player?url=file-1' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
   info = infoOf(m.dir);
-  assert.deepEqual(info.export, { status: 'ready', source: 'file', video_id: 'm-file-1', stream_url: 'https://stream.example/file-1.m3u8', player_url: 'https://console.videodb.io/player?url=file-1', length_sec: 61 });
+  assert.deepEqual(info.export, { status: 'ready', source: 'file', video_id: 'm-file-1', stream_url: 'https://stream.example/file-1.m3u8', player_url: 'https://console.videodb.io/player?url=file-1', length_sec: 61, recording_id: FakeCaptureClient.files[0].recordingId });
   assert.equal(info.status, 'complete');
   assert.deepEqual(eventsIn(m.dir).filter((e) => e.t === 'exported').map((e) => [e.video_id, e.source, e.player_url]), [['m-file-1', 'file', 'https://console.videodb.io/player?url=file-1']]);
   assert.match(fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8'), /\*\*Recording:\*\* \[Watch the recording\]\(https:\/\/console\.videodb\.io\/player\?url=file-1\)/);

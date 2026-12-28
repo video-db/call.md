@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const R = require('../lib/review');
+const MIX = require('../lib/mix');
 const renderFixture = require('./review-fixture');
 const { renderHeader } = require('../lib/review-page/header');
 const T = require('../lib/transcript');
@@ -733,6 +734,22 @@ test("a recording without a side's sound: the page says that, with a player, a l
       assert.doesNotMatch(page([], platform, url), /stopped early/);
       assert.doesNotMatch(page([{ t: 'muted', ts: at(0), src: 'me', muted: true }], platform, url), /stopped early|in this recording\./);
     }
+  }
+});
+
+test('a recording that lacks a part of the call: the page says that first, with a player, a link or shared', () => {
+  const notice = (sec, message, recording) => ({ t: 'notice', ts: at(sec), message, recording });
+  const crash = [notice(60, MIX.CAPTURE_DOWN_NOTICE, 'live-1'), notice(62, MIX.CAPTURE_UP_NOTICE, 'live-2')];
+  const page = (partial, url, options) => {
+    const raw = meeting({ exported: false, extra: crash });
+    raw.info.export = { status: 'ready', source: 'file', video_id: 'm-part-1', player_url: url, length_sec: 138, recording_id: 'live-2', ...(partial ? { partial } : {}) };
+    return renderHeader(R.buildReview(raw, { now: at(500), platform: 'win32' }), options);
+  };
+  const part = 'Part of this call is missing from the recording.';
+  for (const [partial, note] of [[null, part], ['interrupted', part], ['missing_audio_sources', `${part} Your microphone isn&#39;t in this recording.`]]) {
+    assert.ok(page(partial, 'https://console.videodb.io/player?url=p').includes(`Opens in the VideoDB player. ${note}</span>`), 'a link');
+    assert.ok(page(partial, 'https://player.videodb.io/watch?v=example').includes(`<span class="btn-note">${note}</span>`), 'the player');
+    assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${note}</span>`), 'shared');
   }
 });
 

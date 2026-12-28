@@ -833,8 +833,9 @@ test('while another try for the word index is on its way the summary goes on wai
 });
 
 test('a try that failed only at naming says nothing about the index, and a new try for the index opens the wait again', async (t) => {
-  const c = indexing(t, refused);
+  const c = indexing(t, refused, { info: { export: { status: 'ready', source: 'file', length_sec: 65, video_id: 'v-1' } } });
   await c.rec.labelVideo(c.id, 'v-1', { renameOnly: true });
+  assert.deepEqual(c.asked, [false], 'the rename was asked for, without an index');
   assert.equal(c.rec.unindexed.has(c.id), false, 'a rename asks for no index');
   await c.rec.labelVideo(c.id, 'v-1');
   assert.equal(c.rec.unindexed.has(c.id), true);

@@ -137,7 +137,7 @@ test('the strip sits between the read line and the summary, with its three contr
   const p = page(freeModel(), true);
   assert.deepEqual(p.order(), ['read', 'upgrade', 'outcome']);
   const row = p.strip().kids[0];
-  assert.deepEqual([row.attrs.role, row.attrs['aria-label'], row.attrs['aria-live']], ['note', 'Summary model', undefined]);
+  assert.deepEqual([row.attrs.role, row.attrs['aria-label'], row.attrs['aria-live']], ['note', 'What a paid account gets', undefined]);
   const [label, acts] = row.kids;
   assert.deepEqual(label.kids.map((k) => k.className), ['long', 'short', 'info']);
   assert.deepEqual(label.kids.slice(0, 2).map((k) => k.text), [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short]);

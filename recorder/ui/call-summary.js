@@ -131,7 +131,7 @@
     const { el, button, S } = ctx, box = el('div', 'upgrade'), row = el('div', 'allow-row upgrade-row'), label = el('span', 'allow-text'), acts = el('span', 'upgrade-acts');
     const names = S.state.speakerNames !== false, words = names ? UPGRADE_LABEL : UPGRADE_LABEL_NO_NAMES;
     if (!names) box.classList.add('no-names'); // tells updateUpgrade which words it has
-    box.id = 'upgrade'; row.setAttribute('role', 'note'); row.setAttribute('aria-label', 'Summary model');
+    box.id = 'upgrade'; row.setAttribute('role', 'note'); row.setAttribute('aria-label', 'What a paid account gets');
     label.append(el('span', 'long', words.long), el('span', 'short', words.short), ctx.infoMark(upgradeInfo(S.model.summaryData.min_topup, names)));
     const go = button('Upgrade', 'button tonal small', () => ctx.action({ type: 'upgrade' })); go.id = 'upgrade-go'; go.setAttribute('aria-label', 'Upgrade, opens billing in your browser');
     const hide = button('', 'icon-button tipped upgrade-hide', () => {

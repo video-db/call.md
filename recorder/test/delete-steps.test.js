@@ -236,6 +236,22 @@ test('a drive that has another number after a restart is still the same one', as
   untouched(at, was);
 });
 
+test('a call that can be neither set aside nor put back now says so, and the next launch puts it back', async () => {
+  const at = await ready(), was = bytes(at.call.dir);
+  let held = false;
+  const disk = new DeleteDisk({ ...at.disk.native, moveExclusive: (from, ...more) => {
+    held ||= from === at.call.dir; // from here on another program holds everything
+    if (held) throw Object.assign(new Error('held'), { code: 'EPERM' });
+    return at.disk.native.moveExclusive(from, ...more);
+  } });
+  const tools = { ...at.tools, disk, journal: new DeleteJournal(at.data, disk) };
+  assert.throws(() => Steps.setAside(at.job, at.looked, at.looked.assets, tools), { pending: true });
+  assert.equal(held, true);
+  assert.equal(at.journal.has(A), true, 'nobody else may use it until then');
+  assert.equal(Steps.undo(A, at.tools), true);
+  untouched(at, was);
+});
+
 test('undoing never gives up a call that it can\'t find aside', async () => {
   const at = await ready();
   at.aside();

@@ -127,6 +127,20 @@ test('the page fails: the row says so, and only Try again or the network goes on
   deleted(x);
 });
 
+test('a call that is aside and can\'t be put back now stays in the list, and Try again puts it back', async t => {
+  const x = await ready(t), run = x.writes.run;
+  x.writes.run = async (name, job) => {
+    const answer = await run.call(x.writes, name, job);
+    return name === 'deleteAside' ? { pending: true, entry: answer.entry } : answer;
+  };
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'busy' });
+  assert.equal((await x.row()).deletion, 'untouched');
+  await x.again();
+  assert.equal((await x.row()).deletion, undefined);
+  assert.equal(fs.existsSync(x.call.file('info.json')), true);
+  assert.deepEqual([x.db.asked, x.left()], [[], []]);
+});
+
 test('a recording that is gone already counts, after its collection answered', async t => {
   const x = await ready(t);
   x.db.answers.asset = () => { throw status(404); };

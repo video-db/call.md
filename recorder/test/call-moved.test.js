@@ -1,0 +1,271 @@
+'use strict';
+
+/**
+ * Another call takes the folder of the call being recorded, or the folder vanishes: moved by hand, or by a program that
+ * syncs the calls folder. Neither call may lose anything. The live one goes on in a new folder of its own, and the other one's files
+ * are never written. When nobody can tell whose folder it is, the live call is written as always.
+ */
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Recorder } = require('../lib/recorder');
+const { loadSettings, patchSettings } = require('../lib/settings');
+const store = require('../lib/store');
+const P = require('../lib/paths');
+const { fakeSdk, FakeCaptureClient, holdLog, tick, until, useMeetingsDir } = require('./helpers');
+
+const LOG = 'events.jsonl';
+const MOVED = 'the live call goes on in a new folder';
+
+function app(reuse) {
+  const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-moved-'));
+  const calls = useMeetingsDir(path.join(dataDir, 'Call.md'));
+  const settings = path.join(dataDir, 'settings.json');
+  const { sdk } = fakeSdk();
+  const logs = [];
+  FakeCaptureClient.reset();
+  const rec = new Recorder({
+    dataDir, sdk, CaptureClient: FakeCaptureClient,
+    log: (level, msg, extra) => logs.push({ level, msg, ...extra }),
+    auth: { pageOwner: () => 'owner-a', credential: async () => 'key', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    getSettings: () => loadSettings(settings), patchSettings: patch => patchSettings(settings, patch),
+    ui: { state() {}, pill() {}, flash() {}, caption() {} }, notify() {}, openExternal() {}, openReview() {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }), platform: 'darwin', arch: 'arm64',
+    timing: { transcriptSettleMs: 5, finalLinesMs: 50, finalMinMs: 20, socketCloseMs: 50, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 100, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, captureStopWaitMs: 50, captureStopCapMs: 300, eventStopMs: [10, 20], eventRetryMs: 20 },
+  });
+  clearInterval(rec.ticker);
+  return { rec, dataDir, calls, logs, moves: () => logs.filter(line => line.msg === MOVED) };
+}
+
+async function recording(a) {
+  assert.equal(a.rec.start({ title: 'Pricing call' }).ok, true);
+  await a.rec.startPromise;
+  await tick(30);
+  return a.rec.m;
+}
+async function say(m, src, text, sec) {
+  const start = m.startedAt + sec * 1000;
+  m.sockets[src].push({ channel: 'transcript', data: { text, is_final: true, start, end: start + 4000 } });
+  await tick(20);
+}
+
+const shot = dir => Object.fromEntries(fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
+/** Puts another call, finished long ago, where the live one's folder is. Answers its files and where the live one's went. */
+function takeOver(m) {
+  const aside = path.join(path.dirname(path.dirname(m.dir)), 'moved-away');
+  fs.renameSync(m.dir, aside);
+  fs.mkdirSync(m.dir);
+  const info = { meeting_id: m.id, title: 'Another call', status: 'complete', started_at: '2026-01-01T10:10:00.000Z', ended_at: '2026-01-01T10:20:00.000Z', capture_session_id: 'cap-of-another', export: { status: 'failed', reason: 'no_audio' } };
+  for (const [name, text] of [['info.json', JSON.stringify(info)], [LOG, '{"t":"started"}\n{"t":"ended"}\n'], ['transcript.md', '# Transcript: Another call\n'], ['summary.md', 'Finished.\n']]) fs.writeFileSync(path.join(m.dir, name), text);
+  return { dir: m.dir, id: m.id, files: shot(m.dir), aside };
+}
+const events = dir => store.readJsonLines(path.join(dir, LOG));
+const words = dir => events(dir).filter(event => event.t === 'transcript').map(event => event.text);
+const info = dir => store.readJson(path.join(dir, 'info.json'));
+
+test('Another call takes the live call\'s folder, then Stop: both have everything', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a), session = m.captureSessionId;
+  await say(m, 'me', 'Before the folder was taken.', 1);
+  const other = takeOver(m), follow = path.join(a.dataDir, 'follow.json');
+  store.writeJson(follow, { entries: [{ mode: 'meeting', meeting_id: other.id, at: Date.now() }, { mode: 'off', meeting_id: other.id, at: Date.now() }, { mode: 'meeting', meeting_id: 'an-earlier-one', at: Date.now() }] });
+  await say(m, 'them', 'After it was taken.', 6);
+  assert.notEqual(m.id, other.id);
+  assert.equal(path.dirname(m.dir), a.calls);
+  assert.deepEqual(words(m.dir), ['Before the folder was taken.', 'After it was taken.']);
+  assert.deepEqual(events(m.dir).filter(event => event.t === 'started').map(event => event.meeting_id), [m.id]);
+  assert.equal(info(m.dir).meeting_id, m.id);
+  assert.equal(store.readJson(a.rec.paths.current).meeting_id, m.id);
+  assert.equal(a.rec.snapshot().meeting.dir, m.dir);
+  assert.deepEqual(store.readJson(follow).entries.map(entry => entry.meeting_id), [m.id, m.id, 'an-earlier-one']);
+  await say(m, 'me', 'And once more.', 12);
+  assert.equal((await a.rec.stop()).meeting_id, m.id);
+  await a.rec.writes.settled(2000);
+  assert.deepEqual(words(m.dir), ['Before the folder was taken.', 'After it was taken.', 'And once more.']);
+  assert.match(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /Before the folder[^]*After it was[^]*And once more/);
+  assert.deepEqual([info(m.dir).status, info(m.dir).capture_session_id], ['processing', session]);
+  assert.equal(a.rec.folderOfSession(session), m.id);
+  assert.deepEqual(shot(other.dir), other.files, 'the other call has every byte it had');
+  assert.equal(a.moves().length, 1);
+  assert.doesNotMatch(JSON.stringify(a.moves()).replaceAll(m.id, ''), /Pricing|Another/);
+});
+
+test('The folder is taken after the last line: Stop alone moves the call', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  await say(m, 'me', 'The only line.', 1);
+  const other = takeOver(m);
+  assert.equal((await a.rec.stop()).saved, true);
+  assert.notEqual(m.id, other.id);
+  assert.deepEqual([words(m.dir), info(m.dir).status, events(m.dir).at(-1).t !== undefined], [['The only line.'], 'processing', true]);
+  assert.deepEqual(shot(other.dir), other.files);
+});
+
+test('Mute, unmute, the folder is taken, Stop: what was muted is still known', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  await a.rec.setMuted('me', true);
+  await tick(30);
+  await a.rec.setMuted('me', false);
+  await a.rec.pause();
+  await a.rec.resume();
+  const before = events(m.dir).map(event => event.t);
+  const other = takeOver(m);
+  await a.rec.stop();
+  const after = events(m.dir).map(event => event.t);
+  assert.deepEqual(after.slice(0, before.length), before);
+  for (const what of ['muted', 'unmuted', 'paused', 'resumed']) assert.ok(after.includes(what), `${what} in ${after}`);
+  assert.ok(info(m.dir).muted_spans.me.length > 0);
+  assert.deepEqual(shot(other.dir), other.files);
+});
+
+test('The folder is taken, then a crash: the next launch finishes the live call, and nothing leads back to the other one', async t => {
+  const a = app();
+  const m = await recording(a);
+  await say(m, 'me', 'Before the crash.', 1);
+  const other = takeOver(m);
+  await say(m, 'them', 'Still before it.', 6);
+  const { id, dir } = m;
+  assert.equal(store.readJson(a.rec.paths.current).meeting_id, id);
+  // The process is gone: another run of our own process id made the claim.
+  const claim = path.join(dir, '.callmd-recording'), made = JSON.parse(fs.readFileSync(claim, 'utf8')), owner = made.owner.split('.');
+  owner[4] = 'e'.repeat(12);
+  fs.writeFileSync(claim, JSON.stringify({ ...made, owner: owner.join('.') }));
+  clearTimeout(m.eventTimer);
+  a.rec.closed = true;
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  b.rec.resumeExportPolls();
+  await until(() => info(dir).status !== 'recording', 3000, 'the call to be finished');
+  assert.deepEqual(words(dir), ['Before the crash.', 'Still before it.']);
+  assert.equal(b.rec.folderOfSession(m.captureSessionId), id);
+  assert.deepEqual(shot(other.dir), other.files);
+  assert.deepEqual(P.listMeetingIds(a.dataDir).sort(), [other.id, id].sort());
+});
+
+test('The folder is taken after Stop, with lines still waiting and the next recording running: only the first call changes', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  await say(m, 'me', 'One.', 1);
+  const held = holdLog(t, () => m.dir);
+  await say(m, 'them', 'Two.', 6);
+  assert.equal((await a.rec.stop()).saved, false);
+  const next = await recording(a);
+  await say(next, 'me', 'The second recording.', 1);
+  const follow = path.join(a.dataDir, 'follow.json');
+  const other = takeOver(m);
+  store.writeJson(follow, { entries: [{ mode: 'meeting', meeting_id: other.id, at: Date.now() }] });
+  const kept = [a.rec.paths.current, follow].map(file => fs.readFileSync(file, 'utf8'));
+  held.restore();
+  await until(() => m.id !== other.id && info(m.dir)?.status === 'processing', 3000, 'the first call to be saved');
+  assert.deepEqual(words(m.dir), ['One.', 'Two.']);
+  assert.deepEqual([a.rec.paths.current, follow].map(file => fs.readFileSync(file, 'utf8')), kept);
+  assert.equal(a.rec.m, next);
+  assert.equal(a.rec.folderOfSession(m.captureSessionId), m.id);
+  assert.equal(a.rec.folderOfSession(next.captureSessionId), next.id);
+  assert.deepEqual([a.rec.lastMeeting.id, a.rec.lastMeeting.dir], [m.id, m.dir]);
+  assert.deepEqual(shot(other.dir), other.files);
+  await a.rec.stop();
+  assert.deepEqual(words(next.dir), ['The second recording.']);
+});
+
+for (const first of [true, false]) {
+  test(`The live call's folder vanishes${first ? ', in the first recording there is' : ''}: the call goes on with every line, and Stop saves it`, async t => {
+    const a = app();
+    t.after(() => a.rec.shutdown());
+    if (!first) {
+      await recording(a);
+      await a.rec.stop();
+      await a.rec.writes.settled(2000);
+    }
+    assert.equal(fs.existsSync(path.join(a.calls, 'index.md')), !first);
+    const m = await recording(a), session = m.captureSessionId;
+    await say(m, 'me', 'One.', 1);
+    fs.renameSync(m.dir, path.join(a.dataDir, 'moved-away'));
+    await say(m, 'them', 'Two.', 6);
+    await until(() => fs.existsSync(m.dir), 4000, 'the call to move');
+    await say(m, 'me', 'Three.', 12);
+    await a.rec.stop();
+    await until(() => info(m.dir).status === 'processing', 2000, 'the call to be saved');
+    assert.deepEqual(words(m.dir), ['One.', 'Two.', 'Three.']);
+    assert.equal(info(m.dir).capture_session_id, session);
+    assert.deepEqual(a.moves().map(line => line.reason), ['the old one is gone']);
+  });
+}
+
+test('A live call that is being deleted gets no new folder', async t => {
+  const a = app();
+  const m = await recording(a);
+  await say(m, 'me', 'One.', 1);
+  t.mock.method(a.rec.deletes, 'state', id => id === m.id ? 'deleting' : null);
+  fs.rmSync(m.dir, { recursive: true });
+  await say(m, 'them', 'Two.', 6);
+  await tick(1300);
+  assert.deepEqual([P.listMeetingIds(a.dataDir), a.moves().length], [[], 0]);
+  await a.rec.shutdown();
+  assert.deepEqual(P.listMeetingIds(a.dataDir), []);
+});
+
+test('A new folder that can\'t be made yet costs no line: the call moves once it can', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  await say(m, 'me', 'Before.', 1);
+  const other = takeOver(m), { mkdirSync } = fs;
+  const full = t.mock.method(fs, 'mkdirSync', (dir, ...rest) => {
+    if (path.dirname(String(dir)) === path.dirname(fs.realpathSync.native(other.dir)) && P.isMeetingId(path.basename(dir))) throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'mkdir' });
+    return mkdirSync(dir, ...rest);
+  });
+  await say(m, 'them', 'While the drive is full.', 6);
+  assert.ok(full.mock.callCount() > 0);
+  assert.equal(m.id, other.id);
+  full.mock.restore();
+  await until(() => m.id !== other.id, 2000, 'the call to move');
+  assert.deepEqual(words(m.dir), ['Before.', 'While the drive is full.']);
+  assert.deepEqual(shot(other.dir), other.files);
+});
+
+for (const [what, broken] of [['held', () => { throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' }); }], ['unreadable', () => '{"meeting_id": "2026']]) {
+  test(`The record is ${what}: the live call is written as always, and stays where it is`, async t => {
+    const a = app();
+    t.after(() => a.rec.shutdown());
+    const m = await recording(a), { id, dir } = m, { readFileSync } = fs;
+    await say(m, 'me', 'One.', 1);
+    const mock = t.mock.method(fs, 'readFileSync', (file, ...rest) => path.basename(String(file)) === 'info.json' ? broken() : readFileSync(file, ...rest));
+    await say(m, 'them', 'Two.', 6);
+    await a.rec.setMuted('me', true);
+    const during = readFileSync(path.join(dir, LOG), 'utf8');
+    mock.mock.restore();
+    assert.ok(mock.mock.callCount() > 0);
+    assert.match(during, /One\.[^]*Two\.[^]*"muted"/, 'nothing waited');
+    await a.rec.stop();
+    assert.deepEqual([m.id, a.moves().length, words(dir), info(dir).status], [id, 0, ['One.', 'Two.'], 'processing']);
+  });
+}
+
+test('The folder is taken while its record is held: no file is replaced there, and the call moves with every line once it can be read', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a), { readFileSync } = fs;
+  await say(m, 'me', 'One.', 1);
+  const other = takeOver(m);
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (path.basename(String(file)) === 'info.json') throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+    return readFileSync(file, ...rest);
+  });
+  await say(m, 'them', 'Two.', 6);
+  mock.mock.restore();
+  assert.equal(m.id, other.id);
+  assert.deepEqual({ ...shot(other.dir), [LOG]: null }, { ...other.files, [LOG]: null });
+  await say(m, 'me', 'Three.', 12);
+  assert.notEqual(m.id, other.id);
+  assert.deepEqual(words(m.dir), ['One.', 'Two.', 'Three.']);
+  assert.ok(shot(other.dir)[LOG].startsWith(other.files[LOG]), 'what the other call has said is all there');
+});

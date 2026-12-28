@@ -44,11 +44,12 @@ function note(text, detail) {
   if (!notes.some(one => one.text === text)) notes.push({ text, detail });
 }
 
-/** The answer of a step: false when it is another call, or when this one is really gone. */
+/** The answer of a step: false when it is another call, or when this one is really gone. job.tell: says which. */
 function answerOf(job, run) {
   try { return run(); }
   catch (error) {
-    if (error.code === 'EANOTHER' || (error.code === 'ENOENT' && Gate.gone(job.id))) return false;
+    if (error.code === 'EANOTHER') return job.tell ? { another: true } : false;
+    if (error.code === 'ENOENT' && Gate.gone(job.id)) return false;
     throw busy(error);
   }
 }

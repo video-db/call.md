@@ -79,7 +79,7 @@ for (const [how, steady] of [['a drive without steady numbers', false], ['a wron
     }
     const { one, two, base } = pair(steady);
     const before = shot(two.dir);
-    assert.throws(() => one.log.append('{"t":"note","from":"the first call"}'), { code: 'EBUSY' });
+    assert.throws(() => one.log.append('{"t":"note","from":"the first call"}'), { code: 'EANOTHER' });
     assert.throws(() => Info.commit(two.file('info.json'), { ...JSON.parse(base), x: 1 }, { base: Info.restore(base, one.source) }), { code: 'EANOTHER' });
     assert.throws(() => F.step('state', { id: A, source: one.source, name: 'summary.json', value: {} }), { code: 'EINVAL' }, 'a job that does not say which recording');
     assert.deepEqual(shot(two.dir), before);

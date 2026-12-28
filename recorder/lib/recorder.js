@@ -2664,10 +2664,8 @@ class Recorder {
     return ws;
   }
 
-  /** The capture runs: the meeting folder and its first files. Throws if they cannot be written. */
-  goLive(m) {
-    m.startedAt = Date.now();
-    m.clock.start(m.startedAt);
+  /** A folder name that is free for this call. */
+  newName(m) {
     // A deleted call can still own an aborted summary or coach promise.
     // Reserve its name until both writers have released their jobs.
     // So does a call that is being deleted. A name nobody can look up now counts as taken.
@@ -2677,10 +2675,82 @@ class Recorder {
       catch (error) { return error.code !== 'ENOENT'; } // no folder of deletions yet
     };
     store.ensureDir(this.paths.meetings);
-    this.writes.tryDrive();
     const id = P.newMeetingId(m.title, new Date(m.startedAt), candidate =>
       taken(candidate) || fs.existsSync(P.meetingDir(this.d.dataDir, candidate)));
-    const dir = P.meetingDir(this.d.dataDir, id);
+    return { id, taken };
+  }
+
+  /** Makes the call's folder with its claim, its record and its log. lines: what the log starts with. */
+  claimFolder(m, taken, lines) {
+    Gate.claimNew(m.id, c => {
+      m.dir = P.meetingDir(this.d.dataDir, m.id);
+      try { Claim.begin(c, m.info); } finally { m.claim = c.claim; }
+      m.log = new CallLog(c, () => m.info, lines);
+      m.job = { id: m.id, source: c.source, ...Gate.whoIs(m.info) };
+    }, taken);
+    this.writes.hold(m.id); // until Stop, nothing else is written into it
+  }
+
+  noteCurrent(m) {
+    store.writeJson(this.paths.current, { meeting_id: m.id, dir: m.dir, title: m.title, started_at: m.info.started_at, source: m.source });
+  }
+
+  /**
+   * Another call is in the live call's folder, or the folder is gone. Nothing there is touched any more: the call goes on
+   * in a new one with everything it has so far. The new record is written first, then everything that leads to the call.
+   */
+  moveCall(m, why) {
+    const { id: was } = m, { id, taken } = this.newName(m);
+    // Its first line names the folder. In what somebody said, these quotes would be escaped.
+    const renamed = line => line.includes('"t":"started"') ? JSON.stringify({ ...JSON.parse(line), meeting_id: id }) : line;
+    const next = { id, title: m.title, info: { ...m.info, meeting_id: id }, unwritten: m.unwritten.map(renamed) };
+    try {
+      this.claimFolder(next, taken, m.log.lines.map(renamed));
+    } catch (error) {
+      this.discardFolder(next);
+      throw error;
+    }
+    next.log.record = () => m.info;
+    Object.assign(m, next, { eventPart: false, transcriptDirty: true });
+    if (was !== id) this.writes.letGo(was);
+    if (m.captureSessionId) this.sessions.set(m.captureSessionId, id);
+    this.log('warn', 'the live call goes on in a new folder', { reason: why === 'gone' ? 'the old one is gone' : 'another call is in the old one' });
+    if (this.m !== m) { // after Stop: what follows may belong to the next recording
+      if (this.lastMeeting?.id === was) this.lastMeeting = { ...this.lastMeeting, id, dir: m.dir };
+      return;
+    }
+    this.bindFollowers(id, was);
+    try {
+      this.noteCurrent(m);
+      this.publish();
+    } catch (error) {
+      this.log('warn', 'current.json write failed', { error: String(error) });
+    }
+  }
+
+  /** Writes into the live call's folder, wherever that is by now. */
+  intoCall(m, write) {
+    try {
+      return write();
+    } catch (error) {
+      const why = this.lost(m);
+      if (!why) throw error;
+      this.moveCall(m, why);
+      return write();
+    }
+  }
+
+  /** Why the live call needs another folder, or null. A call that Call.md itself deletes gets none. */
+  lost(m) {
+    return !m.log || this.deletes.state(m.id) ? null : m.log.lost();
+  }
+
+  /** The capture runs: the meeting folder and its first files. Throws if they cannot be written. */
+  goLive(m) {
+    m.startedAt = Date.now();
+    m.clock.start(m.startedAt);
+    this.writes.tryDrive();
+    const { id, taken } = this.newName(m);
     m.id = id;
     const event = m.event;
     m.info = {
@@ -2711,13 +2781,7 @@ class Recorder {
     if (screen) m.info.screen = { app: screen.app, recorded: screen.state !== 'failed', apps: screen.state === 'failed' ? [] : [screen.app] };
     // The screen icon is off again after every recording, so a window is never recorded by surprise in the next one.
     this.next = null;
-    Gate.claimNew(id, c => {
-      m.dir = dir;
-      try { Claim.begin(c, m.info); } finally { m.claim = c.claim; }
-      m.log = new CallLog(c, () => m.info);
-      m.job = { id, source: c.source, ...Gate.whoIs(m.info) };
-    }, taken);
-    this.writes.hold(id); // until Stop, nothing else is written into it
+    this.claimFolder(m, taken);
     this.append(m, { t: 'started', meeting_id: m.id, title: m.title, started_at: m.info.started_at, calendar_event_id: event ? event.id : null }, { must: true });
     if (screen) {
       // What the binary said while it started, now that there is a folder for it.
@@ -2727,7 +2791,7 @@ class Recorder {
     } else if (m.video === 'placeholder') {
       this.append(m, { t: 'window', state: 'off' }); // the video starts as the gray card
     }
-    store.writeJson(this.paths.current, { meeting_id: m.id, dir: m.dir, title: m.title, started_at: m.info.started_at, source: m.source });
+    this.noteCurrent(m);
     this.bindFollowers(m.id);
     this.writeTranscript(m);
     for (const side of SIDES) m.lastMessageAt[side] = m.startedAt;
@@ -2776,7 +2840,7 @@ class Recorder {
    * true) waits up to a day for that meeting; a `start` entry that never got
    * its meeting is dropped after ten minutes.
    */
-  bindFollowers(meetingId) {
+  bindFollowers(meetingId, was = null) {
     const file = path.join(this.d.dataDir, 'follow.json');
     try {
       const data = store.readJson(file, null);
@@ -2784,7 +2848,7 @@ class Recorder {
       const now = Date.now();
       const entries = data.entries
         .filter((e) => e.mode === 'always' || e.meeting_id || now - e.at < (e.next ? FOLLOW_NEXT_MS : FOLLOW_START_MS))
-        .map((e) => (e.mode === 'meeting' && !e.meeting_id ? { ...e, meeting_id: meetingId } : e));
+        .map((e) => ((was ? e.meeting_id === was : e.mode === 'meeting' && !e.meeting_id) ? { ...e, meeting_id: meetingId } : e));
       store.writeJson(file, { entries });
     } catch (error) {
       this.log('warn', 'could not bind the sessions that follow this meeting', { error: String(error) });
@@ -3897,7 +3961,7 @@ class Recorder {
         return null;
       }
       while (m.unwritten.length) {
-        m.log.append(m.unwritten[0], { afterPart: m.eventPart });
+        this.intoCall(m, () => m.log.append(m.unwritten[0], { afterPart: m.eventPart }));
         m.eventPart = false;
         m.unwritten.shift();
       }
@@ -3931,6 +3995,8 @@ class Recorder {
   /** After Stop: whether the folder still holds this call, not finished. Throws while nobody can tell. */
   stillUnfinished(m) {
     if (this.closed) return false;
+    const why = this.lost(m);
+    if (why) this.moveCall(m, why);
     const info = store.readInfo(this.pages.file(m.id));
     if (info === store.READ_BUSY || (!info && !Gate.gone(m.id))) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
     return info?.status === 'recording' && info.capture_session_id === m.info.capture_session_id && info.started_at === m.info.started_at;
@@ -3940,7 +4006,7 @@ class Recorder {
   saveInfo(m, cause) {
     if (!m.dir) return;
     const at = performance.now();
-    try { Info.commit(path.join(m.dir, 'info.json'), m.info, { claim: m.claim }); }
+    try { this.intoCall(m, () => Info.commit(path.join(m.dir, 'info.json'), m.info, { claim: m.claim })); }
     finally {
       m.commits.causes[cause] = (m.commits.causes[cause] || 0) + 1;
       m.commits.longest = Math.max(m.commits.longest, Math.round(performance.now() - at));
@@ -3956,14 +4022,13 @@ class Recorder {
     }
   }
 
-  /** The live transcript. While the log is held or missing it stays as it is, and the next tick tries again. */
+  /** The live transcript, from this call's own lines. One that can't be written now is written at the next tick. */
   writeTranscript(m) {
     try {
-      const text = readText(path.join(m.dir, 'events.jsonl'));
-      if (text === null) return;
-      const segments = T.linesFrom(store.parseJsonLines(text), m.startedAt);
+      const segments = T.linesFrom(m.log.lines.map(line => JSON.parse(line)), m.startedAt);
       const durationSec = m.clock.elapsedMs(Date.now()) / 1000;
-      m.log.put(path.join(m.dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: m.title, startedAt: m.startedAt, durationSec, live: true }, segments));
+      const page = T.renderTranscriptMarkdown({ title: m.title, startedAt: m.startedAt, durationSec, live: true }, segments);
+      this.intoCall(m, () => m.log.put(path.join(m.dir, 'transcript.md'), page));
       m.transcriptDirty = false;
     } catch (error) {
       if (!store.TRANSIENT_IO.has(error.code)) throw error;
@@ -3973,7 +4038,20 @@ class Recorder {
   /** Every event is written: the call thread makes the files, and last the record that says the call has ended. */
   async finishCall(m) {
     // A held file is waited for as long as Call.md runs. The next launch finishes what is left.
-    const done = await this.writes.run('finish', { ...m.job, ...m.ending, claim: m.claim }, { first: true, waitMs: Infinity });
+    let done, another = this.lost(m) === 'replaced';
+    do {
+      while (another) {
+        try {
+          this.moveCall(m, 'replaced');
+          another = false;
+        } catch (error) {
+          if (this.closed) throw error;
+          await sleep(this.t.eventRetryMs);
+        }
+      }
+      done = await this.writes.run('finish', { ...m.job, ...m.ending, claim: m.claim, tell: true }, { first: true, waitMs: Infinity });
+      another = done?.another;
+    } while (another);
     if (!done) throw new Error('the call is gone');
     m.info = done.info;
     m.title = done.info.title;

@@ -212,6 +212,7 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 | Two computers share one calls folder, for example on a network drive | Give each computer its own calls folder. Two with the same name, or with one home folder, can take each other's live recording for one that was cut short, and finish it | None: a known limit | Same on macOS, Windows and Linux |
 | A copy of Call.md older than 2.2.1 uses the same calls folder | It doesn't know the newer locks, so it can overwrite a change made at the same moment, or finish a call that is still being recorded | None: a known limit | Same on macOS, Windows and Linux |
 | The call's event log is deleted or cut short during the recording | Call.md writes the lines it still has into a new log in the same folder. The transcript never gets shorter than what was already saved | `call-losses.test.js`, `call-log.test.js` | Same on macOS, Windows and Linux |
+| Another call's files take the place of the folder during a recording, or the folder is moved away, for example by a program that syncs the calls folder | The recording goes on in a new folder with everything said so far. Nothing in the other call's folder is changed. While nobody can tell whose folder it is, lines are saved in it as usual. Mute, Pause and Stop don't wait for this | `call-moved.test.js`, `call-log.test.js` | Same on macOS, Windows and Linux |
 
 ## When a recording stops by itself
 

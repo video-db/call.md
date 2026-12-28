@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const F = require('../lib/call-files');
+const drive = require('../lib/drive');
 const Gate = require('../lib/meeting-guard');
 const { folders, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
@@ -22,9 +23,52 @@ test('A live event never makes the call folder', () => {
   assert.throws(() => add(call, 1), { code: 'EBUSY' }, 'another folder with its name');
   assert.deepEqual(fs.readdirSync(call.dir), []);
   fs.writeFileSync(call.file('events.jsonl'), '');
-  assert.throws(() => add(call, 1), { code: 'EBUSY' });
-  assert.equal(call.text('events.jsonl'), '');
+  add(call, 1);
+  assert.deepEqual([fs.readdirSync(call.dir), lines(call)], [['events.jsonl'], [1]], 'nobody can tell whose it is: the line is kept, and nothing else is made');
 });
+
+test('A log cut short while nobody can tell whose folder it is gets every line back once somebody can', () => {
+  folders();
+  const call = record(A, { events: [] });
+  for (const n of [1, 2, 3]) add(call, n);
+  const kept = [Gate.RECORDING, 'info.json'].map(name => [call.file(name), call.text(name)]);
+  for (const [file] of kept) fs.unlinkSync(file);
+  fs.writeFileSync(call.file('events.jsonl'), call.text('events.jsonl').split('\n')[0] + '\n');
+  add(call, 4);
+  assert.deepEqual(lines(call), [undefined, 4]);
+  for (const [file, text] of kept) fs.writeFileSync(file, text);
+  add(call, 5);
+  assert.deepEqual(lines(call), [undefined, 1, 2, 3, 4, 5]);
+});
+
+for (const verdict of [true, false]) {
+  test(`Another call's record is known by what it says, ${verdict ? 'with' : 'without'} an answer about the drive`, t => {
+    folders();
+    const call = record(A), before = call.text('events.jsonl'), info = JSON.parse(call.text('info.json'));
+    if (!verdict) t.mock.method(drive, 'verdict', () => null);
+    const says = (value, code) => {
+      fs.writeFileSync(call.file('info.json'), JSON.stringify(value));
+      if (code) {
+        assert.throws(() => add(call, 1), { code });
+        assert.equal(call.text('events.jsonl'), before);
+        return;
+      }
+      add(call, 1);
+      assert.equal(call.log.lost(), null);
+      assert.equal(call.text('events.jsonl'), before + '{"n":1}\n');
+      fs.writeFileSync(call.file('events.jsonl'), before);
+    };
+    says({ ...info, capture_session_id: 'cap-of-another' }, 'EANOTHER');
+    says({ ...info, started_at: '2026-02-02T10:10:00.000Z' }, 'EANOTHER');
+    says({ ...info, meeting_id: '2026-02-02-1010-another' }, 'EANOTHER');
+    // Damaged: it names nobody, so it isn't another call's.
+    for (const damaged of [{}, { ...info, capture_session_id: '', started_at: null, meeting_id: undefined }]) says(damaged);
+    // Being deleted: the line waits, whatever the record says.
+    fs.writeFileSync(call.file(Gate.MARKER), '');
+    for (const value of [info, {}, { ...info, capture_session_id: 'cap-of-another' }]) says(value, 'EBUSY');
+    assert.equal(call.log.lost(), null);
+  });
+}
 
 test('A log that vanishes during the call is made again, that one file, in the call\'s own folder', () => {
   folders();
@@ -87,20 +131,23 @@ for (const [what, name] of [['claim', Gate.RECORDING], ['record', 'info.json']])
   });
 }
 
-test('With claim and record both gone nothing is written, and the line goes in once they are back', () => {
+test('With claim and record both gone a line is still added, but no file is made or replaced', () => {
   folders();
   const call = record(A), log = call.text('events.jsonl');
   const kept = [Gate.RECORDING, 'info.json'].map(name => [call.file(name), call.text(name)]);
   for (const [file] of kept) fs.unlinkSync(file);
-  assert.throws(() => add(call, 1), { code: 'EBUSY' });
-  assert.deepEqual(fs.readdirSync(call.dir), ['events.jsonl']);
-  assert.equal(call.text('events.jsonl'), log);
-  for (const [file, text] of kept) fs.writeFileSync(file, text);
   add(call, 1);
-  assert.equal(lines(call).at(-1), 1);
+  assert.equal(call.text('events.jsonl'), log + '{"n":1}\n');
+  fs.writeFileSync(call.file('events.jsonl'), '');
+  assert.throws(() => add(call, 2), { code: 'EBUSY' }, 'its lines go back only once it is clear whose folder it is');
+  assert.throws(() => call.log.put(call.file('transcript.md'), 'x'), { code: 'EBUSY' });
+  assert.deepEqual([fs.readdirSync(call.dir), call.text('events.jsonl')], [['events.jsonl'], '']);
+  for (const [file, text] of kept) fs.writeFileSync(file, text);
+  add(call, 2);
+  assert.deepEqual(lines(call).slice(-2), [1, 2]);
 });
 
-test('A claim or record that is only held is not written again', t => {
+test('A claim or record that is only held is not written again, and the line is', t => {
   folders();
   const call = record(A), real = fs.readFileSync;
   for (const name of [Gate.RECORDING, 'info.json']) for (const code of ['EPERM', 'EBUSY']) {
@@ -109,11 +156,11 @@ test('A claim or record that is only held is not written again', t => {
       return real(file, ...args);
     });
     const { ino } = fs.statSync(call.file(name));
-    assert.throws(() => add(call, 1));
+    add(call, 1);
     mock.mock.restore();
     assert.equal(fs.statSync(call.file(name)).ino, ino);
   }
-  assert.equal(lines(call).includes(1), false);
+  assert.equal(lines(call).filter(n => n === 1).length, 4);
 });
 
 test('Nothing is written again for a call that is being deleted, or for one this process does not record', () => {
@@ -130,11 +177,14 @@ test('Nothing is written again for a call that is being deleted, or for one this
   fs.renameSync(Gate.tombstonePath(A), call.dir);
   const info = JSON.parse(call.text('info.json'));
   fs.writeFileSync(call.file('info.json'), JSON.stringify({ ...info, capture_session_id: 'cap-other' }));
-  assert.throws(() => add(call, 1), { code: 'EBUSY' }, "another recording's record");
+  const log = call.text('events.jsonl');
+  assert.throws(() => add(call, 1), { code: 'EANOTHER' }, "another recording's record");
+  assert.equal(call.text('events.jsonl'), log);
   fs.writeFileSync(call.file(Gate.RECORDING), '{"owner":"another"}');
   fs.unlinkSync(call.file('info.json'));
-  assert.throws(() => add(call, 1), { code: 'EBUSY' }, "another recording's claim");
+  add(call, 1); // nobody can tell now
   assert.deepEqual(fs.readdirSync(call.dir).sort(), [Gate.RECORDING, 'events.jsonl']);
+  assert.equal(call.text(Gate.RECORDING), '{"owner":"another"}');
 });
 
 test("Live lines are saved while somebody holds the call's lock, and no other profile can delete a call that is recorded", () => {

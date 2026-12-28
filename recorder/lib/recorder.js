@@ -6030,9 +6030,13 @@ class Recorder {
     return savedAnswer(this, info) || 'yes';
   }
 
-  /** A call that waits for its recording is no longer asked about its file: said once per launch, with the reason. */
+  /**
+   * A call is no longer asked about its file: said once per launch, with the reason, when it waits for its recording.
+   * reason: 'no_file' (the list has none) or 'no' (none that can be sent, or its recording comes another way).
+   */
   leftWaiting(sessionId, reason) {
     const id = this.folderOfSession(sessionId);
+    if (id && reason && this.retryStreams(id)) return;
     const claim = reason || this.fileClaim(sessionId);
     if (!id || claim === 'no' || claim === 'has_file' || this.toldWaiting.has(id)) return;
     if (this.exportNow(id)?.status === 'failed') return; // it waits for nothing
@@ -6041,10 +6045,30 @@ class Recorder {
   }
 
   /**
-   * The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile.
-   * file: 'ready' (closed, and it can be sent), 'open' or 'lost'. A call that already failed is taken up only for a ready one.
+   * A recent call that waited in vain for VideoDB's own export, which never comes for audio only: Call.md makes its
+   * recording from the streams now. Any other failed call stays as it is.
    */
-  claimFile(sessionId, file = 'ready') {
+  retryStreams(id, info = store.readInfo(this.pages.file(id))) {
+    if (this.closed || this.quitting || !info || info === store.READ_BUSY || this.deletes.state(id)) return false;
+    const exp = info.export;
+    const recent = Boolean(info.capture_session_id) && Date.now() - Date.parse(info.ended_at || info.started_at) < MIX_PAST_MS;
+    if (!recent || exp?.status !== 'failed' || exp.reason !== 'timeout' || exp.source === 'mix' || exp.source === 'file') return false;
+    info.export = { status: 'pending', since: Date.now() };
+    if (info.status === 'complete') info.status = 'processing';
+    store.writeJson(this.pages.file(id), info);
+    this.indexRecording(id, info);
+    this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
+    this.rerenderReview(id);
+    this.pollExport(id);
+    return true;
+  }
+
+  /**
+   * The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile.
+   * file, by the list: 'ready' (closed, and it can be sent), 'open' or 'lost'; 'named' by an event only. A call that already
+   * failed is taken up only for a ready one: null while the list can still say so.
+   */
+  claimFile(sessionId, file = 'named') {
     const m = this.m;
     if (m?.captureSessionId === sessionId && !m.infoSaved) {
       if (m.info) delete m.info.capture_unsure; // Stop saves it
@@ -6059,7 +6083,7 @@ class Recorder {
     const info = store.readInfo(infoFile);
     if (!info || info === store.READ_BUSY) return null;
     const failed = info.export?.status === 'failed';
-    if (failed && file !== 'ready') return file === 'open' ? null : false;
+    if (failed && file !== 'ready') return file === 'lost' ? false : null;
     // One write: an answer that still comes finds another state of the call, and is refused.
     const unknown = Object.hasOwn(info, 'media_pending') || unknownMedia(info.export);
     delete info.media_pending;
@@ -6995,7 +7019,9 @@ class Recorder {
       return;
     }
     const ask = () => {
-      if (recent && !info.capture_local && this.mayClaimFile(info.capture_session_id) !== false) this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
+      if (!recent || info.capture_local || this.mayClaimFile(info.capture_session_id) === false) return false;
+      this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
+      return true;
     };
     if (retryRepair || info.export?.status === 'pending') {
       // Only the capture journal can tell us if an old local file still exists.
@@ -7004,17 +7030,7 @@ class Recorder {
       else if (!retryRepair) ask();
       // The first poll owns every retry. A failed repair must never enable a new mix.
       this.pollExport(id, { mix });
-    } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
-      // Waited for VideoDB's own export, which never comes for audio only: Call.md makes the recording now.
-      info.export = { status: 'pending', since: Date.now() };
-      if (info.status === 'complete') info.status = 'processing';
-      store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), info);
-      this.indexRecording(id, info);
-      this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
-      this.rerenderReview(id);
-      ask();
-      this.pollExport(id);
-    } else if (info.export?.status === 'failed') ask(); // it stays as it is unless there is a file to send
+    } else if (info.export?.status === 'failed' && !ask()) this.retryStreams(id, info); // its file first: see leftWaiting
     // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
     if (index >= 30) return; // preserve the previous limit for non-recording recovery
     const saving = recent && this.saveRecord(id) && pinWriting(this, id, info);

@@ -121,8 +121,9 @@ class Delivery {
    *   canSend(sessionId)   -> whether the active account owns the pending file
    *   mayClaim(sessionId)  -> whether a call that waits for another recording may take this file instead (null: not known now)
    *   answering(sessionId) -> whether that call's request to VideoDB still runs, or its answer is about to be used
-   *   onLeft(sessionId, reason)  such a call is no longer asked about, and goes on waiting without its file
-   *   claim(sessionId)     -> there is a file for that session: the call waits for it from now on; answers like mayClaim
+   *   onLeft(sessionId, reason)  such a call is no longer asked about, and goes on without its file
+   *   claim(sessionId, file) -> there is a file for that session: the call waits for it from now on; answers like mayClaim.
+   *                           file: 'ready', 'open' or 'lost' by the list, 'named' by an event only
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
    *   The save callbacks below are synchronous. Return false or throw to retry with fresh data.
@@ -1006,7 +1007,7 @@ class Delivery {
       if (!job || job.terminal) continue;
       const found = this.found(sessionId, listed);
       if (job.asked) {
-        if (found === false) this.drop(sessionId); // its recording comes another way
+        if (found === false) this.stopAsking(sessionId, 'no'); // its recording comes another way, if at all
         continue;
       }
       for (const { recordingId } of listed) if (this.given.get(recordingId)?.at < asked) this.given.delete(recordingId); // this list is newer than its token
@@ -1121,13 +1122,13 @@ class Delivery {
 
   /**
    * There is a file for this session: the capture program named it. No list without it counts against that any more.
-   * files: what the list says of them; without it, the capture program just asked to send one.
+   * files: what the list says of them. Without it an event named one, which says nothing about whether it can be sent.
    */
   found(sessionId, files = null) {
     const job = this.jobs.get(sessionId);
     if (job) job.unsure = false;
     if (!job?.marked && this.d.canSend(sessionId)) return true;
-    const claimed = this.d.claim ? this.d.claim(sessionId, !files || files.some(canGo) ? 'ready' : files.some(isOpen) ? 'open' : 'lost') : null;
+    const claimed = this.d.claim ? this.d.claim(sessionId, !files ? 'named' : files.some(canGo) ? 'ready' : files.some(isOpen) ? 'open' : 'lost') : null;
     if (claimed && job) job.marked = job.asked = false;
     return claimed;
   }

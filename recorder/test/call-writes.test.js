@@ -26,7 +26,7 @@ async function until(ok, ms = 5000) {
 /** The app's side with a real thread. fakes: what thread-fakes.cjs replaces in it. */
 async function app(t, { fakes, timing = FAST, ...options } = {}) {
   const at = folders();
-  const flags = new Int32Array(new SharedArrayBuffer(4)), wakeFile = path.join(at.data, 'wake');
+  const flags = new Int32Array(new SharedArrayBuffer(12)), wakeFile = path.join(at.data, 'wake');
   const logs = [];
   const writes = new CallWrites({ dataDir: at.data, log: (level, text) => logs.push(text), timing,
     test: fakes ? { file: path.join(__dirname, 'thread-fakes.cjs'), flags, wake: wakeFile, ...fakes } : null, ...options });
@@ -376,4 +376,52 @@ test("An addon crash in the second after Record leaves the recording's files int
   assert.match(events, /The last words before the crash/);
   assert.ok(events.endsWith('\n'));
   assert.equal(Info.read(path.join(at.root, B, 'info.json')).status, 'recording');
+});
+
+/** The recording app of this call is gone. */
+function abandon(call) {
+  const file = call.file(Gate.RECORDING), claim = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const died = spawnSync(process.execPath, ['-e', "require('../lib/meeting-lock').learn().then(() => process.stdout.write(require('../lib/meeting-lock').token()))"], { cwd: __dirname, encoding: 'utf8' });
+  fs.writeFileSync(file, JSON.stringify({ ...claim, owner: died.stdout }));
+}
+
+test('An update waits for this launch\'s own call that cannot be saved, not for an old one that the disk or its record refuses', async t => {
+  const { writes, flags } = await app(t, { fakes: { hold: ['info.json'] } });
+  const old = record(A), own = record(B), broken = record(C);
+  const refuse = () => { Atomics.store(flags, 2, 1e6); Atomics.store(flags, 1, 1); };
+  const page = { exported: { status: 'pending' }, page: true };
+  refuse();
+  await assert.rejects(writes.run('recover', { ...old.job, ...page }, { waitMs: 60 }), { code: 'EBUSY' });
+  assert.deepEqual(writes.stuckCalls(), []);
+  await assert.rejects(writes.run('finish', finishing(own), { waitMs: 60 }), { code: 'EBUSY' });
+  assert.deepEqual(writes.stuckCalls(), [B]);
+  Atomics.store(flags, 1, 0);
+  await writes.run('finish', finishing(own));
+  assert.deepEqual(writes.stuckCalls(), []);
+  const { capture_session_id, started_at, ...rest } = broken.read();
+  fs.writeFileSync(broken.file('info.json'), JSON.stringify(rest));
+  await assert.rejects(writes.run('recover', { ...broken.job, session: null, started: null, ...page }), { code: 'EDAMAGED' });
+  assert.deepEqual(writes.stuckCalls(), []);
+  // Still trying when Call.md quits: also not held.
+  refuse();
+  const trying = assert.rejects(writes.run('recover', { ...old.job, ...page }), { code: 'ESTUCK' });
+  await until(() => writes.queue[0]?.held);
+  await writes.close();
+  await trying;
+  assert.deepEqual(writes.stuckCalls(), []);
+});
+
+test('An update waits for an old call whose recovery a thread got stuck in, after a try that was refused too', async t => {
+  const { writes, flags, wake } = await app(t, { fakes: { block: 'info.json', hold: ['info.json'] } });
+  const call = record(A);
+  abandon(call);
+  Atomics.store(flags, 2, 1e6);
+  Atomics.store(flags, 1, 1);
+  const stuck = assert.rejects(writes.run('recover', { ...call.job, exported: { status: 'pending' }, page: true }), { code: 'ESTUCK' });
+  await until(() => writes.queue[0]?.held);
+  assert.deepEqual(writes.stuckCalls(), []);
+  Atomics.store(flags, 1, 0);
+  await stuck;
+  assert.deepEqual(writes.stuckCalls(), [A]);
+  wake();
 });

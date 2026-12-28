@@ -52,7 +52,7 @@ class CallWrites {
     this.thread = null;
     this.left = new Set(); // stuck threads that haven't ended
     this.stuck = new Map(); // call -> the thread that may still write it
-    this.unfinished = new Set();
+    this.unfinished = new Set(); // for stuckCalls
     this.addon = new AddonGate(shared());
     this.closed = false;
     this.number = 0;
@@ -242,7 +242,8 @@ class CallWrites {
       task.onHeld?.(error);
       this.answer();
     } else {
-      if (FINISHING.has(task.name)) this.unfinished.add(task.job.id);
+      // One that an earlier launch left and that can't be finished now may never be: it doesn't hold an update back.
+      if (task.name === 'finish') this.unfinished.add(task.job.id);
       if (LISTING.has(task.name) && !this.toldList && Gate.listHeldElsewhere()) {
         this.toldList = true; // once per launch: the row waits, and the log is part of the diagnostics
         this.log('warn', "index lock held by a process that hasn't exited");
@@ -310,6 +311,7 @@ class CallWrites {
       Gate.refuse(id);
       this.stuck.set(id, thread);
       this.current = null;
+      if (FINISHING.has(task.name)) this.unfinished.add(id);
       this.drop(other => other.job.id === id);
       if (LISTING.has(task.name)) this.drop(other => LISTING.has(other.name), WAITS);
     }
@@ -335,7 +337,7 @@ class CallWrites {
   /** Settles commands that nobody will run in this launch. */
   drop(match, answer) {
     for (const task of this.queue.filter(match)) {
-      if (FINISHING.has(task.name)) this.unfinished.add(task.job.id);
+      if (task.name === 'finish' || (task.name === 'recover' && !task.held)) this.unfinished.add(task.job.id);
       if (answer === undefined) this.settle(task, 'reject', failed('The call waits for the next launch', 'ESTUCK'));
       else this.settle(task, 'resolve', answer);
     }
@@ -364,7 +366,7 @@ class CallWrites {
     this.stuck.delete(id);
   }
 
-  /** Calls that couldn't be saved in this launch. They are finished at the next one, so an update waits for them. */
+  /** This launch's calls that couldn't be saved, and those a thread got stuck in. The next launch finishes them, so an update waits. */
   stuckCalls() { return [...this.unfinished]; }
 
   // ---------------------------------------------------------------- recording and Quit

@@ -905,7 +905,9 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .edu-title { display: block; font-weight: 650; }
 .edu-body { margin: 4px 0 10px; color: var(--muted); }
 .edu-acts { display: flex; align-items: center; gap: 6px; }
-.edu-coach.docked .edu-acts { flex-wrap: wrap; }
+/* Docked in the sidebar's checklist the row has about 160 px: tighter gaps and padding keep Skip, Back and Done on one line. */
+.edu-coach.docked .edu-acts { flex-wrap: wrap; gap: 4px; }
+.edu-coach.docked .edu-acts .button { padding: 0 9px; }
 .edu-gap { flex: 1; }
 @media (prefers-reduced-motion: reduce) { .edu-spot { transition: none; } .edu-coach.lift, .gs-step.done .gs-tick, .get-started { animation: none; } }
 .edu-acts .button { min-height: 26px; padding: 0 10px; font-size: 12.5px; }

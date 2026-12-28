@@ -10,9 +10,10 @@
  *   Claude  the same client, but only when CLAUDE_ALLOWED (Anthropic's confirmation that an app may run the person's
  *           own Claude Code on their plan) or in development with CALL_MD_CLAUDE_ACP naming an adapter.
  *
- * One session: Call.md offers no file or shell access of its own, the agent works in the call's folder in read-only
- * mode when it has one, Codex's own connectors and MCP servers are off for it, every permission it asks for is
- * refused, the answer streams to onText, and a signal or a time limit cancels. Prompts and answers are never logged.
+ * One session: Call.md offers no file or shell access of its own, Codex starts limited to reading the call's folder
+ * (folderOnlyArgs; the meetings job, which needs the person's connectors, in read-only mode instead), its connectors and
+ * MCP servers are off for it, every permission it asks for is refused, the answer streams to onText, and a signal or a
+ * time limit cancels. Prompts and answers are never logged.
  */
 
 const fs = require('fs');
@@ -112,10 +113,39 @@ function mcpServerNames(text) {
 }
 
 /**
- * How to start an agent's adapter: { id, name, module, env } (a Node module, run by lib/acp-host.js) or { id, reason }
- * when it can't be used here.
+ * What Codex is started with so that it can read only its working folder (a call's, or a summary's empty one): a
+ * permissions profile of Call.md's own as the mode it starts in. Only start arguments give one: Codex ignores a profile
+ * that comes with the session (CODEX_CONFIG). lib/acp-host.js adds them; ask() sends nothing unless the mode is on.
+ *   deny          the system's temporary folders, open to Codex otherwise. With a refused path in the profile, Codex also
+ *                 keeps a command inside the limit that the person's own rules (~/.codex/rules) allow anywhere.
+ *   never         no way out by asking: otherwise a reviewer set in the person's config could approve one.
+ *   its own file  Codex starts itself again inside the limit on Linux.
  */
-function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig } = {}) {
+const FOLDER_PROFILE = 'callmd-folder';
+const FOLDER_MODE = `permission-profile:${FOLDER_PROFILE}`;
+function folderOnlyArgs(file, { realpath = fs.realpathSync } = {}) {
+  let own = file;
+  try {
+    own = realpath(file);
+  } catch {
+    // as found
+  }
+  const rules = [[':minimal', 'read'], [own, 'read'], [':tmpdir', 'deny'], [':slash_tmp', 'deny']].map(([where, access]) => `${JSON.stringify(where)}="${access}"`);
+  return [
+    `default_permissions="${FOLDER_PROFILE}"`,
+    `permissions.${FOLDER_PROFILE}.filesystem={${rules.join(',')},":workspace_roots"={"."="read"}}`,
+    `permissions.${FOLDER_PROFILE}.network.enabled=false`,
+    'approval_policy="never"',
+    'approvals_reviewer="user"',
+    'web_search="disabled"',
+  ].flatMap((setting) => ['-c', setting]);
+}
+
+/**
+ * How to start an agent's adapter: { id, name, module, env, mode } (a Node module, run by lib/acp-host.js; mode: the one
+ * the agent has to start in) or { id, reason } when it can't be used here.
+ */
+function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig, realpath } = {}) {
   const a = AGENTS.find((x) => x.id === id);
   if (!a) return { id, reason: 'unknown' };
   if (id === 'claude') {
@@ -140,7 +170,9 @@ function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome
   // about a call has them off.
   if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file } };
   const config = quietCodexConfig({ env, home, ...(readConfig ? { read: readConfig } : {}) });
-  return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config) } };
+  const start = JSON.stringify(folderOnlyArgs(file, { realpath }));
+  // INITIAL_AGENT_MODE empty: one in the person's environment would start the adapter in another mode.
+  return { id, name: a.name, namesMessages: true, module: adapter, mode: FOLDER_MODE, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config), CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
 }
 
 /**
@@ -285,7 +317,7 @@ function refusal(options) {
  *   recording: whether a call is being recorded (never during one)
  *   fork:   how a module adapter starts (utilityFork in the app)
  * Resolves { ok: true, stopReason, text } or { ok: false, reason: 'signed out' | 'not found' | 'not allowed' | 'no adapter' |
- * 'busy' | 'recording' | 'failed' | 'timeout' | 'cancelled' }. A time limit cancels, then the process is killed.
+ * 'busy' | 'recording' | 'no limit' | 'failed' | 'timeout' | 'cancelled' }. A time limit cancels, then the process is killed.
  * Only the answer streams. An agent such as Codex first says what it will do ("I'll read the transcript…"), uses a tool,
  * then answers: a message's first line is held back until it is clearly more than that, and text before the agent's
  * last tool is dropped (onReset, should it have shown). Separate messages are paragraphs.
@@ -494,8 +526,11 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
       sessionId = session && session.sessionId;
       stage = 'session';
       if (!sessionId) return finish({ ok: false, reason: 'failed' });
+      // Limited to the folder or nothing: the mode it must start in isn't on (an older Codex, a company's rules), so the
+      // question isn't sent. No other mode is set after it: that would replace the limit.
+      if (agent.mode && (!session.modes || session.modes.currentModeId !== agent.mode)) return finish({ ok: false, reason: 'no limit' });
       const modes = (session.modes && Array.isArray(session.modes.availableModes) ? session.modes.availableModes : []).map((m) => m && m.id);
-      if (modes.includes('read-only')) await request('session/set_mode', { sessionId, modeId: 'read-only' });
+      if (!agent.mode && modes.includes('read-only')) await request('session/set_mode', { sessionId, modeId: 'read-only' });
       if (cancelledFor) return finish({ ok: false, reason: cancelledFor });
       stage = 'answering';
       const r = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: String(prompt) }] });
@@ -523,4 +558,4 @@ function agents(opts = {}) {
   });
 }
 
-module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, mcpServerNames, lookUpShortPath, onPathChecked, hostError };
+module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, folderOnlyArgs, FOLDER_MODE, mcpServerNames, lookUpShortPath, onPathChecked, hostError };

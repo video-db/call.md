@@ -19,7 +19,8 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: 'chat-gpt', name: 'ChatGPT' }] } });
   if (m.method === 'session/new') {
     if (mode === 'signed-out') return send({ id: m.id, error: { code: -32000, message: 'Authentication required' } });
-    const modes = mode === 'no-readonly' ? ['default'] : ['read-only', 'agent'];
+    // FAKE_MODES: the modes offered, the last one on.
+    const modes = process.env.FAKE_MODES ? process.env.FAKE_MODES.split(',') : mode === 'no-readonly' ? ['default'] : ['read-only', 'agent'];
     return send({ id: m.id, result: { sessionId: 's-1', modes: { currentModeId: modes.at(-1), availableModes: modes.map((id) => ({ id, name: id })) } } });
   }
   if (m.method === 'session/set_mode') return send({ id: m.id, result: {} });

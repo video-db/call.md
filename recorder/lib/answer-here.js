@@ -73,6 +73,7 @@ function ending(result, id = 'codex') {
     'signed out': [`Sign in to ${w.program}, then ask again.`, 'signin'],
     'needs update': [id === 'claude' ? `Chat needs Claude Code ${AGENTS.claude.answersVersion} or newer. Update it, then ask again.` : `Update ${w.program}, then ask again.`, 'update'],
     'own settings': [`Chat can't use the provider, proxy or key helper in your ${w.program} settings. Sign in with a ${w.account} account, then ask again.`, 'signin'],
+    'no limit': [`${w.program} couldn't be kept to this call's folder, so nothing was sent. Update ${w.program}, then ask again.`, 'update'],
     'not found': [`${w.program} isn't on this computer.`, 'install'],
     offline: ["You're offline. Ask again when you're back.", null],
     timeout: ['It took too long. Try a shorter question.', null],
@@ -86,17 +87,21 @@ function ending(result, id = 'codex') {
 const metaLine = (result, id = 'codex') => ending(result, id).text;
 
 /**
- * What the person agrees to once per agent, before its first answer (#ask-here-consent). Only Claude Code is kept to the
- * folder. ownSettings: their Claude Code settings hold a provider, proxy or key helper, or it can't be told (agreed).
+ * What the person agrees to once per agent, before its first answer (#ask-here-consent). ownSettings: their Claude Code
+ * settings hold a provider, proxy or key helper, or it can't be told (agreed). Codex is limited to the folder everywhere
+ * (acp.js folderOnlyArgs), but its own sandbox does it, another one on each system: the text says so only where it was
+ * checked. "Of your files": the system's own files stay readable to it.
  */
-function consentText(id = 'codex', { ownSettings = false } = {}) {
+const CODEX_LIMIT_CHECKED = Object.freeze(['darwin']);
+function consentText(id = 'codex', { ownSettings = false, platform = process.platform } = {}) {
   const w = words(id);
   if (id === 'claude') {
     const goes = `hat it reads goes to ${w.company} under your ${w.account} account.`;
     const where = ownSettings ? `Your Claude Code settings for a provider, proxy or key helper aren't used here, so w${goes}` : `W${goes}`;
     return `Claude Code can read only this call's folder on your computer. ${where} It can't change anything.`;
   }
-  return `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to ${w.company} under your ${w.account} account. It can't change anything.`;
+  const reads = CODEX_LIMIT_CHECKED.includes(platform) ? `Of your files, ${w.program} can read only this call's folder.` : `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes.`;
+  return `${reads} What it reads goes to ${w.company} under your ${w.account} account. It can't change anything.`;
 }
 
 /**

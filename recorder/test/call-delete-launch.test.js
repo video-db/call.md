@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const Gate = require('../lib/meeting-guard');
 const store = require('../lib/store');
 const { FOLDER } = require('../lib/delete-journal');
 const { picture } = require('./delete-fixture.cjs');
@@ -56,13 +58,17 @@ test('a state that a power cut brings back after the end asks VideoDB once more 
   assert.deepEqual(picture(x.beta.dir), others);
 });
 
-test('without a journal a launch never opens the disk module', async t => {
+test('without a journal a launch never opens the disk module, and removes a first state that was cut short', async t => {
   const x = await ready(t, { run: () => assert.fail('the trial started') });
+  fs.mkdirSync(path.join(x.data, FOLDER));
+  for (const name of [`.${Gate.digest(A)}-${randomUUID()}.tmp`, 'notes.txt']) fs.writeFileSync(path.join(x.data, FOLDER, name), '{');
   x.rec.resumeExportPolls({ resumeDeletions: true });
   x.rec.deletes.retry();
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(x.module.answer, null);
   assert.equal(fs.existsSync(path.join(x.data, 'disk-module.json')), false);
+  assert.deepEqual(x.left(), ['notes.txt']);
+  assert.equal((await x.row()).deletion, undefined);
 });
 
 test('a damaged journal deletes nothing, now or later', async t => {

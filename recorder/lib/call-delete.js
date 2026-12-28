@@ -169,7 +169,11 @@ class CallDeletes {
       try { entry = this.reader.read(key); } catch { /* the call thread says what it is */ }
       this.held.set(key, entry);
     }
-    if (!this.held.size) return;
+    if (!this.held.size) {
+      // What a crash left of a first state: the call is as it was, and nothing else would look for this soon.
+      try { this.reader.sweepAll(); } catch { /* the next launch, or the next Delete */ }
+      return;
+    }
     const done = this.recover();
     for (const id of ids) if (this.held.has(Gate.digest(id))) this.checking.set(id, done.then(() => this.running.get(id)).finally(() => this.checking.delete(id)));
   }

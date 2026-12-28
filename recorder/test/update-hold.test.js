@@ -374,7 +374,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
   const questions = new Q.Questions();
   const ctx = vm.createContext({
     recorder: rec, updater, Q, questions, path, DATA: dataDir, NAME: 'Call.md', log, report(error) { throw error; }, track: noop, isBlocked: require('../lib/credits').isBlocked, store: { writeJson: noop },
-    auth: { pending: false, shutdown: async () => {}, status: () => ({ signedIn: account.signedIn }) }, analytics: { shutdown: async () => {} }, getSettings: () => loadSettings(settingsFile),
+    auth: { pending: false, shutdown: async () => {}, status: () => ({ signedIn: account.signedIn }) }, analytics: { shutdown: async () => {}, saveWaiting: async () => seen.did.push('events saved') }, getSettings: () => loadSettings(settingsFile),
     app: { relaunch: () => seen.did.push('reopen') }, notify: noop, setPill: (slot, card) => questions.set(slot, card), setWidgetVisible: noop,
     ask: async (kind, { card }) => questions.set(kind, card), stopAgentRuns: noop, removeRecorderJson: noop,
     exitNow: () => seen.did.push('exit'), captureEnded: async () => seen.gone, IS_WIN: false, captureLeft: async () => false, process: { env: {}, execPath: '/x/Call.md' },
@@ -403,7 +403,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
   });
   return {
     rec, ctx, seen, updater, dataDir, account, questions,
-    did: () => seen.did.filter((what) => what !== 'exit'),
+    did: () => seen.did.filter((what) => !['exit', 'events saved'].includes(what)),
     exited: () => until(() => seen.did.includes('exit'), 5000, 'the app to exit'),
     quit: () => ctx.requestQuit({ fromMenu: true }),
     quitNow: () => ctx.answerQuitNow('quit-now', questions.get('quit-now').intent),
@@ -450,6 +450,7 @@ test('a stuck call: Quit, once its wait is over or cut short, puts the update in
     } else a.later(31 * MIN);
     await a.exited();
     assert.deepEqual(a.did(), ['install'], how);
+    assert.deepEqual(a.seen.did.slice(-2), ['events saved', 'exit'], 'what the update reported is saved last');
     assert.deepEqual(fs.readdirSync(dir).sort(), files, 'the call keeps its files');
     assert.equal(store.readJson(path.join(dir, 'info.json')).export.status, 'pending');
   }

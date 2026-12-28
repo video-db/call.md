@@ -292,6 +292,17 @@ test('an update changed on disk after it was checked is not installed', async (t
   );
 });
 
+test('an install script that cannot start is known before Call.md exits: the update did not go in, reported once', async (t) => {
+  const s = await setup(t);
+  const seen = [];
+  const updater = make(s, { onFailed: (stage) => seen.push(stage), spawnImpl: (_file, args, opts) => spawn(path.join(s.root, 'no such program'), args, opts) });
+  await updater.check();
+  assert.equal(await updater.applyOnQuit({ reopen: true }), false, 'so Call.md opens again');
+  assert.deepEqual(seen, ['apply']);
+  make(s, { onFailed: (stage) => seen.push(stage) }).tidy();
+  assert.equal(seen.length, 1);
+});
+
 test('a download that does not match the feed is never installed', async (t) => {
   const s = await setup(t, { tamper: true });
   const updater = make(s);

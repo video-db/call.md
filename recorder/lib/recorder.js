@@ -6768,6 +6768,7 @@ class Recorder {
       this.track('callmd_recording_ready', {
         delivery: record.source === 'file' ? 'file' : record.source === 'mix' ? 'mix' : 'export',
         ...(Number.isFinite(ended) ? { minutes_to_ready: Math.max(0, (Date.now() - ended) / 60_000) } : {}),
+        seconds: info.duration_sec,
       });
     }
     const addEvent = () => this.addEvent(path.join(dir, 'events.jsonl'), this.outcomeEvent(record), pin?.read);
@@ -8009,13 +8010,18 @@ class Recorder {
         const now = store.readJson(file, null, store.READ_BUSY);
         return now === store.READ_BUSY || now?.status === 'ready' || (repair && !unfinished(now)) ? now : null;
       };
+      // For analytics only (callmd_summary_finished in lib/analytics.js).
+      const asked = { engine: undefined, fellBack: false, smallerModel: false, refused: false };
       const saveState = state => commit(() => {
         const kept = finished();
         if (kept) return kept;
         const next = { ...state, at: Date.now() };
         if (store.writeJson(file, next, undefined, { capture: guard.read }) === false) return null;
         if (['ready', 'skipped', 'failed'].includes(state.status)) {
-          this.track('callmd_summary_finished', { status: state.status, error_code: state.reason, custom_prompt: Boolean(SUMMARY.summaryPromptFrom(this.d.getSettings())) });
+          this.track('callmd_summary_finished', {
+            status: state.status, error_code: asked.refused ? 'requires_pro' : state.reason,
+            custom_prompt: Boolean(SUMMARY.summaryPromptFrom(this.d.getSettings())), engine: asked.engine, fell_back: asked.fellBack, smaller_model: asked.smallerModel,
+          });
         }
         if (!this.closed) this.rerenderReview(meetingId, guard);
         return next;
@@ -8060,6 +8066,7 @@ class Recorder {
           // The person's own Claude Code or Codex writes it; whenever it can't, VideoDB does, as before.
           const canSend = () => writable() && !stopped() && summaryEngines.engineOf(this.d.getSettings()) === chosen;
           let reason = 'failed';
+          asked.engine = chosen;
           try {
             const log = (level, msg, fields) => this.log(level, msg, { meetingId, ...fields });
             const write = chosen === 'claude' ? this.d.claudeText || claudeText : this.d.codexText;
@@ -8077,7 +8084,10 @@ class Recorder {
           const stop = stopped();
           if (stop) return saveState(stop);
           if (summary) engine = chosen;
-          else fallback = { fell_back_from: chosen, fallback_reason: reason };
+          else {
+            fallback = { fell_back_from: chosen, fallback_reason: reason };
+            asked.fellBack = true;
+          }
         }
         if (!summary) {
           const vdb = info.collection_id ? await this.client() : null;
@@ -8085,6 +8095,7 @@ class Recorder {
           const stop = stopped();
           if (stop) return saveState(stop);
           if (!vdb) return saveState({ status: 'failed', ...fallback, reason: 'signin', message: this.credentialMessage('Sign in to VideoDB to write the summary.') });
+          asked.engine = 'videodb';
           written = await this.writeText(vdb, info.collection_id, promptText, {
             guard: () => { if (!writable()) throw new MediaPaused(); },
             model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
@@ -8112,11 +8123,13 @@ class Recorder {
           const model = engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : written.model;
           // On the Free plan when it was written: the smaller model, and what a top-up takes when VideoDB said.
           const free = written?.refused?.free ? { plan: 'free', ...(written.refused.minTopup ? { min_topup: written.refused.minTopup } : {}) } : {};
+          asked.smallerModel = Boolean(written?.refused?.free);
           return saveState({ status: 'ready', engine, ...fallback, model, ...free, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
         });
       } catch (error) {
         const blocked = credits.asInsufficientCredit(error, this.billingUrl());
         const credit = blocked && !blocked.plan;
+        asked.refused = Boolean(credits.asModelRefusal(error)); // the smaller model's: writeText deals with the larger one's
         this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
         return saveState({ status: 'failed', ...fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
       }

@@ -51,9 +51,9 @@ function stage({ uninstaller = true, entries = null } = {}) {
     spawned.push({ file, args, opts });
     return { on() {}, unref() {} };
   };
-  const updater = (version = '2.0.1') =>
-    createUpdater({ version, appPath, updatesDir: path.join(root, 'updates'), platform: 'win32', arch: 'x64', fetchImpl, publicKey, spawnImpl, tarPath: tar });
-  return { root, appPath, asked, spawned, updater };
+  const updater = (version = '2.0.1', extra = {}) =>
+    createUpdater({ version, appPath, updatesDir: path.join(root, 'updates'), platform: 'win32', arch: 'x64', fetchImpl, publicKey, spawnImpl, tarPath: tar, ...extra });
+  return { root, appPath, asked, spawned, updater, feed };
 }
 
 run('Windows reads latest-win.json, downloads the zip and finds its installer', async () => {
@@ -139,4 +139,56 @@ run('an installer that ran but left the older version counts as a failure; after
   t.updater('2.0.9').tidy();
   assert.equal(fs.existsSync(d), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.root, 'updates', 'failures.json'), 'utf8')), {});
+});
+
+run('a check that failed is reported, once each; no connection, and nothing newer, are not', async () => {
+  const failures = async (s, extra = {}, version = undefined) => {
+    const seen = [];
+    await s.updater(version, { onFailed: (stage) => seen.push(stage), ...extra }).check();
+    return seen;
+  };
+  const answer = (body, init) => async () => new Response(body, init);
+  assert.deepEqual(await failures(stage()), [], 'an update is ready');
+  assert.deepEqual(await failures(stage(), {}, '2.0.9'), [], 'up to date');
+  assert.deepEqual(await failures(stage(), { fetchImpl: async () => { throw new TypeError('fetch failed'); } }), [], 'offline');
+  assert.deepEqual(await failures(stage({ uninstaller: false })), [], 'a copy that cannot update itself');
+  const cut = stage();
+  const lost = async (url) => (url === WIN_FEED_URL ? new Response(JSON.stringify(cut.feed)) : new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')); } })));
+  assert.deepEqual(await failures(cut, { fetchImpl: lost }), [], 'cut off during the download');
+  assert.deepEqual(await failures(stage(), { fetchImpl: answer('', { status: 503 }) }), ['check']);
+  assert.deepEqual(await failures(stage(), { fetchImpl: answer('{"payload":"x"}') }), ['check'], 'not signed by Call.md');
+  assert.deepEqual(await failures(stage({ entries: [winInstallerName('2.0.9'), 'extra.dll'] })), ['check'], 'a download that is no good');
+  const s = stage();
+  await s.updater('2.0.1', { fetchImpl: answer('', { status: 503 }), onFailed() { throw new Error('analytics'); } }).check(); // never in the updater's way
+});
+
+run('an update that did not go in is reported once: at Quit, or by the next launch when only that can tell', async () => {
+  const s = stage();
+  const seen = [];
+  const onFailed = (stage) => seen.push(stage);
+  const u = s.updater('2.0.1', { onFailed, spawnImpl() { throw new Error('blocked'); } });
+  await u.check();
+  assert.equal(await u.applyOnQuit({ held: async () => ['saving'] }), false);
+  assert.deepEqual(seen, [], 'it only waits');
+  assert.equal(await u.applyOnQuit(), false);
+  assert.deepEqual(seen, [], 'the installer was tried: the next launch tells');
+  s.updater('2.0.1', { onFailed }).tidy();
+  s.updater('2.0.1', { onFailed }).tidy();
+  assert.deepEqual(seen, ['apply'], 'once, however often Call.md opens');
+
+  const changed = stage();
+  const c = changed.updater('2.0.1', { onFailed });
+  await c.check();
+  fs.appendFileSync(path.join(changed.root, 'updates', '2.0.9', 'update.zip'), 'x');
+  assert.equal(await c.applyOnQuit(), false);
+  assert.deepEqual(seen, ['apply', 'apply'], 'the download changed after it was checked');
+  changed.updater('2.0.1', { onFailed }).tidy();
+  assert.equal(seen.length, 2);
+
+  const done = stage();
+  const d = done.updater('2.0.1', { onFailed });
+  await d.check();
+  assert.equal(await d.applyOnQuit(), true);
+  done.updater('2.0.9', { onFailed }).tidy();
+  assert.equal(seen.length, 2, 'it went in');
 });

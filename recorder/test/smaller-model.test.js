@@ -147,6 +147,55 @@ test('when the smaller model is refused as well, the summary fails and does not 
   assert.deepEqual([call.summary().status, call.summary().reason], ['failed', 'error']);
 });
 
+test('the usage event says what wrote the summary, whether Claude or Codex could not, and whether a free account got the smaller model', async t => {
+  const written = async (answer, { engine, claude, before } = {}) => {
+    const ctx = fixture(t, answer);
+    const events = [];
+    ctx.rec.d.track = (name, props) => events.push([name, props]);
+    if (engine) ctx.settings.summary_engine = engine;
+    if (claude) ctx.rec.d.claudeText = async () => claude;
+    const call = ctx.call('2026-12-10-0900-one');
+    before?.(ctx, call);
+    await ctx.rec.summarizeMeeting(call.id);
+    assert.deepEqual(events.map(([name]) => name), ['callmd_summary_finished']);
+    const { status, error_code, engine: by, fell_back, smaller_model } = events[0][1];
+    return [status, error_code, by, fell_back, smaller_model];
+  };
+  const claudeSays = { ok: true, text: JSON.stringify(reply) };
+  const claudeFails = { engine: 'claude', claude: { ok: false, reason: 'limit' } };
+  // engine, fell_back, smaller_model: the four ways VideoDB writes one.
+  assert.deepEqual(await written(() => reply), ['ready', undefined, 'videodb', false, false]);
+  assert.deepEqual(await written(onlySmaller(refusedAtOnce)), ['ready', undefined, 'videodb', false, true]);
+  assert.deepEqual(await written(() => reply, claudeFails), ['ready', undefined, 'videodb', true, false]);
+  assert.deepEqual(await written(onlySmaller(refusedAtOnce), claudeFails), ['ready', undefined, 'videodb', true, true]);
+  // The smaller model is refused too: no summary.
+  assert.deepEqual(await written(() => { throw refusedWaiting(); }), ['failed', 'requires_pro', 'videodb', false, false]);
+  assert.deepEqual(await written(() => { throw refusedWaiting(); }, claudeFails), ['failed', 'requires_pro', 'videodb', true, false]);
+
+  assert.deepEqual(await written(() => reply, { engine: 'claude', claude: claudeSays }), ['ready', undefined, 'claude', false, false]);
+  const useless = JSON.stringify({ overview: [{ text: 'Uncited.', source: 40 }] });
+  assert.deepEqual(await written(onlySmaller(refusedAtOnce, useless)), ['failed', 'error', 'videodb', false, false], 'its reply was no summary');
+  assert.deepEqual(await written(onlySmaller(() => new VideodbError('Invalid model tier: pro'))), ['ready', undefined, 'videodb', false, false], 'not a free account');
+  assert.deepEqual(await written(() => { throw new VideodbError('socket hang up'); }), ['failed', 'error', 'videodb', false, false]);
+  const signedOut = { before: ({ rec }) => { rec.client = async () => null; rec.credentialMessage = (text) => text; } };
+  assert.deepEqual(await written(() => reply, signedOut), ['failed', 'signin', undefined, false, false], 'VideoDB was not asked');
+  assert.deepEqual(await written(() => reply, { before: (_, call) => store.writeFileAtomic(path.join(call.dir, 'summary.md'), 'Mine.') }), ['skipped', 'existing', undefined, false, false], 'nothing was asked');
+});
+
+test('the event for a ready recording says how long the recording is', t => {
+  const { rec } = fixture(t, () => reply);
+  const events = [];
+  Object.assign(rec, { indexRecording() {}, whenFreeLater() {}, showRecording: () => null, addEvent() {} });
+  rec.d.track = (name, props) => events.push([name, props]);
+  const info = { ended_at: new Date(Date.now() - 120_000).toISOString(), duration_sec: 754 };
+  rec.announceRecording('2026-12-10-0900-one', { source: 'file' }, info, true);
+  rec.announceRecording('2026-12-10-0900-one', { source: 'file' }, info, false);
+  assert.equal(events.length, 1);
+  assert.equal(events[0][0], 'callmd_recording_ready');
+  assert.equal(events[0][1].seconds, 754);
+  assert.equal(Math.round(events[0][1].minutes_to_ready), 2);
+});
+
 test('refused, then paid: the very next summary and review use the larger model, whether the balance was ever read or not', async t => {
   for (const balance of [null, 4]) {
     let paid = false;

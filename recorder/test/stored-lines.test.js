@@ -481,6 +481,7 @@ test('a stored line counts as said while muted only when all of it was, and not 
   assert.equal(me(line(21_500, 40_000)), true, 'from edge to edge');
   assert.equal(me(line(18_000, 25_000)), false, 'begins before the mute');
   assert.equal(me(line(20_800, 21_400)), false, 'a word said just before it, timed 0.8 s late');
+  assert.equal(me(line(20_800, 27_000)), true, 'begins as soon after it, and goes on for seconds');
   assert.equal(me(line(38_000, 40_100)), false, 'goes on after the unmute');
   assert.equal(me(line(40_000, 41_000)), false, 'just after it');
   assert.equal(me(line(65_000, 70_000)), true, 'paused');

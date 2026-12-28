@@ -175,7 +175,7 @@ const TIMING = Object.freeze({
   storedErrorMaxMs: 120_000, // after errors the wait doubles, up to this
   storedSpreadMs: 3000, // every wait is up to this much longer, so that many apps don't ask in step
   storedTriesMs: [1000, 5000, 15000, 45000], // after Stop, VideoDB's stored lines are asked for after these waits
-  muteEdgeMs: 1500, // a stored line that begins this soon after a mute or a pause may have been said before it (saidWhileMuted)
+  muteEdgeMs: 1500, // a stored line that begins and ends this soon after a mute or a pause may have been said before it (saidWhileMuted)
   storedOfflineMs: 30000, // without internet it is asked again after this, and that is no try
   sessionCheckMs: 30000,
   oneSidedMs: 3 * 60_000,

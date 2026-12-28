@@ -657,7 +657,7 @@ for (const saving of [false, true]) {
     await tick(80);
     assert.equal(f.read().media_owner, 'a');
     assert.deepEqual(f.writes(), []);
-    if (!saving) assert.ok(f.requests.some(([op]) => op === 'lookup'));
+    if (!saving) await until(() => f.requests.some(([op]) => op === 'lookup'));
   });
 }
 

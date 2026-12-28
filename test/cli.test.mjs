@@ -262,6 +262,7 @@ test('recap reads only recap-input.md in the data folder: no other file, no link
     const r = cli(['recap', ...args], { data, ...options });
     assert.equal(r.code, 1, r.out);
     assert.match(r.out + r.err, words);
+    assert.doesNotMatch(r.out + r.err, /Could not read/, 'one reason, not two');
     assert.equal(fs.readFileSync(summary, 'utf8'), before);
     assert.equal(fs.readFileSync(other, 'utf8'), '## Notes\n\nOther words.\n');
   };

@@ -731,13 +731,13 @@ const commands = {
    */
   async recap() {
     const input = paths.userPath(path.join(dataDir, 'recap-input.md'));
-    let text;
+    let text = null;
     try {
-      if (!isOrdinary(stat(input))) return fail(`Write the recap to ${input} first, as a file of its own and not a link.`);
-      text = fs.readFileSync(input, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+      if (isOrdinary(stat(input))) text = fs.readFileSync(input, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
     } catch (error) {
       return fail(`Could not read ${input} (${error.code || error.message}).`);
     }
+    if (text === null) return fail(`Write the recap to ${input} first, as a file of its own and not a link.`);
     // Its own header lines, if it has any, are dropped: the ones in the file may have changed since.
     const at = text.search(/^## /m);
     if (at < 0) return fail('The recap has no sections. Start it with "## Overview".');

@@ -124,13 +124,17 @@ function standaloneDataDir(env = process.env, { platform = process.platform, hom
 function realFolder(dir, strict = false) {
   const rest = [];
   let cur = path.resolve(dir);
+  let looks = 0;
   for (;;) {
     try {
       return path.join(fs.realpathSync(cur), ...rest.reverse());
     } catch (error) {
       if (strict && error.code !== 'ENOTDIR') {
         // A file in the way is checked on the next iteration. Reject dangling links.
-        if (error.code !== 'ENOENT' || fs.lstatSync(cur, { throwIfNoEntry: false })) {
+        const there = error.code === 'ENOENT' && fs.lstatSync(cur, { throwIfNoEntry: false });
+        // Another process may have made it (a lock file) between the two looks: only a dangling link stays missing.
+        if (there && ++looks < 5) continue;
+        if (there || error.code !== 'ENOENT') {
           throw new Error('Cannot verify test folder under os.tmpdir(): ' + dir, { cause: error });
         }
       }

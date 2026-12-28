@@ -104,6 +104,10 @@ exit 0
 const noConnection = (error) =>
   ['TimeoutError', 'AbortError'].includes(error.name) || (error.name === 'TypeError' && ['fetch failed', 'terminated'].includes(error.message));
 
+// A network's sign-in page (a hotel, a train) in place of the feed: also no connection yet. The feed's own errors are no 200.
+const webPage = (response) =>
+  response.status === 511 || (response.ok && /^text\/html\b/i.test(response.headers?.get?.('content-type') || ''));
+
 // A program that cannot start says so a moment later, with 'error': by then Call.md would have quit.
 const started = (child) => new Promise((resolve, reject) => {
   child.on('error', reject);
@@ -535,6 +539,7 @@ function createUpdater({
       const response = await fetchImpl(feedUrl, {
         signal: AbortSignal.timeout(30 * 1000),
       });
+      if (webPage(response)) throw Object.assign(new Error('a web page answered instead of the feed'), { webPage: true });
       if (!response.ok) throw new Error(`feed answered ${response.status}`);
       let payload = verifiedPayload(await response.json(), publicKey);
       if (!payload || payload.platform !== (WIN ? 'win32' : LINUX ? 'linux' : 'darwin')) throw new Error('the feed is not signed by Call.md');
@@ -560,7 +565,7 @@ function createUpdater({
       return { state: 'ready', version: payload.version };
     } catch (error) {
       log(`update check: ${error.message}`); // tried again at the next check
-      if (!noConnection(error)) failed('check');
+      if (!noConnection(error) && !error.webPage) failed('check');
       return { state: 'failed' };
     }
   }

@@ -91,7 +91,7 @@ function copyLinkButton(model) {
 /** What a recording that isn't whole lacks: a part of the call, a side's sound, or else its end. */
 const partialNote = (recording) => {
   if (!recording.partial) return '';
-  const lacks = [recording.partMissing && "Part of this call isn't in the recording.", recording.missingSound].filter(Boolean);
+  const lacks = [recording.partMissing && "Part of this call is missing from the recording.", recording.missingSound].filter(Boolean);
   return lacks.join(' ') || 'It stopped early, so the end of the call may be missing.';
 };
 

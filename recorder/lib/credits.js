@@ -49,9 +49,53 @@ function asModelRefusal(error) {
   return MODEL_PATTERN.test(apiDetail(error)) ? { free: false, minTopup: null } : null;
 }
 
-/** Returns the out-of-credit result, or null if the error is something else. */
+const LIMIT_PATTERN = /free plan (?:includes|allows) (\d+) (recordings)\b/i;
+
+/**
+ * The Free plan has no more of something, or doesn't have it, whatever the credit balance: { action, limit }, or null.
+ * action: VideoDB's name for it ('capture_session' is a recording), null for a paid-only feature. limit: how many the plan
+ * includes, null when VideoDB didn't say. The capture program passes the refusal on as words only.
+ */
+function asPlanLimit(error) {
+  const { code, body } = answerOf(error);
+  const said = LIMIT_PATTERN.exec(apiDetail(error));
+  if (code === 'usage_limit_reached' || (!code && said)) {
+    const limit = Number(body.data?.limit ?? said?.[1]);
+    return { action: body.data?.action ?? (said ? 'capture_session' : null), limit: Number.isInteger(limit) && limit > 0 ? limit : null };
+  }
+  return code === 'feature_requires_pro' && !asModelRefusal(error) ? { action: null, limit: null } : null;
+}
+
+/** The Free plan's limit in one or two sentences, the number always VideoDB's own. */
+function planLimitText({ action, limit } = {}) {
+  if (action !== 'capture_session') return 'This needs a paid account. Upgrade to use it.';
+  return `${limit ? `Free accounts include ${limit} recording${limit === 1 ? '' : 's'}.` : 'Free recordings used.'} Upgrade to record more.`;
+}
+
+function planLimited(plan, billingUrl = BILLING_URL) {
+  return {
+    status: 'free_limit_reached',
+    message: `${planLimitText(plan)} Nothing was charged and the request did not run.`,
+    action_required: 'upgrade',
+    console_url: billingUrl,
+    plan,
+    instructions:
+      'Tell the user what message says. Show console_url as an "Upgrade" link and say no subscription is required: adding credit upgrades the account. Do not say they are out of credits. Wait until they confirm before retrying.',
+  };
+}
+
+/** The statuses that wait for the person to add credit: the credit is used up, or the Free plan's share is. */
+const BLOCKED = new Set(['insufficient_credit', 'free_limit_reached']);
+const isBlocked = (result) => BLOCKED.has(result?.status);
+
+/**
+ * What only adding credit solves, or null if the error is something else: no credit left (insufficient_credit), or the
+ * Free plan's limit (free_limit_reached, with its plan), which VideoDB words with "Add credits" too.
+ */
 function asInsufficientCredit(error, billingUrl = BILLING_URL) {
   if (asModelRefusal(error)) return null; // its message says "once you add credits", whatever the balance
+  const plan = asPlanLimit(error);
+  if (plan) return planLimited(plan, billingUrl);
   const detail = apiDetail(error).trim();
   if (!CREDIT_PATTERN.test(detail) && httpStatus(error) !== 402) return null;
   return insufficientCredit(detail, billingUrl);
@@ -106,4 +150,4 @@ function fromUsage(usage, billingUrl = BILLING_URL) {
   return { ...insufficientCredit('Your VideoDB credit balance is used up.', billingUrl), balance };
 }
 
-module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };
+module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, asPlanLimit, planLimitText, planLimited, isBlocked, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };

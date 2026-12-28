@@ -12,6 +12,7 @@
  */
 
 const { shortTitle } = require('./menus');
+const { planLimitText } = require('./credits');
 
 const REMINDER_LATE_MS = 5 * 60 * 1000; // a reminder stays answerable until five minutes after the meeting starts
 
@@ -145,13 +146,13 @@ function signInPill({ recording = false, viaConsole = false, note = null, openin
   };
 }
 
-/** Out of VideoDB credits, with the way to add them. */
-function creditsPill({ recording = false } = {}) {
+/** Out of VideoDB credits, or of the Free plan's recordings (plan), with the way to add credit. */
+function creditsPill({ recording = false, plan = null } = {}) {
   return {
     kind: 'credits',
-    text: recording ? 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.' : 'Out of VideoDB credits. Add credit, then record again. No subscription needed.',
+    text: plan ? `${planLimitText(plan)} No subscription needed.` : recording ? 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.' : 'Out of VideoDB credits. Add credit, then record again. No subscription needed.',
     actions: [
-      { id: 'billing', label: 'Add credit', primary: true },
+      { id: 'billing', label: plan ? 'Upgrade' : 'Add credit', primary: true },
       ...(recording ? [] : [{ id: 'switch-account', label: 'Switch account', quiet: true }]),
     ],
     closable: true,

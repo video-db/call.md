@@ -316,6 +316,14 @@ class VideoDB {
     return this.conn.checkUsage();
   }
 
+  /** The account's plan: { limited, recordings }, limited true on Free, recordings { limit, remaining } there or null. */
+  async plan() {
+    const { data } = await this.conn.vhttp.get(['billing', 'usage_limits']);
+    const used = (data?.actions?.captureSession ?? data?.actions?.capture_session)?.total;
+    const recordings = Number.isInteger(used?.limit) && Number.isInteger(used?.remaining) ? { limit: used.limit, remaining: used.remaining } : null;
+    return { limited: typeof data?.limited === 'boolean' ? data.limited : null, recordings };
+  }
+
   /** The recordings collection's id; create: false looks only, and gives null when there is none yet. */
   async collectionId(cachedId, { create = true } = {}) {
     if (cachedId) {

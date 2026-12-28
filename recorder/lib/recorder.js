@@ -423,7 +423,7 @@ function passingStartError(error) {
   if (error.code === 'timeout') return true;
   // A stop that reached the start is a Stop, never a failure to try again.
   if (error.code === 'cancelled' || error.code === 'CAPTURE_INTERRUPTED' || /CAPTURE_INTERRUPTED/.test(String(error.message || ''))) return false;
-  if (typeof error.code === 'string' && /^(permission_needed|cancelled|insufficient_credit)$/.test(error.code)) return false;
+  if (typeof error.code === 'string' && /^(permission_needed|cancelled|insufficient_credit|usage_limit_reached)$/.test(error.code)) return false;
   const status = Number((error.response && error.response.status) || error.status) || 0;
   if (status) return status >= 500 && status < 600;
   const message = String(error.message || error);
@@ -2818,9 +2818,12 @@ class Recorder {
   }
 
   blockAccount(info) {
+    const { plan } = info;
+    // The Free plan's limit on something other than recordings, or met during one: nothing here stops recording.
+    if (plan && (this.m || plan.action !== 'capture_session')) return { ok: false, ...info };
     this.account = { ...info, at: new Date().toISOString() };
     const m = this.m;
-    if (!m) this.track('callmd_recording_start_failed', { error_code: 'insufficient_credit' });
+    if (!m) this.track('callmd_recording_start_failed', { error_code: plan ? 'free_limit' : 'insufficient_credit' });
     if (m && m.dir) this.append(m, { t: 'account', status: info.status, console_url: info.console_url, message: info.message });
     if (!m) this.status = 'idle';
     this.publish();
@@ -2830,7 +2833,7 @@ class Recorder {
     }
     this.d.notify({
       title: 'Call.md',
-      body: 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.',
+      body: plan ? credits.planLimitText(plan) : 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.',
       onClick: () => this.d.openExternal(info.console_url),
     });
     return { ok: false, ...this.account };
@@ -2865,6 +2868,13 @@ class Recorder {
       const vdb = await this.client();
       if (!vdb) return { ok: true };
       try {
+        const used = this.account?.plan;
+        if (used) {
+          // The balance says nothing about this one. A plan that can't be read lets the start ask VideoDB itself.
+          const plan = await withTimeout(this.readClient(vdb, (client) => client.plan()), CREDIT_CHECK_MS, 'The plan check').catch(() => null);
+          if (account !== this.balanceAccount) return { ok: true, checked: false };
+          if (plan?.limited && plan.recordings?.remaining === 0) return { ok: false, console_url: this.billingUrl(), plan: used };
+        }
         const usage = await withTimeout(this.readClient(vdb, (client) => client.usage()), CREDIT_CHECK_MS, 'The credit check');
         if (account !== this.balanceAccount) return { ok: true, checked: false };
         this.noteBalance(usage);
@@ -7772,9 +7782,10 @@ class Recorder {
         return tip;
       })
       .catch((error) => {
-        if (credits.asInsufficientCredit(error)) {
+        const blocked = credits.asInsufficientCredit(error);
+        if (blocked) {
           ai.off = true;
-          if (!ai.creditsTold && this.m === m && !m.stopping) {
+          if (!blocked.plan && !ai.creditsTold && this.m === m && !m.stopping) {
             ai.creditsTold = true;
             this.notice(m, 'warn', 'AI coach tips are off: the VideoDB credits ran out.');
             this.d.ui.flash({ kind: 'hint', tag: 'Coach', text: 'Coach tips are off: out of credits.', ms: 9000 });
@@ -8110,7 +8121,8 @@ class Recorder {
           return saveState({ status: 'ready', engine, ...fallback, model, ...free, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
         });
       } catch (error) {
-        const credit = credits.asInsufficientCredit(error, this.billingUrl());
+        const blocked = credits.asInsufficientCredit(error, this.billingUrl());
+        const credit = blocked && !blocked.plan;
         this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
         return saveState({ status: 'failed', ...fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
       }
@@ -8176,7 +8188,8 @@ class Recorder {
         this.log('info', 'coach review written', { meetingId, partial: Boolean(review.partial) });
       } catch (error) {
         if (!await guard.waitForCapture()) return null;
-        const credit = credits.asInsufficientCredit(error, this.billingUrl());
+        const blocked = credits.asInsufficientCredit(error, this.billingUrl());
+        const credit = blocked && !blocked.plan ? blocked : null;
         await saveState({
           status: 'failed',
           at: Date.now(),

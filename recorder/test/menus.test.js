@@ -232,6 +232,7 @@ test('signed out, or out of credits: the fix is one click away', () => {
   assert.equal(item(out, 'Sign In with VideoDB').action, 'signin');
   const broke = trayMenu({ ...base, outOfCredits: true });
   assert.equal(broke.find((i) => i.action === 'credits').label, 'Add VideoDB Credits', 'on the first screen');
+  for (const menu of [trayMenu, controlsMenu]) assert.equal(menu({ ...base, outOfCredits: true, freeUsed: true }).find((i) => i.action === 'credits').label, 'Upgrade to Record More', 'the free recordings, not the credit');
   assert.equal(item(broke, 'Start Recording').enabled, true, 'Start Recording checks the balance again');
 });
 

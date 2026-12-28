@@ -79,7 +79,7 @@ const localMcp = require('./lib/local-mcp');
 const codexMcp = require('./lib/codex-mcp');
 const { trayPngs, appIco } = require('./lib/icons');
 const { LANGUAGES } = require('./lib/languages');
-const { BILLING_URL, creditFoot } = require('./lib/credits');
+const { BILLING_URL, creditFoot, isBlocked } = require('./lib/credits');
 const { SERVERS } = require('./lib/release');
 const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
@@ -1429,7 +1429,7 @@ function onRecorderState(snap) {
   // Out of credits before a recording: the question says why and opens billing. (During one, the recorder says so itself.)
   // forgetCredits can publish again before this older snapshot finishes.
   const account = lastSignedIn ? recorder.account : null;
-  if (account && !lastAccount && status === 'idle') setPill('credits', Q.creditsPill());
+  if (account && !lastAccount && status === 'idle') setPill('credits', Q.creditsPill({ plan: account.plan }));
   if ((!account && lastAccount) || (status !== 'idle' && questions.get('credits'))) setPill('credits', null);
   lastAccount = account;
 }
@@ -1771,6 +1771,7 @@ function pushState(popOutAt) {
     running: recorder.status === 'recording',
     held: recorder.heldMessage(), // a message that stays for as long as it is so
     blocked: Boolean(recorder.account),
+    freeUsed: Boolean(recorder.account?.plan), // blocked by the Free plan's recordings, not by the credit
     signedIn: auth.status().signedIn,
     captions: getSettings().captions !== false,
     txHeight: (getSettings().transcript || {}).height || null, // the live transcript's height, as last resized (widget.js)
@@ -2310,7 +2311,7 @@ async function act(promise, what) {
   try {
     const r = await promise;
     // "Turn on the microphone or the computer audio" is about the next recording's switches: it shares their note's slot, so turning one on clears it.
-    if (r && r.ok === false && r.message && !/^Nothing is recording/.test(r.message) && r.status !== 'insufficient_credit') flash({ kind: 'hint', text: r.message, ms: 8000, ...(r.status === 'nothing' ? { slot: 'next-recording' } : {}) });
+    if (r && r.ok === false && r.message && !/^Nothing is recording/.test(r.message) && !isBlocked(r)) flash({ kind: 'hint', text: r.message, ms: 8000, ...(r.status === 'nothing' ? { slot: 'next-recording' } : {}) });
     return r;
   } catch (error) {
     report(error);
@@ -2333,7 +2334,7 @@ async function askMicrophoneFirst() {
 
 function startRecording(opts) {
   const r = recorder.start(opts);
-  if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') {
+  if (r && r.ok === false && r.message && !isBlocked(r)) {
     // A longer line, so it stays longer. As a notification it is the same words, without the tag.
     const how = recorder.fileUnlisted() ? { ...(widgetShown() ? { tag: 'Recording' } : {}), ms: 12_000 } : { ms: 9000 };
     flash({ kind: 'hint', text: r.message, ...how });
@@ -2417,7 +2418,8 @@ async function creditsBack() {
   }
   const url = (r && r.console_url) || (recorder.account && recorder.account.console_url) || BILLING_URL;
   openWeb(url, BILLING_URL);
-  flash({ kind: 'hint', tag: 'Credits', text: 'Still out of credits. Add them on the billing page, then record.', ms: 10000 });
+  const text = r?.plan ? 'Still on a free account. Upgrade on the billing page, then record.' : 'Still out of credits. Add them on the billing page, then record.';
+  flash({ kind: 'hint', tag: r?.plan ? 'Upgrade' : 'Credits', text, ms: 10000 });
   return false;
 }
 
@@ -2739,6 +2741,7 @@ function menuState() {
     signingIn: Boolean(auth.pending),
     email: account.email || null,
     outOfCredits: Boolean(snap.account),
+    freeUsed: Boolean(snap.account?.plan), // the free account's recordings, not the credit
     widgetVisible: !widgetGate?.failed && settings.widget.visible !== false,
     captions: settings.captions !== false,
     hasFinishedMeeting: Boolean(recorder.latestFinishedMeetingId()),

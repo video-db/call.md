@@ -1,0 +1,141 @@
+name: Tests
+
+# macOS only for now: Linux has five known failures because of GNU tar.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Recorder and root tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22.2'
+          cache: npm
+          cache-dependency-path: |
+            recorder/package-lock.json
+            tools/ui-states/package-lock.json
+
+      - name: Install recorder dependencies
+        shell: bash
+        working-directory: recorder
+        # Skip postinstall capture download; unit tests do not run the capture binary.
+        run: npm ci --ignore-scripts
+
+      - name: Install UI states tool dependencies
+        shell: bash
+        working-directory: tools/ui-states
+        run: npm ci --ignore-scripts
+
+      - name: Prepare isolated test environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep the path short so Unix sockets fit within the macOS limit.
+          run_root=$(mktemp -d /private/tmp/cm-ci.XXXXXX)
+          case "$run_root" in
+            /private/tmp/cm-ci.??????) [ -d "$run_root" ] ;;
+            *) echo "Unexpected temp directory path" >&2; exit 1 ;;
+          esac
+          mkdir -p "$run_root/home" "$run_root/tmp" "$RUNNER_TEMP/ci-logs"
+          {
+            echo "TEST_ROOT=$run_root"
+            echo "TEST_LOG_DIR=$RUNNER_TEMP/ci-logs"
+          } >> "$GITHUB_ENV"
+
+      - name: Run recorder tests
+        shell: bash
+        working-directory: recorder
+        run: |
+          set -euo pipefail
+          log_file="$TEST_LOG_DIR/recorder.log"
+          unset NODE_OPTIONS NODE_TEST_CONTEXT APPDATA LOCALAPPDATA
+          while IFS= read -r name; do
+            unset "$name"
+          done < <(compgen -e | grep -E '^(CALL_MD_|CLAUDE_|CODEX_|XDG_)' || true)
+          export HOME="$TEST_ROOT/home"
+          export TMPDIR="$TEST_ROOT/tmp"
+          export TEMP="$TEST_ROOT/tmp"
+          export TMP="$TEST_ROOT/tmp"
+          export CALL_MD_ANALYTICS=0
+          node ../test/temp-check.mjs --test --test-concurrency=2 --test-timeout=600000 test/*.test.js 2>&1 | tee "$log_file"
+
+      - name: Run root tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_file="$TEST_LOG_DIR/root.log"
+          unset NODE_OPTIONS NODE_TEST_CONTEXT APPDATA LOCALAPPDATA
+          while IFS= read -r name; do
+            unset "$name"
+          done < <(compgen -e | grep -E '^(CALL_MD_|CLAUDE_|CODEX_|XDG_)' || true)
+          export HOME="$TEST_ROOT/home"
+          export TMPDIR="$TEST_ROOT/tmp"
+          export TEMP="$TEST_ROOT/tmp"
+          export TMP="$TEST_ROOT/tmp"
+          export CALL_MD_ANALYTICS=0
+          node test/temp-check.mjs --test --test-concurrency=3 --test-timeout=600000 test/*.test.mjs 2>&1 | tee "$log_file"
+
+      - name: Print test counts
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Test counts"
+            echo ""
+            echo "| Suite | Tests | Passed | Failed | Cancelled | Skipped |"
+            echo "| --- | ---: | ---: | ---: | ---: | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for suite in recorder root; do
+            log_file="$TEST_LOG_DIR/$suite.log"
+            if [ ! -f "$log_file" ]; then
+              echo "$suite: log missing"
+              echo "| $suite | missing | missing | missing | missing | missing |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            tests=$(awk '/^# tests /{v=$3} END{if (v=="") v="?"; print v}' "$log_file")
+            pass=$(awk '/^# pass /{v=$3} END{if (v=="") v="?"; print v}' "$log_file")
+            fail=$(awk '/^# fail /{v=$3} END{if (v=="") v="?"; print v}' "$log_file")
+            cancelled=$(awk '/^# cancelled /{v=$3} END{if (v=="") v="?"; print v}' "$log_file")
+            skipped=$(awk '/^# skipped /{v=$3} END{if (v=="") v="?"; print v}' "$log_file")
+            echo "$suite: tests=$tests pass=$pass fail=$fail cancelled=$cancelled skipped=$skipped"
+            echo "| $suite | $tests | $pass | $fail | $cancelled | $skipped |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload test logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-logs
+          path: ${{ runner.temp }}/ci-logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Clean temporary test directory
+        if: always()
+        shell: bash
+        run: |
+          case "${TEST_ROOT:-}" in
+            /private/tmp/cm-ci.??????) rm -rf "$TEST_ROOT" ;;
+            "") ;;
+            *) echo "Refusing to remove unexpected temp path" >&2; exit 1 ;;
+          esac

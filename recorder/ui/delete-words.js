@@ -5,11 +5,11 @@
   const here = platform => (platform === 'darwin' ? 'this Mac' : 'this computer');
 
   /**
-   * What Delete removes, and what stays. what: { page, video, sounds, links, session, file } of this call (whatIs in
+   * What Delete removes, and what stays. what: { page, video, sounds, links, session, file, late } of this call (whatIs in
    * lib/delete-media.js). A line is there only when it is true for the call, and a group only when it has a line.
    */
-  function confirm(platform, { page, video, sounds, links, session, file } = {}) {
-    const media = video ? `The video${sounds ? ' and its sound files' : ''}` : sounds ? 'The sound recording' : '';
+  function confirm(platform, { page, video, sounds, links, session, file, late } = {}) {
+    const media = video ? `The video${sounds ? ' and its sound files' : ''}` : sounds ? `The sound recording${late ? ' and any video of this call' : ''}` : late ? 'Any video of this call' : '';
     const deleted = [page && 'The call page', media && `${media}, from your VideoDB account`, `The meeting folder on ${here(platform)}`];
     const stays = [
       links && 'Recording and clip links you already shared may keep working',

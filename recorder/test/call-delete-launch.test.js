@@ -145,6 +145,23 @@ test('a recording that starts makes a Delete wait, and it goes on by itself afte
   deleted(x);
 });
 
+for (const known of [true, false]) test('a recording that starts while a call is set aside: it is put back by itself after' + (known ? '' : ', also when its journal could not be read'), async t => {
+  const x = await ready(t), run = x.writes.run;
+  x.writes.run = async (name, job) => {
+    const answer = await run.call(x.writes, name, job);
+    if (name !== 'deleteAside') return answer;
+    x.writes.run = run;
+    await x.writes.recordingStarts();
+    return { pending: true, entry: known ? answer.entry : null };
+  };
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'busy' });
+  assert.deepEqual([x.rec.deletes.state(A), fs.existsSync(x.tomb)], [known ? 'untouched' : 'deleting', true]);
+  x.rec.recordingOver();
+  await until(() => !x.left().length && !x.rec.deletes.state(A));
+  untouched(x);
+  assert.equal((await x.row()).deletion, undefined);
+});
+
 test('nothing writes into a call that is deleted, and nothing late brings it back', async t => {
   const x = await ready(t);
   const own = store.readJson(x.call.file('info.json'));

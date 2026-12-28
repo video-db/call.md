@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const store = require('../lib/store');
 const { MediaReceipt, revision } = require('../lib/media-job');
+const Words = require('../ui/delete-words');
 const { OWNER, READY, change, picture } = require('./delete-fixture.cjs');
 const { A, HOST, status, until, ready, deleted, untouched } = require('./delete-app.cjs');
 
@@ -16,6 +17,8 @@ test('page, recording, files and row go in this order, and nothing speaks of the
   const receipt = new MediaReceipt(x.rec, revision(own));
   receipt.write({ status: 'ready' });
   store.writeJson(x.rec.paths.state, { last_meeting: { id: A, title: 'alpha' } });
+  const follow = path.join(x.data, 'follow.json'), others = [{ dir: '/work/one', mode: 'always' }, { dir: '/work/two', mode: 'meeting', meeting_id: x.beta.id }];
+  store.writeJson(follow, { entries: [{ dir: '/work/three', mode: 'meeting', meeting_id: A }, ...others] });
   const states = [];
   x.db.seen = () => states.push([x.entry().phase, x.entry().asked.length, x.entry().gone.length, fs.existsSync(x.tomb)]);
   x.db.answers.collection = id => ({ id });
@@ -31,6 +34,7 @@ test('page, recording, files and row go in this order, and nothing speaks of the
   assert.deepEqual(Object.keys(store.readJson(path.join(x.data, 'owed.json'))), ['other']);
   assert.equal(fs.existsSync(receipt.file), false);
   assert.equal(store.readJson(x.rec.paths.state).last_meeting, null);
+  assert.deepEqual(store.readJson(follow), { entries: others });
   assert.equal(await x.row(), undefined);
   assert.equal(x.rec.deletes.state(A), undefined);
 });
@@ -104,6 +108,75 @@ test('a call that was mixed from its sound files and names no account can\'t be 
     assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'unmatched' });
     untouched(x);
   }
+});
+
+/** The session of the call as VideoDB describes it. */
+const session = video => () => ({ success: true, data: { id: 'cap-' + A, collectionId: 'c-1', exportedVideoId: video } });
+const TRACKS = [{ asset_id: 'z-1' }, { asset_id: 'z-2' }];
+const LATE = [['it took too long', { status: 'failed', reason: 'timeout' }, []], ['it failed', { status: 'failed', reason: 'failed' }, []],
+  ['nobody could ask', { status: 'failed', reason: 'status_unavailable' }, []], ['none was asked for', null, []],
+  ['it was mixed from its sound files', { status: 'ready', source: 'mix', video_id: 'm-video', tracks: TRACKS }, ['m-video', 'z-1', 'z-2']],
+  ['only its sound files are named', { status: 'ready', source: 'mix', tracks: TRACKS }, ['z-1', 'z-2']]];
+for (const [what, exp, named] of LATE) test('a video that the record doesn\'t name goes too: ' + what, async t => {
+  const x = await ready(t, { info: { export: exp } });
+  x.db.answers.session = session('m-late');
+  assert.equal((await x.row()).deletes.late, !named.includes('m-video'), 'the dialog says so');
+  assert.deepEqual(await x.remove(), { ok: true, accepted: true });
+  assert.deepEqual(x.db.asked, [...named, 'm-late']);
+  deleted(x);
+
+  const none = await ready(t, { info: { export: exp } });
+  assert.deepEqual(await none.remove(), { ok: true, accepted: true }, 'VideoDB made none');
+  assert.deepEqual(none.db.asked, named);
+  deleted(none);
+});
+
+test('every call with a session needs a clear answer about its video, else nothing changes', async t => {
+  const wrong = { success: true, data: { id: 'other', collectionId: 'c-1', exportedVideoId: 'm-late' } };
+  for (const [answer, reason] of [[() => { throw status(404); }, 'unmatched'], [() => wrong, 'unmatched'], [() => undefined, 'unmatched'], [() => { throw status(500); }, 'failed'],
+    [() => { throw status(401); }, 'no_access'], [() => new Promise(() => {}), 'failed']]) {
+    for (const exp of [READY, { status: 'failed', reason: 'timeout' }]) {
+      const x = await ready(t, { info: { export: exp } });
+      x.rec.t.deleteRequestMs = 300;
+      x.db.answers.session = answer;
+      assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason }, String(answer));
+      untouched(x);
+    }
+  }
+});
+
+test('a late video that another call names is not deleted', async t => {
+  const x = await ready(t, { info: { export: { status: 'failed', reason: 'timeout' } } });
+  x.db.answers.session = session('m-beta');
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'failed' });
+  untouched(x);
+});
+
+test('a file without a session can\'t be matched, whatever else is named', async t => {
+  const x = await ready(t, { info: { capture_session_id: null, capture_local: true, export: { status: 'failed', tracks: TRACKS } } });
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'unmatched' });
+  untouched(x);
+});
+
+test('what is said of a Delete that stopped follows what VideoDB named, at each step', async t => {
+  const x = await ready(t, { info: { shared_page: { id: 'page-1' }, export: { status: 'ready', source: 'mix', tracks: TRACKS } } });
+  const said = async () => { const { deletion, deletes } = await x.row(); return Words.stopped(deletion, 'darwin', deletes); };
+  x.db.answers.session = session('m-late');
+  x.db.answers.page = () => new Response(null, { status: 503 });
+  assert.equal((await x.remove()).ok, false);
+  assert.equal(await said(), 'Page may be taken down. Video still in VideoDB');
+  delete x.db.answers.page;
+  x.db.answers.asset = () => { throw status(500); };
+  assert.equal((await x.again()).ok, false);
+  assert.equal(await said(), 'Page taken down. Video may still be in VideoDB');
+  delete x.db.answers.asset;
+  const step = x.rec.deletes.step;
+  x.rec.deletes.step = function (name, ...rest) { if (name === 'deleteFiles') throw status(500); return step.call(this, name, ...rest); };
+  assert.equal((await x.again()).ok, false);
+  assert.equal(await said(), 'Page and video deleted. Some files are still on this Mac');
+  x.rec.deletes.step = step;
+  assert.equal((await x.again()).ok, true);
+  deleted(x);
 });
 
 test('a recording that was sent as a file: its session names the video, and nothing of it waits on this computer', async t => {

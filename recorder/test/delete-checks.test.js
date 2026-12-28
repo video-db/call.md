@@ -183,6 +183,17 @@ test('after a crash the claim refuses until a launch has cleared it', async () =
   assert.equal(ask(at, call).refused, undefined);
 });
 
+test('another computer\'s claim on a finished call is a leftover for the launch, and refuses until then', async () => {
+  // The record is saved as finished before its claim goes, so a claim beside a finished record holds nothing any more.
+  const at = await ready();
+  const call = finished(A), claim = call.file(Gate.RECORDING);
+  fs.writeFileSync(claim, JSON.stringify({ owner: '0123456789ab.0123456789ab.4242.0.0123456789ab.0.0123456789ab.0123456789ab.' + randomUUID(), id: A }));
+  refuses(at, call, 'other');
+  assert.equal(recover().already, true);
+  assert.equal(fs.existsSync(claim), false);
+  assert.equal(ask(at, call).refused, undefined);
+});
+
 test('its own call doesn\'t have to rest, and the mark allows nothing else', async t => {
   const at = await ready();
   const call = finished(A, { ago: 0, info: { made_by: undefined } });
@@ -219,6 +230,12 @@ test('the account has to be the call\'s, or VideoDB has to confirm the session',
   now({ export: { status: 'failed', reason: 'no_session' }, shared_page: undefined });
   const answer = ask(at, call, { account: null });
   assert.deepEqual([answer.refused, answer.owner, answer.confirm], [undefined, null, false]);
+  // One that speaks of a file or a page and doesn't name it isn't that.
+  const page = { page_creation: { post_id: 'post-1', at: new Date(Date.now() - 48 * HOUR).toISOString() } };
+  for (const [fields, reason] of [[{ capture_local: true }, 'unmatched'], [{ capture_local: undefined, ...page }, 'unmatched'], [{ page_removed: true }, undefined]]) {
+    now(fields);
+    assert.equal(ask(at, call, { account: null }).refused, reason, JSON.stringify(fields));
+  }
 });
 
 test('a record that doesn\'t name what was made is refused, never read as nothing', async () => {

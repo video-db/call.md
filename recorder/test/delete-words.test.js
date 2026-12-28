@@ -6,8 +6,8 @@ const path = require('node:path');
 const Words = require('../ui/delete-words');
 const { whatIs } = require('../lib/delete-media');
 
-const FILE = { page: true, video: true, sounds: false, links: true, session: true, file: true };
-const MIXED = { ...FILE, sounds: true, file: false }, SOUND = { ...MIXED, video: false };
+const FILE = { page: true, video: true, sounds: false, links: true, session: true, file: true, late: false };
+const MIXED = { ...FILE, sounds: true, file: false }, SOUND = { ...MIXED, video: false, late: true };
 const lines = what => Object.fromEntries(Words.confirm('darwin', what).groups);
 const LINKS = 'Recording and clip links you already shared may keep working';
 
@@ -23,7 +23,10 @@ test('the dialog says what is deleted and what stays, with this computer\'s own 
 test('each line of the dialog is there only when it is true for the call', () => {
   const folder = 'The meeting folder on this Mac', stays = [LINKS, 'The live transcript in VideoDB, and maybe its sound'];
   assert.deepEqual(lines(MIXED), { Deleted: ['The call page', 'The video and its sound files, from your VideoDB account', folder], Stays: stays });
-  assert.deepEqual(lines(SOUND), { Deleted: ['The call page', 'The sound recording, from your VideoDB account', folder], Stays: stays });
+  assert.deepEqual(lines({ ...SOUND, late: false }), { Deleted: ['The call page', 'The sound recording, from your VideoDB account', folder], Stays: stays });
+  // Its record names no video, and VideoDB is asked for one.
+  assert.deepEqual(lines(SOUND), { Deleted: ['The call page', 'The sound recording and any video of this call, from your VideoDB account', folder], Stays: stays });
+  assert.deepEqual(lines({ session: true, late: true }), { Deleted: ['Any video of this call, from your VideoDB account', folder], Stays: ['The live transcript in VideoDB, and maybe its sound'] });
   assert.deepEqual(lines({ ...FILE, page: false, links: false }), { Deleted: ['The video, from your VideoDB account', folder], Stays: ['The live transcript in VideoDB'] });
   assert.deepEqual(lines({ ...FILE, video: false }), { Deleted: ['The call page', folder], Stays: [LINKS, 'The live transcript in VideoDB'] }, 'links outlive the video');
   assert.deepEqual(lines({}), { Deleted: [folder] }, 'nothing was ever online');
@@ -46,13 +49,15 @@ test('what is left of a Delete that stopped, never said more surely than it is k
 });
 
 test('what a call has is read from the ids in its record', () => {
-  const NONE = { page: false, video: false, sounds: false, links: false, session: false, file: false };
+  const NONE = { page: false, video: false, sounds: false, links: false, session: false, file: false, late: false };
   const file = { shared_page: { id: 'p' }, capture_session_id: 's', export: { status: 'ready', source: 'file', video_id: 'm-1', stream_url: 'https://stream.example/1' } };
   const tracks = [{ asset_id: 'z-1' }, { asset_id: 'z-2' }];
   assert.deepEqual(whatIs(file), FILE);
   assert.deepEqual(whatIs({ ...file, export: { ...file.export, source: 'mix', tracks } }), MIXED);
   assert.deepEqual(whatIs({ ...file, export: { ...file.export, source: 'mix', video_id: undefined, tracks } }), SOUND);
   assert.deepEqual(whatIs({}), NONE);
+  for (const exp of [null, { status: 'failed', reason: 'timeout' }]) assert.deepEqual(whatIs({ capture_session_id: 's', export: exp }), { ...NONE, session: true, late: true });
+  assert.equal(whatIs({ export: { status: 'failed', tracks } }).late, false, 'without a session nobody is asked');
   assert.deepEqual(whatIs({ clips: [{ stream_url: 'https://stream.example/2' }] }), { ...NONE, links: true });
   assert.deepEqual(whatIs({ capture_session_id: 's', capture_local: true, export: { status: 'failed' } }), { ...NONE, video: true, session: true, file: true });
   assert.equal(whatIs({ export: { status: 'failed', result: { video_id: 'm-1', tracks } } }).video, true, 'one that a failed second try has kept');

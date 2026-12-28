@@ -80,6 +80,9 @@ function stepOf({ phase, page, gone }) {
   return page !== null && !gone.includes(PAGE) ? 'page' : 'media';
 }
 
+/** What a Delete under way works on. Its journal has the ids: VideoDB may have named a video that the record didn't. */
+const found = assets => ({ video: assets.some(id => id.startsWith('m-')), sounds: assets.some(id => !id.startsWith('m-')) });
+
 class CallDeletes {
   /** rec: the recorder. module: delete-module.js, or null where Delete can't run. */
   constructor(rec, module = null) {
@@ -123,7 +126,7 @@ class CallDeletes {
     const add = (entry, deletion, more) => {
       const { what, ...row } = entry.row;
       rows.set(entry.id, { people: [], ...row, id: entry.id, state: 'none', deletion, deleteProof: entry.generation,
-        deletes: { ...what, ...(entry.assets?.length === 0 && { video: false, sounds: false }) }, ...more });
+        deletes: { ...what, ...(entry.assets && found(entry.assets)) }, ...more });
     };
     for (const [key, entry] of this.held) if (entry && Gate.digest(entry.id) === key) add(entry, 'deleting', { deletionHeld: true });
     for (const [id, entry] of this.entries) add(entry, this.state(id));
@@ -228,8 +231,15 @@ class CallDeletes {
     for (const id of this.entries.keys()) if (!this.running.has(id)) this.go(id, { resumed: true });
   }
 
-  /** The recording that Deletes waited for is over (recorder.js recordingOver). */
-  recordingOver() { for (const go of this.waiting.splice(0)) go(); }
+  /**
+   * The recording that Deletes waited for is over (recorder.js recordingOver). A call that couldn't be put back while it
+   * ran is put back now.
+   */
+  recordingOver() {
+    for (const go of this.waiting.splice(0)) go();
+    if (this.held.size) this.recover();
+    for (const [id, entry] of this.entries) if (stepOf(entry) === 'untouched' && !this.running.has(id)) this.go(id, { resumed: true });
+  }
 
   // --------------------------------------------------------------- a Delete
 
@@ -384,10 +394,6 @@ class CallDeletes {
       if (statusOf(error) === 403 && !looked.confirm) throw failed('unknown_media');
       throw error;
     }
-    // The record names no account. VideoDB doesn't say whose a session is, so what counts is that this account can read
-    // the collection and the session, and that the session names the recording that this call names too. It never names
-    // one that was mixed from sound files.
-    if (looked.confirm && !looked.assets.includes(await ask(() => client.sessionVideo(session, collection)))) throw failed('unknown_media');
     if (looked.sent && session) {
       // A session takes one recording, so a file that is still here would stay for good, without a word.
       const files = await rec.delivery.undelivered(session);
@@ -400,13 +406,24 @@ class CallDeletes {
       const made = await ask(() => resolveJob(client, job));
       if (made) assets.add(made);
     }
-    if (looked.file) {
-      // It was recorded into a file, and nothing says which video that became. The session names the one it has.
-      if (!session) throw failed('unknown_media');
-      const video = await ask(() => client.sessionVideo(session, collection));
-      if (!video) throw Object.assign(failed('EREFUSED'), { reason: 'other' });
-      assets.add(video);
+    if (!session) {
+      if (looked.file) throw failed('unknown_media'); // nothing says which video that became
+      return [...assets];
     }
+    // The session names the one video VideoDB made of it, also one that came when the app no longer waited for it, which
+    // the call's record then doesn't know. Asked last, so that a file that was sent a moment ago counts.
+    let video;
+    try { video = await ask(() => client.sessionVideo(session, collection)); } catch (error) {
+      if (statusOf(error) === 404) throw failed('unknown_media'); // nobody can say what was made
+      throw error;
+    }
+    // The record names no account. VideoDB doesn't say whose a session is, so what counts is that this account can read
+    // the collection and the session, and that the session names the recording that this call names too. It never names
+    // one that was mixed from sound files.
+    if (looked.confirm && !looked.assets.includes(video)) throw failed('unknown_media');
+    // It was recorded into a file, and VideoDB has none.
+    if (looked.file && !video) throw Object.assign(failed('EREFUSED'), { reason: 'other' });
+    if (video) assets.add(video);
     return [...assets];
   }
 

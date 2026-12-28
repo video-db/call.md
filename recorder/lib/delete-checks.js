@@ -127,9 +127,14 @@ const given = value => typeof value === 'string' && value ? value : null;
  * The account a Delete of this call works with. { owner, confirm }: confirm says that the record doesn't name it,
  * so VideoDB has to confirm the call's session for this account first. owner is null when nothing is online.
  */
-function accountOf(info, account, online) {
+function accountOf(info, account, made) {
   const session = given(info.capture_session_id), page = given(info.shared_page?.id);
-  if (!session && !online && !page) return { owner: null, confirm: false };
+  const online = Boolean(made.assets.length || made.jobs.length);
+  if (!session && !online && !page) {
+    // The app makes no such record. One that speaks of a file or a page, and not of whose they are, isn't "nothing online".
+    if (made.sent || (!info.page_removed && (info.page_creation || info.page_pending?.post_id))) throw refused('unmatched', 'nothing is named');
+    return { owner: null, confirm: false };
+  }
   if (!account) throw refused('signed_out', 'signed out');
   const media = given(info.media_owner), pageOwner = given(info.page_owner);
   if ((media && media !== account) || (page && pageOwner !== account)) throw refused('account', 'another account');
@@ -164,8 +169,7 @@ function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
   if (Object.hasOwn(info, 'media_pending')) throw refused('busy', 'media request');
   const made = madeFor(info);
   if (!made) throw refused('unmatched', 'media');
-  const online = Boolean(made.assets.length || made.jobs.length);
-  const { owner, confirm } = accountOf(info, given(job.account), online);
+  const { owner, confirm } = accountOf(info, given(job.account), made);
   const mark = ownMark();
   const own = Boolean(mark && info.made_by === mark);
   const { files, left } = look(c.dir, c.id, { own, now });

@@ -445,70 +445,118 @@ const GAP_EDGE_SEC = 1.5; // a live line this near the filled words can have som
 const GAP_PAD_SEC = 0.6; // a live line can begin this much after its first word in the index, or end before its last
 const ANCHOR_WORDS = 3; // a live line is found again in the index by its first and its last words, this many of each
 const ANCHOR_SLACK = 2; // and by as many words in all, give or take these
-const ANCHOR_LINES = 3; // so many live lines before and after a gap are looked for
+const ANCHOR_LINES = 3; // so many live lines before and after a gap give the clock
+const ANCHOR_TRIES = 12; // looked for among this many, the nearest first: live and the index can write a line differently
 const ANCHOR_SEC = 15; // this far around their time
 const ANCHOR_AGREE_SEC = 1; // the lines before and after a gap must give the same clock
+const STEP_WORDS = 2000; // so many words at a time, then others get their turn (gapSteps)
 const VOICE_WORDS = 8; // a voice of the index is known to be a side by this many words
 const VOICE_SHARE = 0.95; // this share of them on that side: a voice mixed up more often would put lines under the wrong name
 
-const inside = (spans, t, pad = 0) => spans.some(([a, b]) => t >= a - pad && t <= b + pad);
+/** Spans in order, those that touch as one. */
+function merged(spans) {
+  const all = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
+    const last = all[all.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else all.push([a, b]);
+  }
+  return all;
+}
+
+/** A word of the index as it is compared, worked out when first needed: a long call has tens of thousands. */
+const plainOf = (w) => (w.plain ??= plainWord(w.word));
+
+/** The first place in a sorted list where at(item) is t or more. */
+function firstFrom(list, t, at) {
+  let [lo, hi] = [0, list.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (at(list[mid]) < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Whether a time is inside one of the spans, as a function: a long call asks it for every word, so the spans are not gone through each time. */
+function insideOf(spans, pad = 0) {
+  const all = merged(spans.map(([a, b]) => [a - pad, b + pad]));
+  return (t) => {
+    const next = all[firstFrom(all, t, (x) => x[1])];
+    return Boolean(next && next[0] <= t);
+  };
+}
 
 /** [[from, to]] without the stretches in cuts. */
 function without(spans, cuts) {
   let left = spans;
-  for (const [c, d] of cuts) left = left.flatMap(([a, b]) => (d <= a || c >= b ? [[a, b]] : [[a, c], [d, b]].filter(([x, y]) => y > x)));
+  const [from, to] = [Math.min(...spans.map((x) => x[0])), Math.max(...spans.map((x) => x[1]))];
+  for (const [c, d] of cuts) if (d > from && c < to) left = left.flatMap(([a, b]) => (d <= a || c >= b ? [[a, b]] : [[a, c], [d, b]].filter(([x, y]) => y > x)));
   return left;
 }
 
 /**
- * The seconds of the call the live transcript missed: { me: [[from, to]], them: [[from, to]], both: [[from, to]] }, where
- * only my side, only the other side, or both sides at once were missing. From the recorder's own notes (live_gap) only,
- * without what live lines cover after all, and without the time a side was muted or nothing was recorded. What comes
+ * The seconds of the call the live transcript missed: { me: [[from, to]], them: [[from, to]], both: [[from, to]] }: where
+ * only my side or only the other side was missing, and where that isn't certain. From the recorder's own notes (live_gap)
+ * only, without what live lines cover after all, and without the time a side was muted or nothing was recorded. What comes
  * before the first live line is the head's (headLines).
+ *
+ * A stretch is one side's only where the other side was certainly not missing: it is noted as heard then (other_on) or was
+ * muted. A loss of the other side counts from its last line or 20 s before, since a line it was in the middle of
+ * never came; and where the two losses overlap, from the earlier one's beginning.
  */
 function missedSpans(events, startedAtMs) {
   const spans = { me: [], them: [], both: [] };
-  const gaps = events.filter((e) => e && e.t === 'live_gap' && spans[e.src] && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from);
+  const gaps = events.filter((e) => e && e.t === 'live_gap' && (e.src === 'me' || e.src === 'them') && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from);
   if (!gaps.length) return spans;
   const sec = (ms) => (ms - startedAtMs) / 1000;
   const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
   if (!live.length) return spans;
   const first = Math.min(...live.map((x) => x.start));
   const silent = silentSpans(events).map((x) => [sec(x.from), sec(x.to)]);
+  const lines = { me: [], them: [] };
+  for (const x of live) lines[x.src].push([x.start, x.end]);
+  const muted = { me: [], them: [] };
+  const lost = { me: [], them: [] };
+  const heard = { me: [], them: [] };
   for (const side of ['me', 'them']) {
-    const own = live.filter((x) => x.src === side).map((x) => [x.start, x.end]);
-    const muted = [];
     let since = null;
     for (const e of events) {
       if (!e || e.t !== 'muted' || e.src !== side || !Number.isFinite(e.ts)) continue;
       if (e.muted && since === null) since = sec(e.ts);
       if (!e.muted && since !== null) {
-        muted.push([since, sec(e.ts)]);
+        muted[side].push([since, sec(e.ts)]);
         since = null;
       }
     }
-    if (since !== null) muted.push([since, Infinity]);
-    const wanted = gaps.filter((g) => g.src === side).map((g) => {
+    if (since !== null) muted[side].push([since, Infinity]);
+    for (const g of gaps) {
+      if (g.src !== side) {
+        for (const x of Array.isArray(g.other_on) ? g.other_on : []) if (Array.isArray(x) && Number.isFinite(x[0]) && x[1] > x[0]) heard[side].push([sec(x[0]), sec(x[1])]);
+        continue;
+      }
       const from = sec(g.from);
-      const before = own.filter(([a]) => a < from).reduce((t, [, b]) => Math.max(t, b), -Infinity);
-      return [Math.max(first, before < from && from - before <= GAP_TURN_SEC ? before : from), sec(g.to)];
-    }).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
-    const merged = [];
-    for (const [a, b] of wanted) {
-      const last = merged[merged.length - 1];
-      if (last && a <= last[1]) last[1] = Math.max(last[1], b);
-      else merged.push([a, b]);
+      const last = lines[side].filter(([a]) => a < from).reduce((t, [, b]) => Math.max(t, b), -Infinity);
+      lost[side].push({ from, to: sec(g.to), last, start: Math.max(first, last < from && from - last <= GAP_TURN_SEC ? last : from) });
     }
-    spans[side] = without(without(without(merged, own), muted), silent);
+    const wanted = lost[side].filter((g) => g.to > g.start).map((g) => [g.start, g.to]);
+    spans[side] = without(without(without(merged(wanted), lines[side]), muted[side]), silent);
   }
   const length = (list) => list.reduce((n, [a, b]) => n + b - a, 0);
-  const alone = (side, other) => {
-    const said = live.filter((x) => x.src === other).map((x) => [x.start, x.end]);
-    return without(spans[side], spans[other]).filter((span) => length(without([span], said)) >= GAP_FREE_SEC);
-  };
-  // What is left of my side's without the part where only my side was missing.
-  const both = without(spans.me, without(spans.me, spans.them)).filter(([a, b]) => b - a >= 1);
-  return { me: alone('me', 'them'), them: alone('them', 'me'), both };
+  const named = {};
+  const unsure = [];
+  for (const [side, other] of [['me', 'them'], ['them', 'me']]) {
+    const doubt = lost[other].map((g) => {
+      const early = g.from - GAP_TURN_SEC;
+      return [Math.max(g.last, Math.min(early, ...lost[side].filter((o) => o.start < g.to && o.to > early).map((o) => o.start))), g.to];
+    });
+    const known = merged([...without(merged(heard[other]), doubt), ...muted[other]]);
+    const rest = without(spans[side], known);
+    unsure.push(...rest);
+    named[side] = without(spans[side], rest).filter((span) => length(without([span], lines[other])) >= GAP_FREE_SEC);
+  }
+  const both = without(without(merged(unsure), lines.me), lines.them).filter(([a, b]) => b - a >= 1);
+  return { ...named, both };
 }
 
 /**
@@ -519,7 +567,10 @@ function missedSpans(events, startedAtMs) {
 function lineOffset(line, words) {
   const said = String(line.text).split(/\s+/).map(plainWord).filter(Boolean);
   if (said.length < ANCHOR_WORDS) return null;
-  const near = words.filter((w) => w.end >= line.start - ANCHOR_SEC && w.start <= line.end + ANCHOR_SEC);
+  const near = [];
+  for (let i = firstFrom(words, line.start - ANCHOR_SEC - WORD_MAX_SEC, (w) => w.start); i < words.length && words[i].start <= line.end + ANCHOR_SEC; i += 1) {
+    if (words[i].end >= line.start - ANCHOR_SEC && plainOf(words[i])) near.push(words[i]);
+  }
   const find = (part) => near.flatMap((_, i) => (part.every((w, k) => near[i + k]?.plain === w) ? [i] : []));
   const tails = find(said.slice(-ANCHOR_WORDS)).map((i) => i + ANCHOR_WORDS - 1);
   const found = find(said.slice(0, ANCHOR_WORDS)).flatMap((a) => tails.filter((b) => Math.abs(b - a + 1 - said.length) <= ANCHOR_SLACK).map((b) => [a, b]));
@@ -528,34 +579,48 @@ function lineOffset(line, words) {
   return (near[a].start + near[b].end) / 2 - (line.start + line.end) / 2;
 }
 
+const NO_CLOCK = { none: 'no live line near it was found in the index', differ: 'the lines before and after it give different clocks', moved: 'the recording stood still on the way to the line found' };
+
 /**
- * The index's clock against the call's in one missed stretch, or null when it can't be told. The live lines before and
- * after it are looked up in the index; when they give different clocks nothing is guessed. With lines found on one
- * side only, or on none, the clock counts as steady as long as nothing on the way (a pause, sleep) can have moved it.
+ * The index's clock against the call's in one missed stretch: { offset }, or { why } when it can't be told, and then
+ * nothing is filled in there. The live lines before and after it are looked up in the index; when they give different
+ * clocks nothing is guessed. With lines found on one side only, the clock counts as steady as long as nothing on the way (a
+ * pause, sleep) can have moved it. With none found nothing says that the clocks agree.
  */
 function clockAt([from, to], live, words, silent) {
-  const middle = (list) => (list.length ? [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] : null);
-  const offsets = (lines) => middle(lines.map((x) => lineOffset(x, words)).filter((x) => x !== null));
-  const beforeLines = live.filter((x) => x.end <= from + 1).slice(-ANCHOR_LINES);
-  const afterLines = live.filter((x) => x.start >= to - 1).slice(0, ANCHOR_LINES);
-  const before = offsets(beforeLines);
-  const after = offsets(afterLines);
-  if (before !== null && after !== null) return Math.abs(before - after) <= ANCHOR_AGREE_SEC ? (before + after) / 2 : null;
+  const found = (lines) => {
+    const list = [];
+    for (const line of lines) {
+      const offset = lineOffset(line, words);
+      if (offset !== null) list.push({ line, offset });
+      if (list.length === ANCHOR_LINES) break;
+    }
+    return list;
+  };
+  const middle = (list) => list.map((x) => x.offset).sort((a, b) => a - b)[Math.floor(list.length / 2)];
+  const before = found(live.filter((x) => x.end <= from + 1).slice(-ANCHOR_TRIES).reverse());
+  const after = found(live.filter((x) => x.start >= to - 1).slice(0, ANCHOR_TRIES));
   const steady = (a, b) => !silent.some(([c, d]) => c < b && d > a);
-  if (before !== null) return steady(beforeLines[0].start, to) ? before : null;
-  if (after !== null) return steady(from, afterLines[afterLines.length - 1].end) ? after : null;
-  return steady(0, to) ? 0 : null;
+  if (before.length && after.length) return Math.abs(middle(before) - middle(after)) <= ANCHOR_AGREE_SEC ? { offset: (middle(before) + middle(after)) / 2 } : { why: 'differ' };
+  if (before.length) return steady(before[before.length - 1].line.start, to) ? { offset: middle(before) } : { why: 'moved' };
+  if (after.length) return steady(from, after[after.length - 1].line.end) ? { offset: middle(after) } : { why: 'moved' };
+  return { why: 'none' };
 }
 
-/** Which side each voice of the index is, from the words only one side's live line covers: { A: 'me' }. An unclear one is left out. */
-function voiceSides(words, live, spans) {
+/** Which side each voice of the index is, from the words only one side's live line covers: { A: 'me' }. An unclear one is left out. In steps, see gapSteps. */
+function* voiceSides(words, live, spans) {
   const lines = { me: [], them: [] };
   for (const x of live) lines[x.src].push([x.start, x.end]);
   const count = {};
-  for (const w of words) {
+  const missing = insideOf([...spans.me, ...spans.them, ...spans.both], 1);
+  const mine = insideOf(lines.me);
+  const theirs = insideOf(lines.them);
+  for (let i = 0; i < words.length; i += 1) {
+    if (i % STEP_WORDS === 0) yield;
+    const w = words[i];
     const t = (w.start + w.end) / 2;
-    if (!w.speaker || inside(spans.me, t, 1) || inside(spans.them, t, 1)) continue;
-    const [me, them] = [inside(lines.me, t), inside(lines.them, t)];
+    if (!w.speaker || missing(t) || !/[\p{L}\p{N}]/u.test(w.word)) continue;
+    const [me, them] = [mine(t), theirs(t)];
     if (me === them) continue;
     count[w.speaker] ??= { me: 0, them: 0 };
     count[w.speaker][me ? 'me' : 'them'] += 1;
@@ -576,43 +641,59 @@ function overlap(a, b) {
 
 /**
  * Transcript events for what the live transcript missed (missedSpans), from the words VideoDB indexed from the finished
- * recording: { lines, unplaced }. The recording is one mix of both sides, so a word belongs to the side that is missing
+ * recording: { lines, unplaced, why }. The recording is one mix of both sides, so a word belongs to the side that is missing
  * there, unless the other side's live line has it already or its voice is known as the other side's. Where both were
- * missing nobody can say who spoke, and a mistake of the index about the voices there could not be seen: those lines
- * are unnamed. unplaced: stretches left as they are because the clocks don't agree.
+ * missing, or may have been, nobody can say who spoke, and a mistake of the index about the voices there could not be
+ * seen: those lines are unnamed. unplaced: stretches left as they are because their place in the recording isn't
+ * certain, with the reasons in why, for the log.
+ *
+ * A generator that yields between short pieces of work: a call of hours is long to go through, and the app is running,
+ * perhaps recording the next one. gapLines does it in one go.
  */
-function gapLines(words, events, startedAtMs) {
-  const result = { lines: [], unplaced: 0 };
+function* gapSteps(words, events, startedAtMs) {
+  const result = { lines: [], unplaced: 0, why: [] };
   const spans = missedSpans(events, startedAtMs);
   if (!spans.me.length && !spans.them.length && !spans.both.length) return result;
   if (!Array.isArray(words)) return result;
-  const said = words
-    .filter((w) => w && typeof w.word === 'string')
-    .map((w) => ({ word: w.word.trim(), plain: plainWord(w.word), start: Number(w.start), end: Number(w.end), ...(typeof w.speaker === 'string' && w.speaker ? { speaker: w.speaker } : {}) }))
-    .filter((w) => w.plain && w.end >= w.start && w.end - w.start <= WORD_MAX_SEC)
-    .sort((a, b) => a.start - b.start);
+  yield;
+  const said = [];
+  for (let i = 0; i < words.length; i += 1) {
+    if (i % STEP_WORDS === 0) yield;
+    const w = words[i];
+    if (!w || typeof w.word !== 'string') continue;
+    const [start, end] = [Number(w.start), Number(w.end)];
+    if (end >= start && end - start <= WORD_MAX_SEC) said.push({ word: w.word.trim(), start, end, ...(typeof w.speaker === 'string' && w.speaker ? { speaker: w.speaker } : {}) });
+  }
+  said.sort((a, b) => a.start - b.start);
+  yield;
   const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
   const silent = silentSpans(events).map((x) => [(x.from - startedAtMs) / 1000, (x.to - startedAtMs) / 1000]);
-  const voices = voiceSides(said, live, spans);
+  yield;
+  // Whose voice is whose matters only where a line gets a side.
+  const voices = spans.me.length || spans.them.length ? yield* voiceSides(said, live, spans) : {};
   const covered = { me: [], them: [] };
   for (const x of live) covered[x.src].push([x.start, x.end]);
   const sides = { me: 'them', them: 'me', both: null };
+  const every = [...covered.me, ...covered.them];
   for (const [side, other] of Object.entries(sides)) {
     const own = live.filter((x) => side === 'both' || x.src === side);
+    const taken = insideOf(other ? covered[other] : every);
+    const nearly = other ? insideOf(covered[other], GAP_PAD_SEC) : taken;
     for (const span of spans[side]) {
-      const offset = clockAt(span, live, said, silent);
-      if (offset === null) {
+      yield;
+      const { offset, why } = clockAt(span, live, said, silent);
+      if (why) {
         result.unplaced += 1;
+        if (!result.why.includes(NO_CLOCK[why])) result.why.push(NO_CLOCK[why]);
         continue;
       }
       let run = [];
-      for (const w of said) {
-        const at = { ...w, start: w.start - offset, end: w.end - offset };
-        const t = (at.start + at.end) / 2;
+      for (let i = firstFrom(said, span[0] + offset - WORD_MAX_SEC, (w) => w.start); i < said.length && said[i].start - offset <= span[1]; i += 1) {
+        const w = said[i];
+        const t = (w.start + w.end) / 2 - offset;
         const voice = other ? voices[w.speaker] : null;
-        const taken = other ? covered[other] : [...covered.me, ...covered.them];
-        if (t < span[0] || t > span[1] || (voice && voice === other) || inside(taken, t, voice || !other ? 0 : GAP_PAD_SEC)) continue;
-        run.push(at);
+        if (t < span[0] || t > span[1] || (voice && voice === other) || (voice ? taken : nearly)(t) || !plainOf(w)) continue;
+        run.push({ ...w, start: w.start - offset, end: w.end - offset });
       }
       // Words at the edges that the live line just before or after has too; further away the same word is said again.
       const plain = (x) => (x ? String(x.text).split(/\s+/).map(plainWord).filter(Boolean) : []);
@@ -625,6 +706,15 @@ function gapLines(words, events, startedAtMs) {
   }
   result.lines.sort((a, b) => a.start - b.start);
   return result;
+}
+
+/** gapSteps in one go. */
+function gapLines(words, events, startedAtMs) {
+  const steps = gapSteps(words, events, startedAtMs);
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+  }
 }
 
 const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begun after it
@@ -656,8 +746,10 @@ module.exports = {
   restarted,
   missedSpans,
   gapLines,
+  gapSteps,
   headGap,
   headLines,
+  GAP_TURN_SEC,
   captionFromMessage,
   SPEAKER,
   UNNAMED,

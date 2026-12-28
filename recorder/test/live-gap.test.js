@@ -26,10 +26,11 @@ const FAST = {
   lateStreamWaitMs: 100, exportFastMs: 50, exportSlowMs: 50, eventStopMs: [5],
 };
 
-async function call(t, { sdkOverrides, timing } = {}) {
+async function call(t, { sdkOverrides, timing, prepare = () => {}, sides = ['me', 'them'] } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-gap-'));
   useMeetingsDir(path.join(dataDir, 'Call.md'));
   const { sdk, state } = fakeSdk(sdkOverrides);
+  prepare(state);
   const settings = path.join(dataDir, 'settings.json');
   const flashes = [];
   const logs = [];
@@ -56,7 +57,7 @@ async function call(t, { sdkOverrides, timing } = {}) {
   await rec.start({ title: 'Weekly sync' });
   await rec.startPromise;
   const m = rec.m;
-  await until(() => m.transcribing.me && m.transcribing.them, 2000, 'both live transcripts');
+  await until(() => sides.every((side) => m.transcribing[side] && m.heard[side].length), 2000, 'the live transcripts');
   const id = { me: 'rts-mic', them: 'rts-sys' };
   return {
     rec, m, state, logs, id,
@@ -146,6 +147,77 @@ test('a dead connection: the gap counts from its last sign of life, and lasts un
   assert.equal(c.m.away.me, null);
 });
 
+test('a line from before the loss that comes late does not end it, whatever lost the live lines', async (t) => {
+  const c = await call(t);
+  // The connection went and is back, and VideoDB sends what it still had.
+  c.rec.liveAway(c.m, 'me', Date.now());
+  c.m.away.me.from -= 30_000;
+  c.say('me', 'Said half a minute ago.', 28_000);
+  await until(() => c.events().some((e) => e.t === 'transcript'), 500, 'the late line is kept');
+  assert.ok(c.m.away.me, 'still away');
+  assert.deepEqual(c.gaps(), []);
+  await tick(5);
+  c.say('me', 'Said just now.');
+  await until(() => c.gaps().length === 1, 500, 'the gap');
+  assert.ok(c.gaps()[0].to - c.gaps()[0].from >= 30_000);
+});
+
+test('a loss is noted with when the other side was surely transcribed: not before VideoDB said so, and not after its own loss', async (t) => {
+  const c = await call(t);
+  const began = c.m.heard.them[0].from;
+  c.rec.liveAway(c.m, 'me', Date.now());
+  c.m.away.me.from -= 5000;
+  await tick(5);
+  c.say('me', 'Here again.');
+  await until(() => c.gaps().length === 1, 500, 'the first gap');
+  const [first] = c.gaps();
+  assert.deepEqual(first.other_on, [[began, first.to]], 'from when it began to the end of the gap');
+  // Its transcript stops and starts: what lies between is not known.
+  await c.rec.setMuted('them', true);
+  await until(() => !c.m.transcribing.them, 500, 'off');
+  const off = Date.now();
+  await tick(10);
+  await c.rec.setMuted('them', false);
+  await until(() => c.m.transcribing.them && c.m.heard.them.length === 2, 500, 'on again');
+  assert.ok(c.m.heard.them[0].to <= off && c.m.heard.them[1].from >= off + 5);
+  // Both are lost, the other side a moment later.
+  const at = Date.now();
+  c.rec.liveAway(c.m, 'me', at);
+  c.m.away.me.from -= 8000;
+  c.rec.liveAway(c.m, 'them', at - 1);
+  await tick(5);
+  c.say('me', 'And again.');
+  await until(() => c.gaps().length === 2, 500, 'the second gap');
+  assert.equal(c.gaps()[1].other_on.at(-1)[1], at - 1);
+});
+
+test('the other side\'s transcript never began: a loss of mine says that nothing is known of it', async (t) => {
+  const c = await call(t, { sides: ['me'], prepare: (state) => {
+    const start = state.startTranscriptOn;
+    state.startTranscriptOn = async (id, body) => { if (id === 'rts-sys') throw new Error('The stream is not capturing audio yet.'); return start(id, body); };
+  } });
+  await until(() => c.logs.some((l) => l.msg === 'live transcript start failed'), 1000, 'the refusal');
+  c.lost(true);
+  c.age(10_000);
+  await c.rec.stop();
+  assert.deepEqual(c.gaps().map((g) => [g.src, g.other_on]), [['me', []]]);
+});
+
+test('Stop before a dead connection was noticed: it counts as lost since its last sign of life', async (t) => {
+  const c = await call(t, { sdkOverrides: { pingable: true }, timing: { pingDeadMs: 60_000 } });
+  await until(() => c.m.heartbeats.them.pongs > 0 && c.m.heartbeats.me.pongs > 0, 1000, 'pongs');
+  c.m.sockets.them._connection.answerPings = false;
+  await tick(30);
+  const seen = c.m.heartbeats.them.lastSeen;
+  c.rec.t.pingEveryMs = 20;
+  await until(() => Date.now() - seen > 3200, 5000, 'long enough to be a gap');
+  assert.equal(c.m.away.them, null, 'not noticed yet');
+  await c.rec.stop();
+  const [g] = c.gaps().filter((x) => x.src === 'them');
+  assert.ok(g, 'noted');
+  assert.equal(g.from, seen);
+});
+
 test('a muted side starts no message; unmuted while live is still lost, it counts from then', async (t) => {
   const c = await call(t);
   await c.rec.setMuted('me', true);
@@ -211,7 +283,8 @@ test('a call without a loss has no gap, and says nothing', async (t) => {
 const START = Date.parse('2026-12-20T19:00:00Z');
 const at = (sec) => START + sec * 1000;
 const line = (src, from, to, text) => ({ t: 'transcript', ts: at(to), src, text, start: at(from), end: at(to) });
-const gap = (src, from, to) => ({ t: 'live_gap', ts: at(to), src, from: at(from), to: at(to) });
+// on: when the other side was known to be transcribed, as noted with a loss; all the time unless a test says otherwise.
+const gap = (src, from, to, on = [[from - 20, to]]) => ({ t: 'live_gap', ts: at(to), src, from: at(from), to: at(to), other_on: on.map((x) => x.map(at)) });
 /** The words of a sentence as the index gives them: evenly over its time, in seconds of the recording. */
 const spoken = (from, to, text, speaker) => text.split(' ').map((word, i, all) => {
   const step = (to - from) / all.length;
@@ -411,12 +484,81 @@ test('a pause: before the gap the lines are still placed; inside it nothing is p
   assert.deepEqual(placed(within).map((x) => x[2]), [TURNS[3][3], TURNS[5][3]]);
   // After a pause with no line to check the clock by, nothing is guessed.
   const alone = [line('me', 1, 2, 'Hello'), ...pause(5, 15), gap('them', 20, 50)];
-  assert.deepEqual(T.gapLines(indexOf(TURNS.slice(3, 6)), alone, START), { lines: [], unplaced: 1 });
+  assert.deepEqual(T.gapLines(indexOf(TURNS.slice(3, 6)), alone, START), { lines: [], unplaced: 1, why: ['no live line near it was found in the index'] });
 });
 
 test('a muted side missed nothing while it was muted', () => {
   const events = [...missing(['me', 20, 50]), { t: 'muted', ts: at(19.5), src: 'me', muted: true }, { t: 'muted', ts: at(40), src: 'me', muted: false }].sort((a, b) => a.ts - b.ts);
   assert.deepEqual(T.missedSpans(events, START).me, [[17, 19.5], [40, 50]]);
+});
+
+test('both lost in the middle of an answer: their words are never given to me', () => {
+  // I speak until 38 s; they last spoke at 11 s and answer from 39 s; live goes for both at 45 s.
+  const turns = [['me', 1, 5, TURNS[0][3]], ['them', 6, 11, TURNS[1][3]], ['me', 30, 38, 'So could you do it for half the price we said before'], ['them', 39, 44, 'I cannot agree to that price'], ['me', 62, 66, TURNS[6][3]], ['them', 68, 73, TURNS[7][3]]];
+  const live = turns.filter((x) => x[1] !== 39).map((x) => line(...x));
+  for (const voices of [false, true]) for (const [mine, theirs] of [[[45, 60], [45, 60]], [[45, 60], [52, 60]], [[45, 55], [57, 60]], [[52, 60], [45, 60]]]) {
+    const r = T.gapLines(indexOf(turns, { voices }), [...live, gap('me', ...mine), gap('them', ...theirs)], START);
+    assert.deepEqual(r.lines.filter((l) => l.src === 'me'), [], `mine lost at ${mine}, theirs at ${theirs}`);
+    assert.deepEqual(r.lines.map((l) => [l.t, l.text]), [['unnamed', turns[3][3]]], `mine lost at ${mine}, theirs at ${theirs}`);
+  }
+});
+
+test('a word gets a side only where the other side is known to have been transcribed, or was muted', () => {
+  const events = (on, extra = []) => [...missing(['me', 20, 50]).filter((e) => e.t !== 'live_gap'), gap('me', 20, 50, on), ...extra].sort((a, b) => a.ts - b.ts);
+  const sides = (list, voices = false) => T.gapLines(indexOf(TURNS, { voices }), list, START).lines.map((l) => [l.src ?? null, l.text]);
+  const mine = TURNS[4][3];
+  assert.deepEqual(sides(events([[0, 50]])), [['me', mine]]);
+  // Its transcript never began: no line of theirs and nothing noted. Not mine, with or without voices.
+  const theirs = [TURNS[3][3], TURNS[4][3], TURNS[5][3]];
+  for (const voices of [false, true]) {
+    const never = events([]).filter((e) => e.src !== 'them');
+    const lines = sides(never, voices);
+    assert.ok(lines.length && lines.every(([src]) => src === null), JSON.stringify(lines));
+    assert.equal(lines.map((l) => l[1]).join(' '), theirs.join(' '));
+  }
+  // It began in the middle of my loss, after what I said.
+  assert.deepEqual(sides(events([[36, 50]])), [[null, mine]]);
+  // A note without it, or with something else in it, proves nothing.
+  assert.deepEqual(sides(events([[0, 50]]).map((e) => { const { other_on: _, ...rest } = e; return rest; })), [[null, mine]]);
+  assert.deepEqual(sides(events([[0, 50]]).map((e) => (e.t === 'live_gap' ? { ...e, other_on: ['x', null, [2]] } : e))), [[null, mine]]);
+  // Muted, nothing of it is in the recording.
+  const muted = [...events([]).filter((e) => e.src !== 'them' || e.end <= at(12)), { t: 'muted', ts: at(18), src: 'them', muted: true }].sort((a, b) => a.ts - b.ts);
+  assert.deepEqual(T.gapLines(indexOf([...TURNS.slice(0, 3), TURNS[4], TURNS[6]], { voices: false }), muted, START).lines.map((l) => [l.src, l.text]), [['me', mine]]);
+});
+
+test('no live line is found in the index: the clocks are not taken to agree, and nothing is filled in', () => {
+  // Live writes numbers in digits, the index in words.
+  const live = [line('me', 1, 5, '104, 105, 106, 107'), line('them', 6, 11, '504, 505, 506, 507'), line('me', 52, 56, '108, 101, 102, 103')];
+  const words = [...spoken(1, 5, 'one hundred and four'), ...indexOf(TURNS.slice(3, 6))];
+  for (const gaps of [[gap('them', 20, 50)], [gap('me', 20, 50), gap('them', 20, 50)]]) {
+    const r = T.gapLines(words, [...live, ...gaps], START);
+    assert.deepEqual(r.lines, []);
+    assert.ok(r.unplaced > 0);
+    assert.deepEqual(r.why, ['no live line near it was found in the index']);
+  }
+  // The nearest ones can't be found, one further away can: it gives the clock.
+  const near = ['ninety one', '92', '93, 94'].map((text, i) => line('me', 12 + 2 * i, 13 + 2 * i, text));
+  const r = T.gapLines(indexOf(TURNS, { shift: () => 0.8 }), [...liveOf(TURNS.slice(0, 2), []), ...near, gap('them', 20, 50), line('me', 52, 53, '95')], START);
+  assert.deepEqual(r.lines.map((l) => Math.round((l.start - START) / 1000)).slice(0, 1), [24]);
+});
+
+test('a call of three hours with short turns and five losses takes little time, in short steps', () => {
+  const turns = [];
+  for (let i = 0, a = 1; a < 3 * 3600; i += 1, a += 5) turns.push([i % 2 ? 'them' : 'me', a, a + 4.4, Array.from({ length: 11 }, (_, k) => `w${(i * 7919 + k * 104729) % 1999}`).join(' ')]);
+  const cuts = [1, 2, 3, 4, 5].map((k) => [k * 1800, k * 1800 + 60]);
+  const lost = cuts.flatMap(([a, b]) => [['me', a, b], ['them', a, b]]);
+  const events = [...liveOf(turns, lost), ...lost.map((g) => gap(...g))];
+  const words = indexOf(turns);
+  const before = process.cpuUsage();
+  const steps = T.gapSteps(words, events, START);
+  let [count, last] = [0, null];
+  do { last = steps.next(); count += 1; } while (!last.done);
+  const { user, system } = process.cpuUsage(before);
+  assert.ok(last.value.lines.length >= 50);
+  assert.ok(count > 15, `${count} steps`);
+  // The computer's own time for it, so a busy one does not fail this. It was 3 s and more when every word was held against every line.
+  assert.ok((user + system) / 1000 < 1000, `${Math.round((user + system) / 1000)} ms`);
+  assert.deepEqual(T.gapLines(words, events, START), last.value);
 });
 
 test('two gaps are both filled in', () => {
@@ -427,7 +569,7 @@ test('two gaps are both filled in', () => {
 test('without a noted gap nothing is missed, however long nobody spoke', () => {
   const events = liveOf(TURNS, [['them', 20, 50]]);
   assert.deepEqual(T.missedSpans(events, START), { me: [], them: [], both: [] });
-  assert.deepEqual(T.gapLines(indexOf(TURNS), events, START), { lines: [], unplaced: 0 });
+  assert.deepEqual(T.gapLines(indexOf(TURNS), events, START), { lines: [], unplaced: 0, why: [] });
 });
 
 // ------------------------------------------------- after the call: one read, and a summary that waits for it

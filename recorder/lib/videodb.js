@@ -117,6 +117,9 @@ function watchSocket(ws, { everyMs = PING_EVERY_MS, deadAfterMs = SILENT_AFTER_M
     get pongs() {
       return pongs;
     },
+    get lastSeen() {
+      return lastSeen;
+    },
   };
   return watcher;
 }

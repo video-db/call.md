@@ -224,16 +224,31 @@ const SIDE_MISSING_TEXT = Object.freeze({
 });
 const NOT_RECORDED_TEXT = "Picture and sound aren't being recorded. Stop and record again.";
 
+/** Whether a loss of the live transcript was noted during the call. */
+const noted = (events) => events.some((e) => e && e.t === 'live_gap');
 /**
  * Whether the live transcript missed lines that the finished recording can give back: only the file from this computer
  * has them (a recording made from VideoDB's live streams lost the same sound), and only if it is the whole call.
  */
 const missedLines = (events, info, startedAtMs) => {
   const file = info?.export?.source ? info.export.source === 'file' : info?.capture_local === true;
-  if (!file || !events.some((e) => e && e.t === 'live_gap') || T.restarted(events)) return false;
+  if (!file || !noted(events) || T.restarted(events)) return false;
   const spans = T.missedSpans(events, startedAtMs);
   return spans.me.length + spans.them.length + spans.both.length > 0;
 };
+/** Lets everything else that waits have its turn. */
+const breathe = () => new Promise((resolve) => setImmediate(resolve));
+/** Goes through a generator of short steps, letting others have their turn every few milliseconds. */
+async function inSteps(steps) {
+  let since = performance.now();
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+    if (performance.now() - since < 8) continue;
+    await breathe();
+    since = performance.now();
+  }
+}
 /** A call whose file failed, after the reason it stopped or its name. Only a call with a line has a transcript to keep. */
 const failedText = (hasLines) => `Couldn't process the recording.${hasLines ? ' The transcript is kept.' : ''}`;
 const sentence = (s) => {
@@ -2537,6 +2552,7 @@ class Recorder {
       heartbeats: {},
       lastMessageAt: {},
       gaps: [], // stretches a side's connection was down, filled in from VideoDB afterwards
+      heard: { me: [], them: [] }, // when a side was known to be transcribed: [{ from, to }], to is null while it is (heardAgain, notHeard)
       away: { me: null, them: null }, // a side whose live lines stopped coming: { from, noticed }, until they really come again
       lostSince: {}, // the last sign of life of a connection found dead, until its drop is handled
       awayTold: false, // the controls said that the live transcript is paused
@@ -2893,6 +2909,7 @@ class Recorder {
     const endedAt = Date.now();
     const durationSec = Math.round(m.clock.elapsedMs(endedAt) / 1000);
     this.updateMutedSpans(m, endedAt, true);
+    this.settleHeard(m);
     try {
       await this.teardown(m, { graceful: true });
     } catch (error) {
@@ -3064,6 +3081,7 @@ class Recorder {
     const left = () => Math.max(0, deadline - mono());
     const stops = SIDES.filter((side) => m.streams[side] && m.transcribing[side] && !m.socketDown[side]).map((side) => {
       m.transcribing[side] = false;
+      this.notHeard(m, side);
       return withTimeout(this.vdbCall(m, () => m.vdb.stopTranscript(m.streams[side])), this.t.finalLinesMs, 'The transcript stop').catch((error) =>
         this.log('info', 'transcript stop at the end failed', { side, error: String(error) })
       );
@@ -3122,7 +3140,9 @@ class Recorder {
     if (channel === 'transcript' || (channel === 'rtstream' && msg.data && msg.data.type === 'transcript_started')) m.startWait[kind] = null;
     const caption = T.captionFromMessage(msg, kind);
     const line = T.transcriptEventFromMessage(msg, kind);
-    if (caption || (channel === 'rtstream' && msg.data && msg.data.type === 'transcript_started')) this.liveAgain(m, kind, line);
+    const began = channel === 'rtstream' && msg.data && msg.data.type === 'transcript_started';
+    if (caption || began) this.liveAgain(m, kind, line);
+    if (line || began) this.heardAgain(m, kind, line);
     // A labelled line belongs to a person: the run of this side's transcript and the letter ("2B").
     if (line && line.spk) line.who = SP.keyOf(m.transcriptRun[kind], line.spk);
     if (caption) {
@@ -3186,7 +3206,8 @@ class Recorder {
     if (m.sockets[kind] !== ws || m.closed || m.stopping || this.m !== m) return;
     const now = Date.now();
     // A dead connection is noticed up to a minute late: what it missed counts from its last sign of life.
-    const from = Math.min(now, m.lostSince[kind] ?? now);
+    const beat = m.heartbeats[kind];
+    const from = Math.min(now, m.lostSince[kind] ?? (beat && beat.pongs > 0 ? beat.lastSeen : now));
     m.lostSince[kind] = null;
     if (!m.socketDown[kind]) m.socketDown[kind] = now;
     if (kind === 'session') {
@@ -3194,6 +3215,7 @@ class Recorder {
     } else {
       const wasOn = m.transcribing[kind];
       m.transcribing[kind] = false; // the transcript went with the connection
+      this.notHeard(m, kind, from);
       m.interim[kind] = false;
       if (m.live && wasOn) this.liveAway(m, kind, from, now);
       if (m.live && wasOn && !m.gaps.some((g) => g.side === kind && g.to === null)) m.gaps.push({ side: kind, from, to: null, filled: false });
@@ -3246,6 +3268,7 @@ class Recorder {
   /** A side's live lines stopped coming, as far as is known since `from`. */
   liveAway(m, side, from, now = Date.now()) {
     const since = Math.max(from, m.startedAt);
+    this.notHeard(m, side, since);
     const away = m.away[side];
     if (away) {
       away.from = Math.min(away.from, since);
@@ -3256,13 +3279,14 @@ class Recorder {
   }
 
   /**
-   * A side's lines come again: VideoDB said its transcript started, or sent words. While the capture still says that
-   * its live streams are lost, only words spoken after that count: older ones were still on their way.
+   * A side's lines come again: VideoDB said its transcript started, or sent words. Only words spoken after the loss was
+   * noticed count: older ones were still on their way, up to a minute late. While the capture still says that its live
+   * streams are lost, only such words do.
    */
   liveAgain(m, side, line = null) {
     const away = m.away[side];
     if (!away || m.socketDown[side]) return;
-    if (m.notices.LIVE_UNAVAILABLE && !(line && line.end > away.noticed)) return;
+    if (line ? line.end <= away.noticed : m.notices.LIVE_UNAVAILABLE) return;
     this.endAway(m, side, Date.now());
     // Said only to take the first message back, and only once every side that can speak is heard again.
     if (!m.awayTold || SIDES.some((s) => m.away[s] && !m.muted[s])) return;
@@ -3287,7 +3311,49 @@ class Recorder {
     if (!away) return;
     m.away[side] = null;
     this.log('info', 'live lines come again', { side, away_ms: to - away.from });
-    if (to - away.from >= LIVE_GAP_MIN_MS) this.append(m, { t: 'live_gap', src: side, from: away.from, to });
+    if (to - away.from >= LIVE_GAP_MIN_MS) this.append(m, { t: 'live_gap', src: side, from: away.from, to, other_on: this.heardFrom(m, side === 'me' ? 'them' : 'me', away.from - T.GAP_TURN_SEC * 1000, to) });
+  }
+
+  /** A side is certainly transcribed from now on: VideoDB said it began, or sent a line, which is proof from the line's own start. */
+  heardAgain(m, side, line = null) {
+    if (m.away[side] || (line && !m.transcribing[side])) return;
+    const last = m.heard[side][m.heard[side].length - 1];
+    if (last && last.to === null) return;
+    const from = Math.max(line ? line.start : Date.now(), m.startedAt);
+    if (line && last && line.end <= last.to) return; // spoken before it stopped, and only now here
+    m.heard[side].push({ from: Math.max(from, last ? last.to : 0), to: null });
+  }
+
+  /** From this time on nothing says that a side is transcribed, until heardAgain. */
+  notHeard(m, side, at = Date.now()) {
+    const list = m.heard[side];
+    while (list.length && list[list.length - 1].from >= at) list.pop();
+    const last = list[list.length - 1];
+    if (last) last.to = Math.min(last.to ?? at, at);
+  }
+
+  /**
+   * When a side was certainly transcribed between two times, noted with the other side's loss: only there can a word of the
+   * recording be given to the side that was lost. A side that isn't recorded says nothing, which is as certain.
+   */
+  heardFrom(m, side, from, to) {
+    if (m.absent[side]) return [[from, to]];
+    return m.heard[side].map((x) => [Math.max(x.from, from), Math.min(x.to ?? to, to)]).filter(([a, b]) => b > a);
+  }
+
+  /**
+   * At Stop: a connection can be dead without having been noticed yet. One that missed an answer counts as lost since its
+   * last sign of life; and with a loss on the other side open, no side is known to be heard after its last one.
+   */
+  settleHeard(m) {
+    const now = Date.now();
+    const open = SIDES.some((side) => m.away[side]);
+    for (const side of SIDES) {
+      const beat = m.heartbeats[side];
+      if (m.away[side] || !m.transcribing[side] || !beat || !(beat.pongs > 0)) continue;
+      if (now - beat.lastSeen > this.t.pingEveryMs * 1.5) this.liveAway(m, side, beat.lastSeen, now);
+      else if (open) this.notHeard(m, side, beat.lastSeen);
+    }
   }
 
   closeGap(m, side, at) {
@@ -4053,6 +4119,7 @@ class Recorder {
         if (found[side] && (!m.streams[side] || found[side].id !== m.streams[side].id)) {
           m.streams[side] = found[side];
           m.transcribing[side] = false;
+          this.notHeard(m, side);
           changed = true;
           this.syncTranscript(m, side);
         }
@@ -5933,7 +6000,8 @@ class Recorder {
       // The live transcript began at once, or never: nothing to fill, and nothing to ask. Unreadable events fail closed.
       // Nor from a recording that may begin later than the call.
       const events = store.readJsonLines(eventsFile, { strict: true });
-      if (!T.beginsWithCall(events, info) || (T.headGap(events, startedAt) === null && !missedLines(events, info, startedAt))) return Promise.resolve(mark(0));
+      // Which lines were missed takes a while to tell in a long call: that comes first in the run below.
+      if (!T.beginsWithCall(events, info) || (T.headGap(events, startedAt) === null && !noted(events))) return Promise.resolve(mark(0));
     } catch {
       this.log('warn', 'could not check the first seconds of the transcript', { meetingId });
       return Promise.resolve(null);
@@ -5946,15 +6014,26 @@ class Recorder {
       if (this.deletes?.state(meetingId) || this.m?.id === meetingId || now.status === 'recording' || !indexed(now)) throw new MediaPaused();
       return now;
     };
+    // Every step of the run is short, with a turn for others in between: a call can be hours long, and the next one may be recording.
+    const pause = async () => {
+      await breathe();
+      return current();
+    };
     const run = (async () => {
       job.guard();
+      await breathe();
+      const before = store.readJsonLines(eventsFile, { strict: true });
+      if (T.headGap(before, startedAt) === null && !missedLines(before, info, startedAt)) return mark(0);
       vdb = await this.client();
       if (!vdb) return null;
       current();
       const words = await vdb.videoWords(info.collection_id, videoId, current);
-      const now = current();
+      await pause();
       const events = store.readJsonLines(eventsFile, { strict: true });
-      const missed = missedLines(events, info, startedAt) ? T.gapLines(words, events, startedAt) : { lines: [], unplaced: 0 };
+      const gaps = missedLines(events, info, startedAt);
+      await pause();
+      const missed = gaps ? await inSteps(T.gapSteps(words, events, startedAt)) : { lines: [], unplaced: 0, why: [] };
+      await pause();
       const lines = [...T.headLines(words, events, startedAt), ...missed.lines];
       // A fill that stopped halfway has some of its lines already: only the others are added.
       const keyOf = (e) => `${e.start}|${e.end}|${e.text}`;
@@ -5968,19 +6047,24 @@ class Recorder {
         if (error.code !== 'ENOENT') throw error; // any other read error: the boundary is unknown, so nothing is added
       }
       if (add.length && tail && !tail.endsWith('\n')) throw new Error('events.jsonl does not end at a line');
-      for (const line of add) own(this.addEvent(eventsFile, line, origin.read));
+      for (const line of add) {
+        own(this.addEvent(eventsFile, line, origin.read));
+        await pause();
+      }
       // What counts is what is in the file now: every line, read back, before the call is marked done.
       const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
       if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
+      const now = await pause();
       if (lines.length) {
         const segments = T.linesFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
         if (segments.length) {
           own(store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: now.title, startedAt, durationSec: Number(now.duration_sec) || 0, live: false }, segments), undefined, { capture: origin.read }));
+          await pause();
           this.renderReview(meetingId, true, undefined, origin);
         }
       }
       this.log('info', 'the first seconds of the call are in the transcript', { meetingId, lines: lines.length - missed.lines.length });
-      if (missedLines(events, info, startedAt)) this.log('info', 'lines the live transcript missed are in the transcript', { meetingId, lines: missed.lines.length, unplaced: missed.unplaced });
+      if (gaps) this.log('info', 'lines the live transcript missed were looked for in the recording', { meetingId, lines: missed.lines.length, unplaced: missed.unplaced, ...(missed.why.length ? { why: missed.why.join('; ') } : {}) });
       return mark(lines.length);
     })().catch((error) => {
       if (!(error instanceof MediaPaused)) this.log('warn', 'could not fill in the first seconds of the transcript', { meetingId });
@@ -6520,14 +6604,17 @@ class Recorder {
     const infoFile = path.join(dir, 'info.json');
     const wait = this.t?.missedWaitMs ?? MISSED_WAIT_MS;
     const giveUp = mono() + wait;
-    let events = null;
+    let misses = null; // whether lines are missing: worked out once for a recording's source, since the call is over
+    let source;
     while (!this.closed && !this.quitting && guard.current()) {
       const info = store.readInfo(infoFile);
       if (!info) return;
       if (info !== store.READ_BUSY) {
         const endedAt = Date.parse(info.ended_at);
-        events ??= store.readJsonLines(path.join(dir, 'events.jsonl'));
-        if (info.transcript_head || info.export?.status === 'failed' || !missedLines(events, info, Date.parse(info.started_at))) return;
+        if (info.transcript_head || info.export?.status === 'failed') return;
+        if (misses === null || source !== info.export?.source) misses = missedLines(store.readJsonLines(path.join(dir, 'events.jsonl')), info, Date.parse(info.started_at));
+        source = info.export?.source;
+        if (!misses) return;
         if (!(Date.now() - endedAt < wait)) return;
       }
       if (mono() >= giveUp) return;
@@ -6871,6 +6958,7 @@ class Recorder {
         if (want === m.transcribing[side]) return;
         if (!want) {
           m.transcribing[side] = false;
+          this.notHeard(m, side);
           if (m.socketDown[side]) return; // the transcript went with the connection
           try {
             await withTimeout(this.vdbCall(m, () => m.vdb.stopTranscript(m.streams[side])), this.t.captureCommandMs, 'The transcript stop');
@@ -6988,6 +7076,7 @@ class Recorder {
           this.log('info', 'transcript stop failed', { side, error: String(error) });
         }
         m.transcribing[side] = false;
+        this.notHeard(m, side);
       })
       .catch(() => {});
     m.transcriptOps[side] = next;

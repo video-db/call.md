@@ -224,6 +224,13 @@ function fillSetup(p) {
     for (let i = 1; i < gaps.length; i += 1) gaps[i].remove();
     nodes.push(row);
   }
+  // Small print under the button, read with it (the first card: usage data).
+  if (p.fine) {
+    const line = el('div', 'su-fine', p.fine);
+    line.id = 'su-fine';
+    nodes[nodes.length - 1].querySelector('.btn.primary')?.setAttribute('aria-describedby', line.id);
+    nodes.push(line);
+  }
   // The reopen card: Show me opens the picture of the switch to turn on.
   if (p.howto) {
     nodes.push(howtoButton(String(p.sub || p.text || ''), () => fillSetup(p), 'su-link'));

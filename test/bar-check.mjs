@@ -1795,6 +1795,41 @@ test('at 360 DIP the reminder and transcript keep the last two words together', 
   await checkWrap('#tx .ut');
 });
 
+for (const theme of ['light', 'dark']) for (const os of ['MacIntel', 'Win32']) test(`Welcome: the usage line stands under the button, whole and read with it (${theme}, ${os})`, async t => {
+  const page = await fixture(t, theme, os === 'Win32' ? 1.5 : 2, os);
+  const line = 'Call.md shares which features are used, never what you record. Change this in Settings.';
+  const pill = {
+    kind: 'setup', step: 'welcome', dot: 0, steps: os === 'Win32' ? 3 : 4, tag: 'Welcome to Call.md', text: 'Notes for every call, without taking them',
+    actions: [{ id: 'setup-welcome', label: 'Sign in with VideoDB', primary: true, push: true }],
+  };
+  for (const width of [752, 330]) {
+    await page.setViewportSize({ width, height: 320 });
+    await show(page, 'idle', { signedIn: false, screen: null });
+    await page.evaluate(width => applyLayout({ h: 'center', dock: null, v: 'above', workLeft: 0, workRight: width }), width);
+    await page.evaluate(pill => emit({ type: 'pill', pill }), { ...pill, fine: line });
+    await page.locator('#panel.show .su-fine').waitFor();
+    await page.waitForTimeout(400);
+    const seen = await page.evaluate(() => {
+      const box = e => e.getBoundingClientRect();
+      const [p, l, b] = ['#panel', '.su-fine', '#setup .btn.primary'].map(x => document.querySelector(x));
+      return {
+        text: l.textContent, described: b.getAttribute('aria-describedby') === l.id, group: l.closest('[role="group"]')?.id,
+        under: box(l).top >= box(b).bottom, inside: box(l).left >= box(p).left && box(l).right <= box(p).right && box(l).bottom <= box(p).bottom,
+        screen: box(p).left >= 0 && box(p).right <= innerWidth && box(p).top >= 0, cut: l.scrollWidth > l.clientWidth || p.scrollHeight > p.clientHeight,
+        lines: Math.round(box(l).height / parseFloat(getComputedStyle(l).lineHeight)), card: box(p).width,
+      };
+    });
+    const { lines, card, ...rest } = seen;
+    assert.deepEqual(rest, { text: line, described: true, group: 'setup', under: true, inside: true, screen: true, cut: false }, String(width));
+    t.diagnostic(`${width}: card ${card}, ${lines} lines`);
+    await shot(page, `welcome-usage-${os === 'Win32' ? 'windows' : 'mac'}-${theme}-${width}`);
+    // Without the line the card is as it was.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), { ...pill, fine: null });
+    assert.equal(await page.locator('.su-fine').count(), 0);
+    assert.equal(await page.locator('#setup .btn.primary').getAttribute('aria-describedby'), null);
+  }
+});
+
 test('short idle bar uses the 360 floor for Welcome while feature cards, toasts and the in-call picker keep their widths', async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 752, height: 640 });

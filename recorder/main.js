@@ -5825,6 +5825,16 @@ function trackPermissionsNow() {
   if (p.mic !== seen.mic || p.screen !== seen.screen) analytics.remember({ permissions: { mic: p.mic, screen: p.screen } });
 }
 
+/**
+ * The first card's line about usage data, or null: only while this run really shares it (not off, not in a build that
+ * can't send), and only for a new install (an updated Call.md that was never signed in shows the card too).
+ */
+function usageNote() {
+  const before = SETTINGS_AT_LAUNCH || {};
+  if (!analytics.enabled() || before.welcomed || before.setup?.done || before.last_version) return null;
+  return 'Call.md shares which features are used, never what you record. Change this in Settings.';
+}
+
 /** The card for the current step (lib/prompts.js draws nothing here: the widget renders kind 'setup'). */
 function setupPill() {
   const step = setup.step;
@@ -5844,6 +5854,7 @@ function setupPill() {
       // One line, and signing in straight away: the first card is the Connect step, with no × (nothing to skip to).
       text: 'Notes for every call, without taking them',
       actions: [{ id: 'setup-welcome', label: 'Sign in with VideoDB', primary: true, push: true }],
+      fine: usageNote(),
     };
   }
   if (step === 0) {

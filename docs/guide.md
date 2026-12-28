@@ -183,7 +183,7 @@ In the data folder, the app's or the plugin's, your sign-in is the encrypted fil
 
 ### Usage data
 
-**Share usage data** is on by default in Settings › Account & about. Call.md can send usage events to Amplitude from first launch. To prevent this, start Call.md with `CALL_MD_ANALYTICS=0` in its environment. This setting is separate from recording and transcription.
+**Share usage data** is on by default in Settings › Account & about. Call.md can send usage events to Amplitude from first launch. The Welcome card says so on first run. To prevent this, start Call.md with `CALL_MD_ANALYTICS=0` in its environment. This setting is separate from recording and transcription.
 
 Usage events require a release build with both an analytics key and a server address.
 

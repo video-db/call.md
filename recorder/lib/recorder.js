@@ -2934,15 +2934,28 @@ class Recorder {
   /**
    * The summary's and the coach's text. A free account may not use the larger model, so when VideoDB refuses the model
    * itself, the same prompt goes once to the smaller one. Every other failure is the caller's, as it is.
-   * goOn: whether the text is still wanted before the second request. Resolves { raw, model, refused }, or null when it isn't.
+   * A sign-in renewed meanwhile gets each request one more try with the new token. A reply lost while waiting for it
+   * is written, and paid for, a second time; never a third.
+   * goOn: whether the text is still wanted before another request. Resolves { raw, model, refused }, or null when it isn't.
    */
   async writeText(vdb, collectionId, prompt, { model, ...options }, goOn, what) {
-    const ask = (name) => withTimeout(vdb.generateText(collectionId, prompt, { ...options, model: name }), AI_REVIEW_TIMEOUT_MS, what);
+    const unwanted = Symbol('unwanted');
+    const account = this.balanceAccount;
+    const ask = (name) => {
+      let expired = null;
+      return this.readClient(vdb, async (client) => {
+        if (expired && !await goOn()) return unwanted;
+        // Signed in as someone else meanwhile: this call's text is not sent to that account.
+        if (expired && account !== this.balanceAccount) throw expired;
+        vdb = client;
+        return withTimeout(client.generateText(collectionId, prompt, { ...options, model: name }), AI_REVIEW_TIMEOUT_MS, what);
+      }, (error) => { expired = error; });
+    };
     let refused = this.refusedModel();
     if (!refused) {
-      const account = this.balanceAccount;
       try {
-        return { raw: await ask(model), model, refused: null };
+        const raw = await ask(model);
+        return raw === unwanted ? null : { raw, model, refused: null };
       } catch (error) {
         const refusal = credits.asModelRefusal(error);
         if (!refusal) throw error;
@@ -2952,7 +2965,8 @@ class Recorder {
       }
       if (!await goOn()) return null;
     }
-    return { raw: await ask(SMALLER_MODEL), model: SMALLER_MODEL, refused };
+    const raw = await ask(SMALLER_MODEL);
+    return raw === unwanted ? null : { raw, model: SMALLER_MODEL, refused };
   }
 
   /**

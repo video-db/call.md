@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { InvalidRequestError, VideodbError } = require('videodb');
+const { AuthenticationError, InvalidRequestError, VideodbError } = require('videodb');
 const S = require('../lib/summary-ai');
 const SP = require('../lib/speakers');
 const credits = require('../lib/credits');
@@ -214,4 +214,71 @@ test('the refusal is told by its code, never as missing credit', () => {
   }
   assert.equal(credits.asModelRefusal(null), null);
   assert.equal(credits.asModelRefusal(new Error('Not enough credits')), null);
+});
+
+/** The sign-in is renewed once: the first token is refused from then on, and the new one works unless `never`. */
+function renewed(ctx, { never = false } = {}) {
+  const used = [];
+  const answer = ctx.client.generateText;
+  const make = (apiKey) => ({
+    apiKey,
+    generateText: async (...a) => {
+      used.push(apiKey);
+      if (apiKey === 'first' || never) throw new AuthenticationError('Token expired', { status: 401 });
+      return answer(...a);
+    },
+  });
+  ctx.rec.client = async () => make('first');
+  ctx.rec.newClient = make;
+  ctx.rec.d.auth.credential = async ({ used: old }) => (old === 'first' ? 'second' : 'third');
+  return used;
+}
+
+test('a sign-in renewed while a summary or a review is written: once more with the new token', async t => {
+  for (const [job, file, text] of [['summarizeMeeting', 'summary', reply], ['coachReview', 'coach', review]]) {
+    const ctx = fixture(t, () => text);
+    const used = renewed(ctx);
+    const call = ctx.call('2026-12-10-0900-one');
+    await ctx.rec[job](call.id);
+    assert.deepEqual(used, ['first', 'second']);
+    assert.deepEqual([call[file]().status, call[file]().model], ['ready', 'pro']);
+  }
+});
+
+test('a second refused sign-in ends it, with Try again as before', async t => {
+  const ctx = fixture(t, () => reply);
+  const used = renewed(ctx, { never: true });
+  const call = ctx.call('2026-12-10-0900-one');
+  await ctx.rec.summarizeMeeting(call.id);
+  assert.deepEqual(used, ['first', 'second'], 'never a third request');
+  assert.deepEqual([call.summary().status, call.summary().reason], ['failed', 'error']);
+});
+
+test('a free account whose sign-in is renewed: the smaller model is asked with the new token', async t => {
+  const ctx = fixture(t, onlySmaller(refusedAtOnce));
+  const used = renewed(ctx);
+  const call = ctx.call('2026-12-10-0900-one');
+  await ctx.rec.summarizeMeeting(call.id);
+  assert.deepEqual(used, ['first', 'second', 'second']);
+  assert.equal(call.summary().model, 'basic');
+});
+
+test('Quit while the sign-in is renewed sends nothing more', async t => {
+  const ctx = fixture(t, () => reply);
+  const used = renewed(ctx);
+  ctx.rec.d.auth.credential = async () => { ctx.rec.quitting = true; return 'second'; };
+  const call = ctx.call('2026-12-10-0900-one');
+  await ctx.rec.summarizeMeeting(call.id);
+  assert.deepEqual(used, ['first']);
+  assert.equal(call.summary().reason, 'interrupted');
+});
+
+test('signed in as someone else meanwhile: the call is not sent to that account', async t => {
+  const ctx = fixture(t, () => reply);
+  const used = renewed(ctx);
+  ctx.rec.d.auth.credential = async () => { ctx.rec.forgetCredits(false); return 'someone else'; };
+  const call = ctx.call('2026-12-10-0900-one');
+  await ctx.rec.summarizeMeeting(call.id);
+  assert.deepEqual(used, ['first']);
+  assert.equal(call.summary().status, 'failed');
 });

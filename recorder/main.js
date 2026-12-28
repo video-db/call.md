@@ -46,6 +46,7 @@ const Diagnostics = require('./lib/diagnostics');
 const store = require('./lib/store');
 const Claim = require('./lib/recording-owner');
 const { CallWrites } = require('./lib/call-writes');
+const { StateFile } = require('./lib/state-file');
 const { useProfile } = require('./lib/meeting-lock');
 /**
  * The installed app (the disk image's, the Windows installer's, the Linux package's), not a run from the source.
@@ -6997,22 +6998,29 @@ function localMcpRoutes() {
   });
 }
 
+const STATUS_WAIT_MS = 1000;
 function routes() {
   return {
     ...(process.env.CALL_MD_DEV === '1' ? { 'POST /qa-full-bar': (b) => ({ ok: true, on: (qaFullBar = b.on === true) }) } : {}),
-    'GET /status': () => ({
-      ...recorder.publish(),
-      atomic_idle_quit: true, // Older versions could quit even if a recording started after the reply.
-      update_held: installerHeld().length > 0, // Windows' installer asks this; older versions only say busy
-      widget_visible: widgetShown(),
-      widget_bounds: widget && !widget.isDestroyed() ? widget.getBounds() : null,
-      content_protected: contentProtected,
-      signing_in: Boolean(auth.pending),
-      version: PLUGIN.version,
-      hotkeys: { ...activeKeys },
-      hotkeys_registered: hotkeysRegistered(),
-      hotkey_labels: { record: accelText(activeKeys.record), stop: accelText(activeKeys.stop) },
-    }),
+    // The doctor command and the start of a session read state.json right after this answer, so it waits for the save, but
+    // never longer than the plugin waits for the answer (1.5 s at the shortest). The answer is the newest state either way.
+    'GET /status': () => {
+      const answer = (state) => ({
+        ...state,
+        atomic_idle_quit: true, // Older versions could quit even if a recording started after the reply.
+        update_held: installerHeld().length > 0, // Windows' installer asks this; older versions only say busy
+        widget_visible: widgetShown(),
+        widget_bounds: widget && !widget.isDestroyed() ? widget.getBounds() : null,
+        content_protected: contentProtected,
+        signing_in: Boolean(auth.pending),
+        version: PLUGIN.version,
+        hotkeys: { ...activeKeys },
+        hotkeys_registered: hotkeysRegistered(),
+        hotkey_labels: { record: accelText(activeKeys.record), stop: accelText(activeKeys.stop) },
+      });
+      const state = recorder.publish();
+      return recorder.stateFile.busy ? recorder.stateFile.written(STATUS_WAIT_MS).then(() => answer(recorder.snapshot())) : answer(state);
+    },
     // window: true opens the window picker on the controls for this recording; false records audio only (start --window / --no-window).
     'POST /start': (b) => recorder.start({ title: b.title, eventId: b.event_id, source: 'cli', ...(typeof b.window === 'boolean' ? { window: b.window } : {}) }),
     'POST /stop': () => {
@@ -7390,7 +7398,7 @@ async function shutdownAndExit(why) {
     log('warn', 'quitting: the recording took too long to save; the next launch finishes it', { why });
     // Bounded too (auth.shutdown), and never a reason not to exit.
     await Promise.race([rotation, new Promise((r) => setTimeout(r, 2000))]);
-    await recorder?.writes.close().catch(report);
+    await Promise.all([recorder?.writes.close(), recorder?.stateFile.close()]).catch(report);
     if (updateRestart) app.relaunch(); // the update stays for the next time, and Call.md is not left closed
     exitNow();
   }, QUIT_WAIT_MS);
@@ -7402,7 +7410,7 @@ async function shutdownAndExit(why) {
   clearTimeout(timer);
   await rotation;
   // The last events (the recording stopped, the quit) go now if they can, within 2 s; else at the next launch.
-  await analytics.shutdown().catch(() => {});
+  await Promise.all([analytics.shutdown().catch(() => {}), recorder?.stateFile.close().catch(report)]);
   // A call that got stuck while Call.md was closing isn't saved: its update waits too.
   const stuck = recorder?.notSavedCalls().length && !held.includes('unfinished');
   await updateOnQuit(why, stuck ? [...held, 'unfinished'] : held);
@@ -7421,8 +7429,8 @@ function exitNow() {
     // shutting down
   }
   removeRecorderJson();
-  if (!recorder || recorder.writes.ended) return app.exit(0);
-  // A disk operation of the call thread never returned, and every normal exit would wait for it. What was reported as
+  if (!recorder || (recorder.writes.ended && recorder.stateFile.ended)) return app.exit(0);
+  // A disk operation of a thread never returned, and every normal exit would wait for it. What was reported as
   // saved is on disk, and the next launch finishes the rest.
   log('warn', 'quitting: a disk operation never returned, so Call.md ends its own process');
   app.releaseSingleInstanceLock();
@@ -7699,6 +7707,8 @@ async function boot() {
   if (certificates) log('info', 'trusting the system certificates too', { count: certificates });
   windowsIdentity();
   useProfile(DATA);
+  const stateFile = new StateFile({ dataDir: DATA, log });
+  stateFile.start();
   const callWrites = new CallWrites({ dataDir: DATA, log });
   try {
     Claim.keepProof(L.current); // a call 2.2.0 or earlier left recording is this profile's own, and only this file says so
@@ -7818,6 +7828,7 @@ async function boot() {
   recorder = new Recorder({
     dataDir: DATA,
     callWrites,
+    stateFile,
     callsChanged: () => appWindow?.refresh(),
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),

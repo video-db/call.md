@@ -26,6 +26,7 @@ const Claim = require('./recording-owner');
 const { CallLog, turn } = require('./call-log');
 const { CallWrites } = require('./call-writes');
 const Marks = require('./call-marks');
+const { StateFile } = require('./state-file');
 const { unfinished } = require('./call-files');
 const { absent, readText } = require('./file-id');
 const T = require('./transcript');
@@ -148,6 +149,8 @@ const FILE_CLAIM = { writer: 'delivery', requires: [...OUTCOME.requires, 'captur
 const LABEL = { writer: 'label', requires: ['title', 'title_revision', 'export', 'media_owner', 'label'] };
 const QUIT_LOG_FLUSH_MS = 2_000;
 const MARKS_SAY_MS = 1_000; // Stop's message waits this long at most to know whether the call's marks were kept
+const FORGET_WAIT_MS = 5_000; // a Delete waits this long for state.json without the call
+const FORGET_RETRY_MS = 250;
 const QUIT_LAST_MS = 1_500; // kept at Quit for what comes after the calls' files
 const OUTCOME_WAIT_MS = 60_000; // events.jsonl and summary.md held by another program when a recording is ready or failed
 const SHARE_EXPORT_CHECK_MS = 20_000; // share and clip wait this long for a look at the recording, then say it is not ready
@@ -618,6 +621,8 @@ class Recorder {
     if (deps.transcriptSettleMs !== undefined) this.t.transcriptSettleMs = deps.transcriptSettleMs;
     this.paths = P.layout(deps.dataDir);
     this.callWrites = deps.callWrites; // main.js gives the one with a thread
+    this.stateWrites = deps.stateFile; // the same
+    this.savedLast = undefined; // the last call in state.json, once it has been read
     this.status = 'idle';
     this.m = null;
     this.account = null;
@@ -880,7 +885,7 @@ class Recorder {
     const m = this.m;
     const now = Date.now();
     const auth = this.d.auth.status();
-    const last = store.readJson(this.paths.state, {}) || {};
+    if (this.savedLast === undefined) this.savedLast = (store.readJson(this.paths.state, {}) || {}).last_meeting || null;
     const busyWith = this.busyWith();
     return {
       status: this.status,
@@ -909,7 +914,7 @@ class Recorder {
       choosing_window: Boolean(this.picker),
       // The window picked with the screen icon for the next recording: its app's name only.
       screen_next: !m && this.next ? { app: this.next.app } : null,
-      last_meeting: m ? last.last_meeting || null : this.lastMeeting || last.last_meeting || null,
+      last_meeting: (!m && this.lastMeeting) || this.savedLast,
       // A recording file on its way to VideoDB: { state, percent, count }, or null.
       sending: this.delivery.summary(),
       signed_in: auth.signedIn,
@@ -931,13 +936,28 @@ class Recorder {
 
   publish() {
     const snap = this.snapshot();
-    try {
-      store.writeJson(this.paths.state, snap);
-    } catch (e) {
-      this.log('warn', 'state write failed', { error: String(e) });
-    }
+    this.savedLast = snap.last_meeting;
+    this.stateFile.save(snap);
     this.d.ui.state(snap);
     return snap;
+  }
+
+  /**
+   * A deleted call leaves state.json. Resolves once the file without it is flushed to the drive: what remembers the Delete
+   * ends after this. Throws EBUSY when that isn't so in time; the Delete then stays unfinished and asks again.
+   */
+  async forgetLast(id, { waitMs = FORGET_WAIT_MS } = {}) {
+    const until = mono() + waitMs;
+    for (;;) {
+      if (this.lastMeeting?.id === id) this.lastMeeting = null;
+      const snap = this.snapshot();
+      if (snap.last_meeting?.id === id) snap.last_meeting = null;
+      this.savedLast = snap.last_meeting;
+      this.stateFile.save(snap, { flush: true });
+      if (await this.stateFile.written(Math.max(0, until - mono()))) return;
+      if (mono() + FORGET_RETRY_MS >= until) throw Object.assign(new Error('state.json could not be written'), { code: 'EBUSY' });
+      await sleep(FORGET_RETRY_MS);
+    }
   }
 
   setStatus(status) {
@@ -8311,6 +8331,11 @@ class Recorder {
     // Too little speech so far: the lines that are still missing may bring it.
     if (canWrite) this.coachReview(m.id, origin, { ifEnough: !enough }).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
     return { ready: enough };
+  }
+
+  /** Every write of state.json goes through here. Without a thread it is written at once. */
+  get stateFile() {
+    return this.stateWrites ??= new StateFile({ dataDir: this.d.dataDir, file: this.paths.state, log: (...args) => this.log(...args) });
   }
 
   /** Every write into a call that has ended goes through here. Without a thread the steps run at once. */

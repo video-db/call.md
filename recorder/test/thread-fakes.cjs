@@ -5,6 +5,8 @@
  *   block  the disk operation on a file with this name really blocks the thread, until the file
  *          "wake" is there. Not with Atomics.wait: terminate() ends that at once, a disk call it can't
  *   slow   every read takes this many milliseconds
+ *   every  every synchronous disk operation takes this many milliseconds, once the thread has loaded
+ *   flushes  flags[3] counts what is flushed to the drive
  *   hold   files, one at a time: flags[1] is the place of the held one, from 1, and flags[2] how often it is refused
  *   die    the step "dies" ends the thread
  *   trace  a file that gets a line for every operation of the disk module
@@ -18,7 +20,7 @@ const { spawnSync } = require('node:child_process');
 const WAITER = `const fs = require('node:fs'), parent = process.ppid, end = Date.now() + 60000;
   setInterval(() => { if (fs.existsSync(process.argv[1]) || process.ppid !== parent || Date.now() > end) process.exit(); }, 10);`;
 
-module.exports = ({ block, slow, hold, die, flags, wake, trace }) => {
+module.exports = ({ block, slow, every, flushes, hold, die, flags, wake, trace }) => {
   const note = text => { if (trace) fs.writeSync(fs.openSync(trace, 'a'), text + '\n'); };
   const park = at => {
     Atomics.store(flags, 0, at);
@@ -44,6 +46,20 @@ module.exports = ({ block, slow, hold, die, flags, wake, trace }) => {
   if (slow) {
     const real = fs.lstatSync, clock = new Int32Array(new SharedArrayBuffer(4));
     fs.lstatSync = (...args) => { Atomics.wait(clock, 0, 0, slow); return real(...args); };
+  }
+  const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  if (flushes) {
+    const real = fs.fsyncSync;
+    fs.fsyncSync = fd => { Atomics.add(flags, 3, 1); return real(fd); };
+  }
+  if (every) {
+    let loaded = false;
+    setImmediate(() => { loaded = true; });
+    for (const name of Object.keys(fs)) {
+      if (!name.endsWith('Sync') || typeof fs[name] !== 'function') continue;
+      const real = fs[name];
+      fs[name] = Object.assign((...args) => { if (loaded) wait(every); return real(...args); }, real);
+    }
   }
   return {
     steps: {

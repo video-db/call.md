@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The call thread, and the live one (live-saves.js): runs the steps of call-files.js away from the main thread, one at a time, as
+ * The call thread, the live one (live-saves.js) and the one of state.json (state-file.js): runs the steps of call-files.js away from the main thread, one at a time, as
  * call-writes.js sends them. It writes nothing on its own. The start and end of every disk
  * operation are noted in shared memory, so the main thread can tell a slow step from a stuck one.
  */
@@ -21,6 +21,7 @@ for (const name of Object.keys(fs)) {
 
 const F = require('./call-files');
 const store = require('./store');
+const StateFile = require('./state-file');
 const drive = require('./drive');
 const gate = new AddonGate(memory, { allowed: addon });
 F.useData(dataDir);
@@ -29,6 +30,7 @@ if (naming) store.requireWriters({ throws: naming === 'throw', log: F.note });
 parentPort.on('message', async ({ n, name, job, verdict }) => {
   let reply;
   try {
+    if (name === 'state.json') return void parentPort.postMessage({ n, value: StateFile.write(job) });
     drive.take(verdict);
     if (name === 'live') reply = { n, value: F.live(job) }; // nothing is asked first that could hold up the lines of a call
     else {

@@ -1,0 +1,1 @@
+- Mute, Pause and Stop answer faster, also when the disk is slow

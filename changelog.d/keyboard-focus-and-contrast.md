@@ -1,0 +1,1 @@
+- Clearer keyboard focus, fewer screen reader interruptions while recording, and easier-to-read pale text

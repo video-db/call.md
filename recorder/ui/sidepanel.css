@@ -10,7 +10,7 @@
   --fill2: rgb(var(--fg) / 0.1);
   --edge: rgb(var(--fg) / 0.12);
   --muted: rgb(var(--fg) / 0.64);
-  --faint: rgb(var(--fg) / 0.46);
+  --faint: var(--ink-quiet);
   --on-fill: var(--on-coach); /* theme.css's white for words on a coloured fill: Stop, send, the tab's count */
   --focus-ring: inset 0 0 0 1px var(--accent);
   display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden;

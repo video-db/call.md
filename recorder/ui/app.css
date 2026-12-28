@@ -901,7 +901,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .edu-coach.lift { animation: edu-lift 260ms var(--ease-out) both; }
 @keyframes edu-lift { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .edu-coach.docked { position: static; width: auto; margin: 6px 0 2px; padding: 10px; box-shadow: 0 0 0 .5px var(--edge); }
-.edu-step { display: block; color: var(--accent); font-size: 11.5px; font-weight: 600; margin-bottom: 2px; }
+.edu-step { display: block; color: var(--tonal-fg); font-size: 11.5px; font-weight: 600; margin-bottom: 2px; }
 .edu-title { display: block; font-weight: 650; }
 .edu-body { margin: 4px 0 10px; color: var(--muted); }
 .edu-acts { display: flex; align-items: center; gap: 6px; }

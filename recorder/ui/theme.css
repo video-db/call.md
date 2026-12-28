@@ -64,6 +64,10 @@
   --badge-ring: rgba(28, 27, 25, 0.95); /* the edge round small badges */
   --on-ink: #1a1918; /* text on an ink-coloured badge */
   --tip-bg: rgba(24, 23, 21, 0.97); /* tooltips */
+  --ink-quiet: rgb(var(--fg) / 0.5); /* small secondary words on the bar's menus and lists, and in the transcript window: 4.5:1 or more */
+  --quit-ink: #ff8a6a; /* Quit Call.md in the bar's menu */
+  --speaking-ink: #7fd48a; /* the live label in the People list */
+  --sw-off-edge: transparent; /* a switch that is off: dark needs no edge, the white knob stands out */
   --on-tip: #fff; /* text on --tip-bg: the tooltip stays dark in both themes, so its words stay light */
   /* The app window */
   --win-bg: #1a1918; /* the main area: paper */
@@ -132,6 +136,10 @@
     --on-ink: #fff;
     --tip-bg: rgba(26, 26, 25, 0.94);
     --on-tip: #fff;
+    --ink-quiet: rgb(var(--fg) / 0.62); /* 4.8:1 on the bar's paper */
+    --quit-ink: #a63d16;
+    --speaking-ink: #1f7a52;
+    --sw-off-edge: #958e85; /* 3:1 on the Settings page, so an off switch can be seen */
     --win-bg: #fcfcfb;
     --win-side: #f6f5f2;
     --win-text: #1a1a19;

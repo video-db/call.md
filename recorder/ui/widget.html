@@ -230,7 +230,7 @@
   .more .mi { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; width: 100%; cursor: pointer; }
   .more .mi.is-hover, .more .mi:focus-visible { background: rgb(var(--fg) / 0.1); outline: none; }
   .more .mi[aria-disabled="true"] { opacity: 0.45; cursor: default; }
-  .more .mi .k { margin-left: auto; color: rgb(var(--fg) / 0.45); font-size: 12px; }
+  .more .mi .k { margin-left: auto; color: var(--ink-quiet); font-size: 12px; }
   .more .mi.two { padding-top: 6px; padding-bottom: 6px; }
   .more .mi > svg { flex: none; width: 16px; height: 16px; }
   #bar .people-btn svg { display: block; }
@@ -245,7 +245,7 @@
   .more .mi.lead-other:is(:hover, :focus-visible) { opacity: 1; }
   .more .mi.lead-other span:empty { display: none; }
   .more .mi small { display: block; margin-top: 1px; font-size: 11.5px; color: rgb(var(--fg) / 0.55); }
-  .more .mi.quit { color: #ff8a6a; }
+  .more .mi.quit { color: var(--quit-ink); }
   .more .ms { height: 1px; background: rgb(var(--fg) / 0.1); margin: 5px 6px; }
   .more .sw { margin-left: auto; flex: none; width: 28px; height: 16px; border-radius: 9px; background: rgb(var(--fg) / 0.22); position: relative; transition: background 0.15s ease; }
   .more .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform 0.15s ease; }
@@ -490,10 +490,10 @@
   .pick-row[aria-selected="true"] { background: rgb(var(--fg) / 0.09); }
   .pick-row.current { background: var(--tonal-bg); box-shadow: inset 0 0 0 1px var(--tonal-edge); }
   .pick-win { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pick-size { flex: 0 0 auto; font-size: 11px; color: rgb(var(--fg) / 0.5); }
+  .pick-size { flex: 0 0 auto; font-size: 11px; color: var(--ink-quiet); }
   .pick-row[aria-selected="true"] .pick-size { color: rgb(var(--fg) / 0.75); }
   .pick-empty { padding: 10px 6px; color: rgb(var(--fg) / 0.62); font-size: 12px; line-height: 16px; }
-  .pick-hint { color: rgb(var(--fg) / 0.5); font-size: 11px; line-height: 15px; text-wrap: pretty; }
+  .pick-hint { color: var(--ink-quiet); font-size: 11px; line-height: 15px; text-wrap: pretty; }
   .pick-actions { display: flex; align-items: center; gap: 6px; }
   .pick-gap { flex: 1 1 auto; }
   /* During a call the chooser is the screen icon's compact list (widget-picker.js renderCallList): a heading, the
@@ -559,7 +559,7 @@
   /* The connect card: numbered steps, its line beside Not now, and the plans' small print. */
   .su-n { font-size: 12px; font-weight: 650; color: rgb(var(--fg) / 0.74); }
   .su-perm.ok .su-n { color: var(--ok); }
-  .su-fine { font-size: 11px; line-height: 15px; color: rgb(var(--fg) / 0.5); }
+  .su-fine { font-size: 11px; line-height: 15px; color: var(--ink-quiet); }
   .setup .su-fine button.btn.quiet { height: 24px; padding: 0 8px; font-size: 11px; font-weight: 600; background: var(--well); color: var(--ink); }
   .su-info { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; color: rgb(var(--fg) / 0.5); vertical-align: -3px; cursor: help; }
   .su-info svg { width: 15px; height: 15px; position: relative; left: var(--snap-x, 0px); top: var(--snap-y, 0px); }
@@ -787,7 +787,7 @@
      speaks now, each one's share of the talking, a pencil on hover to rename in place. */
   .ppl-panel { display: flex; flex-direction: column; }
   .pp-head { display: flex; align-items: baseline; justify-content: space-between; padding: 4px 8px 6px; font-size: 12.5px; font-weight: 720; }
-  .pp-head small { color: rgb(var(--fg) / 0.45); font-size: 11.5px; font-weight: 480; }
+  .pp-head small { color: var(--ink-quiet); font-size: 11.5px; font-weight: 480; }
   .pp { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 6px 6px 8px; border-radius: 9px; }
   .pp:hover { background: rgb(var(--fg) / 0.06); }
   .pp-av { position: relative; flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #1c1c20; font-size: 12px; font-weight: 720; background: #a3a3ae; }
@@ -800,8 +800,8 @@
   .pp-who { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; line-height: 1.25; }
   .pp-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
   .pp-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pp-live { flex: none; font-size: 10px; font-weight: 720; letter-spacing: 0.04em; text-transform: uppercase; color: #7fd48a; }
-  .pp-sub { color: rgb(var(--fg) / 0.45); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pp-live { flex: none; font-size: 10px; font-weight: 720; letter-spacing: 0.04em; text-transform: uppercase; color: var(--speaking-ink); }
+  .pp-sub { color: var(--ink-quiet); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pp-share { flex: none; width: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 11.5px; color: rgb(var(--fg) / 0.6); font-variant-numeric: tabular-nums; }
   .pp-bar { display: block; width: 64px; height: 4px; border-radius: 2px; background: rgb(var(--fg) / 0.1); overflow: hidden; }
   .pp-bar i { display: block; height: 100%; border-radius: 2px; }
@@ -810,12 +810,12 @@
   .pp:hover .pp-pen:not(:disabled), .pp-pen.is-hover:not(:disabled) { color: rgb(var(--fg) / 0.85); background: rgb(var(--fg) / 0.08); }
   .pp-pen svg { width: 13px; height: 13px; position: relative; left: var(--snap-x, 0px); top: var(--snap-y, 0px); }
   .pp-input { flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--you); background: rgba(0, 0, 0, 0.25); color: var(--ink); font: 480 13px var(--font); outline: none; }
-  .pp-hint { flex: none; font-size: 11px; color: rgb(var(--fg) / 0.4); padding-right: 4px; }
-  .pp-foot { padding: 4px 8px 2px; color: rgb(var(--fg) / 0.4); font-size: 11.5px; }
-  .more .mh { padding: 7px 10px 3px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--fg) / 0.42); }
+  .pp-hint { flex: none; font-size: 11px; color: var(--ink-quiet); padding-right: 4px; }
+  .pp-foot { padding: 4px 8px 2px; color: var(--ink-quiet); font-size: 11.5px; }
+  .more .mh { padding: 7px 10px 3px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-quiet); }
   /* The coach button's list of tips (widget-options.js): each tip's time, its words, and a small dot until it is seen. */
   .more .mi.tli { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 6px; align-items: start; min-height: 0; padding: 6px 10px; font: 560 12.5px/17px var(--font); white-space: normal; overflow-wrap: anywhere; }
-  .more .mi.tli .tlt { color: rgb(var(--fg) / 0.42); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .more .mi.tli .tlt { color: var(--ink-quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
   .more .mi.tli .ok { color: var(--ok); font-weight: 700; white-space: nowrap; }
   .more .mi.tli.unseen { padding-right: 22px; }
   .more .mi.tli.unseen::after { content: ""; position: absolute; right: 10px; top: 11px; width: 6px; height: 6px; border-radius: 50%; background: var(--coach); }

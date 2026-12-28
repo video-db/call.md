@@ -701,7 +701,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done', 'education-skip'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done', 'education-skip', 'signin'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -1035,6 +1035,48 @@ test('the recording clock is never a live region; only Recording and Paused are 
 });
 
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+
+test('signed out, Connect offers the same sign-in as Settings beside its line', async () => {
+  const sent = [];
+  const app = mountListApp({ calls: [], account: { signedIn: false }, recording: { active: false, status: 'idle', elapsedSec: 0 } }, (msg) => { sent.push(msg.type); return { ok: true }; });
+  await settle();
+  await app.byId.get('nav-connect').click();
+  await settle();
+  const lede = app.doc.querySelector('.connect .lede');
+  const signIn = lede && lede.querySelector('button');
+  assert.ok(signIn, 'a Sign in button beside the line');
+  assert.equal(signIn.textContent, 'Sign in');
+  await signIn.click();
+  await settle();
+  assert.deepEqual(sent.filter((t) => t === 'signin'), ['signin']);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /case 'signin':[^\n]*\n\s*startSignIn\(\{ from: 'app' \}\);/, 'main starts the same browser sign-in');
+});
+
+test('signed in, Connect has no Sign in button', async () => {
+  const app = mountListApp({ calls: [], account: { signedIn: true, email: 'qa@example.com' }, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.byId.get('nav-connect').click();
+  await settle();
+  assert.ok(!app.doc.querySelectorAll('.connect .lede button').some((b) => b.textContent === 'Sign in'), 'its ⓘ stays, with no Sign in');
+});
+
+test('What\'s new names each See it after its row for screen readers, and the visible words stay', async () => {
+  const E = require('../lib/education');
+  const content = E.loadContent('2.3.0');
+  const items = E.highlightsFor(content, { platform: 'darwin', signedIn: true });
+  const app = mountListApp({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, whatsNew: { version: '2.3.0', items, notes: [], changelog: [] } });
+  await settle();
+  await app.byId.get('nav-help').click();
+  await app.byId.get('help-whats-new').click();
+  await settle();
+  const buttons = app.doc.querySelectorAll('.wn-see-it');
+  assert.equal(buttons.length, items.length);
+  buttons.forEach((b, i) => {
+    assert.equal(b.textContent, 'See it');
+    assert.equal(b.getAttribute('aria-label'), `See it: ${items[i].title}`);
+  });
+});
 
 test('a menu choice that does not move the focus returns it to the row ⋮', async () => {
   const ready = { id: 'r1', title: 'Ready call', startedAt: Date.now() - 2000, durationSec: 120, state: 'ready', hasPage: true, people: [], app: 'Zoom' };

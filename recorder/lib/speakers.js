@@ -251,12 +251,19 @@ function myNamesFrom(email) {
   return parts.length ? [parts.join(' ')] : [];
 }
 
+/** Everybody a finished call names, for its row in the Calls list: the voices heard, then who was invited. */
+function everybody(info, events) {
+  const invited = (Array.isArray(info.attendees) ? info.attendees : []).map(a => (typeof a === 'string' ? a : a && (a.name || a.email)));
+  return [...new Set([...view(fromEvents(events)).map(p => p.label), ...invited.filter(Boolean)])];
+}
+
 module.exports = {
   NAME_MODEL,
   NAME_EVERY_MS,
   NAME_MAX_ASKS,
   NAME_TIMEOUT_MS,
   create,
+  everybody,
   keyOf,
   letterOf,
   see,

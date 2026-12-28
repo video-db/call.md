@@ -65,14 +65,13 @@ async function callRow(dataDir, id) {
     const exp = info.export || {};
     const startedAt = Date.parse(info.started_at);
     const ms = Date.parse(info.ended_at) - startedAt;
-    const named = speakers.view(speakers.fromEvents(await readLinesAsync(eventsFile))).map(p => p.label);
     row = {
       ...(hasPage(info) && { hasPage: true }),
       id, title: typeof info.title === 'string' ? info.title : 'Meeting',
       startedAt: Number.isFinite(startedAt) ? startedAt : null,
       durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : Number.isFinite(ms) && ms >= 0 ? ms / 1000 : null,
       state: exp.status === 'ready' ? 'ready' : exp.status === 'failed' ? 'failed' : exp.status === 'pending' || info.status === 'processing' ? 'processing' : 'none',
-      people: [...new Set([...named, ...(Array.isArray(info.attendees) ? info.attendees : []).map(a => typeof a === 'string' ? a : a && (a.name || a.email)).filter(Boolean)])],
+      people: speakers.everybody(info, await readLinesAsync(eventsFile)),
       app: info.screen && info.screen.app || null,
       // The number beside Processing, already decided (lib/progress-display.js): null unless this run is sending it.
       percent: exp.status === 'pending' ? shownPercent(exp.delivery, { saved: true }) : null,

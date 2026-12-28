@@ -108,11 +108,14 @@ test('a recording that was sent as a file: its session names the video, and noth
 });
 
 test('the page fails: the row says so, and only Try again or the network goes on', async t => {
-  const x = await ready(t);
+  const x = await ready(t, { info: { shared_page: { id: 'page-1' }, attendees: ['Sam', { email: 'priya@example.com' }] } });
+  const was = await x.row();
   x.db.answers.page = () => new Response(null, { status: 503 });
   assert.deepEqual(await x.remove(), { ok: false, accepted: true });
   const row = await x.row();
   assert.deepEqual([row.deletion, row.title, row.hasPage], ['page', 'alpha', undefined]);
+  assert.deepEqual(row.people, ['Sam', 'priya@example.com']);
+  for (const name of ['people', 'startedAt', 'durationSec', 'app', 'deletes']) assert.deepEqual(row[name], was[name], name + ' stays as it was');
   const detail = x.rec.deletes.detail(A);
   assert.equal(detail.readOnly, true);
   assert.ok(detail.segments.length || detail.transcript);

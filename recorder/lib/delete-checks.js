@@ -28,6 +28,8 @@ const { stat, realPath, readText } = require('./file-id');
 const { look, lasting, refused } = require('./delete-files');
 const { madeFor, whatIs } = require('./delete-media');
 const { renameOwed } = require('./call-attempts');
+const { everybody } = require('./speakers');
+const { readJsonLines } = require('./store');
 
 /** The mark a call gets from the profile that records it, or null when this profile can't be told from another one. */
 function ownMark() {
@@ -171,7 +173,8 @@ function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
     collection: given(info.collection_id), owner, confirm, page: given(info.shared_page?.id),
     assets: made.assets, jobs: made.jobs, file: made.file, files, left,
     row: { title: typeof info.title === 'string' ? info.title : 'Meeting', startedAt: Date.parse(info.started_at) || null,
-      durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app), what: whatIs(info) },
+      durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app), what: whatIs(info),
+      people: everybody(info, readJsonLines(path.join(c.dir, 'events.jsonl'))) },
   };
 }
 

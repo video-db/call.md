@@ -672,3 +672,132 @@ test('a request without an answer is logged by its status or code only', async (
   const { msg, level, ...rest } = ctx.logs.find((l) => l.msg === 'a request about a recording got no answer');
   assert.deepEqual([level, rest], ['warn', { meetingId: id, status: null, code: 'ECONNRESET' }]);
 });
+
+// ---- a call that failed on its streams, whose file is still on this computer
+
+const NONE = [{ rtstream_id: 'rts-mic', side: 'me', state: 'none' }, { rtstream_id: 'rts-sys', side: 'them', state: 'none' }];
+const PENDING = [{ rtstream_id: 'rts-mic', side: 'me', state: 'pending' }];
+const failed = (exp, info = {}) => ({ exp: { status: 'failed', stage: undefined, since: undefined, tracks: undefined, at: new Date().toISOString(), ...exp }, info: { status: 'complete', ...info } });
+const SILENT = failed({ reason: 'no_audio', source: 'mix', tracks: NONE });
+const LATE = failed({ reason: 'timeout', source: 'mix', resume: { status: 'pending', stage: 'exporting', since: 1, tracks: PENDING } });
+const failures = (dir) => store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.t === 'export_failed').length;
+
+for (const [what, made] of [['had no sound', SILENT], ['ran out of time', LATE], ['ran out of time waiting for VideoDB\'s own export', failed({ reason: 'timeout' })]]) {
+  test(`a call that failed because its streams ${what} is sent from its file after a launch, once`, async (t) => {
+    const ctx = setup(t);
+    const { dir } = stuck(ctx, made);
+    ctx.rec.resumeExportPolls();
+    await until(() => relays().length === 1, 1000, 'the token');
+    assert.deepEqual([infoOf(dir).status, infoOf(dir).capture_local, infoOf(dir).export.status, infoOf(dir).export.stage], ['processing', true, 'pending', 'delivering']);
+    client().delivered({ sessionId: 'cap-old', videoId: 'm-old' });
+    await until(() => infoOf(dir).export.status === 'ready');
+    await tick(100);
+    assert.deepEqual([infoOf(dir).status, infoOf(dir).export.video_id, infoOf(dir).export.source, exported(dir).length, relays()], ['complete', 'm-old', 'file', 1, ['live-old']]);
+    assert.deepEqual([ctx.state.renders.length, ctx.state.uploads.length], [0, 0], 'nothing is made from the streams');
+  });
+}
+
+test('a failed call is taken up when another recording\'s capture process names its file', async (t) => {
+  const ctx = setup(t);
+  const { dir } = stuck(ctx, SILENT);
+  const { c } = await record(ctx);
+  await until(() => relays().includes('live-old'), 1000, 'the token for the old call');
+  c.delivered({ sessionId: 'cap-old', videoId: 'm-old' });
+  await until(() => infoOf(dir).export.video_id === 'm-old');
+  assert.equal(ctx.rec.status, 'recording');
+});
+
+for (const [what, made] of [
+  ['there is no file', { noFile: true }],
+  ['its file failed for good', { file: { stage: 'failed', retryable: false } }],
+  ['its file was lost', { file: { stage: 'failed', durationSeconds: null } }],
+  ['its file is still being closed', { file: { stage: 'finalizing', durationSeconds: null } }],
+  ['it belongs to another account', OTHER],
+]) {
+  test(`a failed call stays exactly as it is when ${what}`, async (t) => {
+    const ctx = setup(t, { sending: { finishWaitMs: 100 } });
+    const { dir } = stuck(ctx, { ...SILENT, ...(made === OTHER ? { info: { ...SILENT.info, ...OTHER } } : made) });
+    const before = infoOf(dir);
+    ctx.rec.resumeExportPolls();
+    await until(() => ctx.rec.delivery.jobs.size === 1);
+    await until(() => !ctx.rec.delivery.jobs.size, 2000, 'the asking to end');
+    assert.deepEqual([infoOf(dir), relays(), failures(dir), waitingLines(ctx)], [before, [], 0, []]);
+  });
+}
+
+test('a failed call whose file closes while it is asked about is taken up then', async (t) => {
+  const ctx = setup(t, { sending: { finishWaitMs: 2000 } });
+  const { dir } = stuck(ctx, { ...SILENT, file: { stage: 'finalizing', durationSeconds: null } });
+  ctx.rec.resumeExportPolls();
+  await until(() => client()?.calls.some((x) => x[1] === 'listLocalRecordings'), 1000, 'the list');
+  await tick(60);
+  assert.equal(infoOf(dir).export.status, 'failed');
+  Object.assign(FakeCaptureClient.files[0], { stage: 'awaiting_token', durationSeconds: 10.2 });
+  await until(() => relays().length === 1, 1000, 'the token');
+  assert.equal(infoOf(dir).export.stage, 'delivering');
+});
+
+const resume = (exp) => failed({ reason: 'timeout', source: 'mix', resume: { status: 'pending', stage: 'exporting', since: 1, tracks: PENDING, ...exp } });
+for (const [what, made] of [
+  ['an export job may still answer', resume({ tracks: [{ ...PENDING[0], job_url: JOB }] })],
+  ['a track was exported', resume({ tracks: [{ ...PENDING[0], state: 'ready', asset_id: 'a-1', duration: 10 }] })],
+  ['the mix may still render', resume({ stage: 'mixing', render: { job_url: JOB, started_at: Date.now() } })],
+  ['a video exists', failed({ reason: 'timeout', source: 'mix', video_id: 'm-1' })],
+  ['its exported sound is in the account', failed({ reason: 'no_audio', source: 'mix', tracks: [{ ...PENDING[0], state: 'ready', asset_id: 'a-1', duration: 10 }] })],
+  ['an earlier version kept no word of its mix', failed({ reason: 'timeout', source: 'mix' })],
+  ['the mix failed', failed({ reason: 'mix_failed', source: 'mix', tracks: NONE })],
+  ['its file was given up', failed({ reason: 'delivery_failed', source: 'file' })],
+]) {
+  test(`a failed call is not taken up when ${what}: it can't get two recordings`, async (t) => {
+    const ctx = setup(t);
+    const { dir } = stuck(ctx, made);
+    const before = infoOf(dir);
+    assert.equal(ctx.rec.claimFile('cap-old'), false);
+    assert.deepEqual(infoOf(dir), before);
+  });
+}
+
+test('a failed call from more than seven days ago is not asked about at a launch', async (t) => {
+  const ctx = setup(t);
+  const old = Date.now() - 8 * 86_400_000;
+  stuck(ctx, { ...SILENT, info: { ...SILENT.info, started_at: new Date(old).toISOString(), ended_at: new Date(old + 10_000).toISOString() } });
+  ctx.rec.resumeExportPolls();
+  await tick(60);
+  assert.deepEqual([ctx.rec.delivery.jobs.size, FakeCaptureClient.instances.length], [0, 0]);
+});
+
+test('while a failed call is asked about, Record, Quit and an update wait for nothing', async (t) => {
+  const ctx = setup(t);
+  stuck(ctx, { ...SILENT, noFile: true });
+  ctx.rec.resumeExportPolls();
+  await until(() => ctx.rec.delivery.jobs.size === 1);
+  assert.deepEqual([ctx.rec.delivery.busy(), ctx.rec.snapshot().sending, ctx.rec.fileUnlisted(), ctx.rec.startable(), ctx.rec.holdsUpdate('quit'), ctx.rec.holdsUpdate('restart')], [false, null, false, true, [], []]);
+});
+
+test('a failed call that was taken up goes on after another launch: one recording', async (t) => {
+  const first = setup(t);
+  const { dir } = stuck(first, SILENT);
+  first.rec.resumeExportPolls();
+  await until(() => infoOf(dir).export.stage === 'delivering');
+  await first.rec.shutdown();
+  const ctx = setup(t, { dataDir: first.dataDir, keepCapture: true });
+  ctx.rec.resumeExportPolls();
+  await until(() => client().calls.some((x) => x[1] === 'relayRecording'), 1000, 'the token');
+  client().delivered({ sessionId: 'cap-old', videoId: 'm-old' });
+  await until(() => infoOf(dir).export.status === 'ready');
+  await tick(60);
+  assert.deepEqual([infoOf(dir).export.video_id, exported(dir).length], ['m-old', 1]);
+});
+
+test('a failed call opened while its file is found gets one recording', async (t) => {
+  const ctx = setup(t);
+  const { id, dir } = stuck(ctx, LATE);
+  ctx.rec.resumeExportPolls();
+  const opened = ctx.rec.recheckExport(id);
+  await until(() => relays().length === 1, 2000, 'the token');
+  await opened;
+  client().delivered({ sessionId: 'cap-old', videoId: 'm-old' });
+  await until(() => infoOf(dir).export.status === 'ready');
+  await tick(100);
+  assert.deepEqual([infoOf(dir).export.video_id, infoOf(dir).export.source, exported(dir).length, ctx.state.renders.length], ['m-old', 'file', 1, 0]);
+});

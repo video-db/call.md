@@ -110,6 +110,9 @@ function resultOf(result) {
   return { video_id: videoId, player_url: str(r.playerUrl) || str(r.player_url), stream_url: str(r.streamUrl) || str(r.stream_url) };
 }
 
+/** A closed file that is with VideoDB, or that the capture program still sends. */
+const canGo = (e) => (e.stage === 'complete' ? Boolean(resultOf(e.result)) : !isOpen(e) && num(e.durationSeconds) !== null && !(e.stage === 'failed' && e.retryable === false));
+
 class Delivery {
   /**
    * deps:
@@ -1001,7 +1004,7 @@ class Delivery {
     for (const [sessionId, listed] of bySession) {
       const job = this.jobs.get(sessionId);
       if (!job || job.terminal) continue;
-      const found = this.found(sessionId);
+      const found = this.found(sessionId, listed);
       if (job.asked) {
         if (found === false) this.drop(sessionId); // its recording comes another way
         continue;
@@ -1116,12 +1119,15 @@ class Delivery {
     return list;
   }
 
-  /** There is a file for this session: the capture program named it. No list without it counts against that any more. */
-  found(sessionId) {
+  /**
+   * There is a file for this session: the capture program named it. No list without it counts against that any more.
+   * files: what the list says of them; without it, the capture program just asked to send one.
+   */
+  found(sessionId, files = null) {
     const job = this.jobs.get(sessionId);
     if (job) job.unsure = false;
     if (!job?.marked && this.d.canSend(sessionId)) return true;
-    const claimed = this.d.claim ? this.d.claim(sessionId) : null;
+    const claimed = this.d.claim ? this.d.claim(sessionId, !files || files.some(canGo) ? 'ready' : files.some(isOpen) ? 'open' : 'lost') : null;
     if (claimed && job) job.marked = job.asked = false;
     return claimed;
   }

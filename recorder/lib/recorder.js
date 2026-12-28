@@ -591,6 +591,17 @@ function unfinished(state) {
   return !state || state.status === 'pending' || (state.status === 'failed' && state.reason === 'interrupted');
 }
 
+/** Whether a recording was made, or is being made, from the call's streams at VideoDB. */
+const madeFromStreams = (exp) => Boolean(exp && (exp.video_id || (exp.stage && exp.stage !== 'exporting') || exp.render || exp.result ||
+  (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')));
+
+/**
+ * A call that failed on its streams alone: they had no sound, or did not come in time. A mix that ran out of time in an
+ * earlier version left no word of what it had asked VideoDB for (no resume), so that one is not known to be alone.
+ */
+const streamsGaveUp = (exp) => exp?.status === 'failed' && exp.source !== 'file' &&
+  (exp.reason === 'no_audio' || (exp.reason === 'timeout' && (exp.source !== 'mix' || Boolean(exp.resume))));
+
 class Recorder {
   /**
    * deps: dataDir, sdk, CaptureClient, auth, getSettings, patchSettings, log,
@@ -674,7 +685,7 @@ class Recorder {
       log: deps.log,
       canSend: sessionId => this.ownsDelivery(sessionId),
       mayClaim: sessionId => this.mayClaimFile(sessionId),
-      claim: sessionId => this.claimFile(sessionId),
+      claim: (sessionId, file) => this.claimFile(sessionId, file),
       answering: sessionId => ['request_running', 'answer_saved'].includes(this.fileClaim(sessionId)),
       onLeft: (sessionId, reason) => this.leftWaiting(sessionId, reason),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
@@ -5994,6 +6005,7 @@ class Recorder {
   /**
    * Whether a call that waits for VideoDB's streams may wait for its file instead: the capture program has one for its
    * session, and nothing was made from the streams yet, so the call can't get two recordings. Null: not known now.
+   * The same for a call that gave up on the streams: they had no sound, or never came (streamsGaveUp).
    */
   mayClaimFile(sessionId, key) {
     const claim = this.fileClaim(sessionId, key);
@@ -6008,9 +6020,8 @@ class Recorder {
     if (info === store.READ_BUSY) return 'details_busy';
     if (info?.status === 'recording' || info?.capture_local) return 'has_file';
     const exp = info?.export;
-    if (info?.capture_session_id !== sessionId || exp?.status !== 'pending' || exp.video_id ||
-      (exp.stage && exp.stage !== 'exporting') || exp.render || exp.result || !mediaOwner(info) ||
-      (exp.tracks || []).some((t) => t.job_url || t.asset_id || t.state === 'ready')) return 'no';
+    if (info?.capture_session_id !== sessionId || !(exp?.status === 'pending' || streamsGaveUp(exp)) || !mediaOwner(info) ||
+      madeFromStreams(exp) || madeFromStreams(exp.resume)) return 'no';
     if (mediaOwner(info) !== this.pages.owner(key)) return 'other_account';
     if (!Object.hasOwn(info, 'media_pending')) return 'yes';
     // A request to VideoDB began: its answer comes first, while it runs in this process or once it is saved. Otherwise no
@@ -6024,12 +6035,16 @@ class Recorder {
     const id = this.folderOfSession(sessionId);
     const claim = reason || this.fileClaim(sessionId);
     if (!id || claim === 'no' || claim === 'has_file' || this.toldWaiting.has(id)) return;
+    if (this.exportNow(id)?.status === 'failed') return; // it waits for nothing
     this.toldWaiting.add(id);
     this.log('info', 'a call goes on waiting for its recording', { meetingId: id, reason: claim === 'yes' ? 'no_list' : claim });
   }
 
-  /** The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile. */
-  claimFile(sessionId) {
+  /**
+   * The capture program named a file for this session: the call waits for it from now on. Answers like mayClaimFile.
+   * file: 'ready' (closed, and it can be sent), 'open' or 'lost'. A call that already failed is taken up only for a ready one.
+   */
+  claimFile(sessionId, file = 'ready') {
     const m = this.m;
     if (m?.captureSessionId === sessionId && !m.infoSaved) {
       if (m.info) delete m.info.capture_unsure; // Stop saves it
@@ -6040,22 +6055,25 @@ class Recorder {
     const may = this.mayClaimFile(sessionId);
     if (!may) return may;
     const id = this.folderOfSession(sessionId);
-    const file = this.pages.file(id);
-    const info = store.readInfo(file);
+    const infoFile = this.pages.file(id);
+    const info = store.readInfo(infoFile);
     if (!info || info === store.READ_BUSY) return null;
+    const failed = info.export?.status === 'failed';
+    if (failed && file !== 'ready') return file === 'open' ? null : false;
     // One write: an answer that still comes finds another state of the call, and is refused.
     const unknown = Object.hasOwn(info, 'media_pending') || unknownMedia(info.export);
     delete info.media_pending;
     info.capture_local = true;
-    info.export = this.deliveringRecord(sessionId, Number(info.export.since) || Date.parse(info.ended_at) || Date.now(), 'waiting');
+    info.export = this.deliveringRecord(sessionId, (!failed && (Number(info.export.since) || Date.parse(info.ended_at))) || Date.now(), 'waiting');
+    if (failed && info.status === 'complete') info.status = 'processing';
     if (unknown) info.export.media_unknown = true; // that request may have left something in the account
     try {
-      store.writeJson(file, info, store.FILE_MODE, { tries: 1 });
+      store.writeJson(infoFile, info, store.FILE_MODE, { tries: 1 });
     } catch (error) {
       this.log('warn', 'could not take up a recording file', { meetingId: id, error: String(error.code || error) });
       return null;
     }
-    this.log('info', 'a recording file was found for a call that waited without one', { meetingId: id });
+    this.log('info', failed ? 'a recording file was found for a call that failed without one' : 'a recording file was found for a call that waited without one', { meetingId: id });
     this.indexRecording(id, info);
     this.rerenderReview(id);
     this.pollExport(id);
@@ -6976,11 +6994,14 @@ class Recorder {
       }
       return;
     }
+    const ask = () => {
+      if (recent && !info.capture_local && this.mayClaimFile(info.capture_session_id) !== false) this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
+    };
     if (retryRepair || info.export?.status === 'pending') {
       // Only the capture journal can tell us if an old local file still exists.
       if (!retryRepair && info.capture_local && info.capture_session_id && !info.export.video_id) this.deliveryStep(id, info);
       // Its capture program may have had a file it could not list when the call began.
-      else if (!retryRepair && recent && !info.capture_local && this.mayClaimFile(info.capture_session_id) !== false) this.delivery.expect(info.capture_session_id, { unsure: true, asked: true });
+      else if (!retryRepair) ask();
       // The first poll owns every retry. A failed repair must never enable a new mix.
       this.pollExport(id, { mix });
     } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
@@ -6991,8 +7012,9 @@ class Recorder {
       this.indexRecording(id, info);
       this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
       this.rerenderReview(id);
+      ask();
       this.pollExport(id);
-    }
+    } else if (info.export?.status === 'failed') ask(); // it stays as it is unless there is a file to send
     // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
     if (index >= 30) return; // preserve the previous limit for non-recording recovery
     const saving = recent && this.saveRecord(id) && pinWriting(this, id, info);

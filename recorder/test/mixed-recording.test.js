@@ -669,6 +669,18 @@ test('VideoDB not reachable, or out of credits: asked again, and not counted as 
   await ctx.rec.shutdown();
 });
 
+test("a plan's limit that refuses a step is in the log, once for each kind", async () => {
+  const ctx = setup();
+  const refused = (code, data) => Object.assign(new Error('Add credits'), { code, data: { error_code: code, message: 'Add credits', data } });
+  for (let n = 0; n < 3; n += 1) {
+    assert.equal(ctx.rec.guardCredit(refused('usage_limit_reached', { action: 'clip_edit', limit: 5 })), true);
+    assert.equal(ctx.rec.guardCredit(refused('feature_requires_pro', { feature: 'download' })), true);
+  }
+  const said = ctx.logs.filter((l) => /plan's limit/.test(l.msg)).map((l) => [l.action, l.limit]);
+  assert.deepEqual(said, [['clip_edit', 5], [null, null]]);
+  await ctx.rec.shutdown();
+});
+
 test('saving is followed for a limited time, then given up (VID-11)', async () => {
   const ctx = setup({ sdkOverrides: { ...BOTH_READY, downloadResult: 'processing' }, timing: { saveVideoWaitMs: 60 } });
   const mt = await mixed(ctx);

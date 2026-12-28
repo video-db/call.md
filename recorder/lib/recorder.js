@@ -663,6 +663,7 @@ class Recorder {
     this.summaryJobs = new Map();
     this.storedReads = new Map(); // calls whose stored lines are being read after Stop (readStoredLines)
     this.storedTried = new Set(); // calls whose stored lines could not be read in this launch
+    this.planLimits = new Set(); // what the plan's limit refused in this launch, for the log (guardCredit)
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
@@ -7276,6 +7277,11 @@ class Recorder {
   guardCredit(error) {
     const blocked = credits.asInsufficientCredit(error, this.billingUrl());
     if (!blocked) return false;
+    const { plan } = blocked;
+    if (plan && !this.planLimits.has(plan.action)) { // once: a step that waits asks again and again
+      this.planLimits.add(plan.action);
+      this.log('info', "VideoDB refused a step: the plan's limit", { action: plan.action, limit: plan.limit });
+    }
     this.blockAccount(blocked);
     return true;
   }

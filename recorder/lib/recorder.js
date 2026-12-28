@@ -5668,7 +5668,9 @@ class Recorder {
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
-      if (this.guardCredit(error) || unreachable(error)) return 'pending';
+      const blocked = this.guardCredit(error);
+      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // no wait changes the plan's answer
+      if (blocked || unreachable(error)) return 'pending';
       if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
       this.log('warn', 'saving the recording as a video failed', { meetingId, attempt: tries, stage: save.stage || 'start', error: String(error) });

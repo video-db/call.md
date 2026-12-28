@@ -11,6 +11,7 @@ const { CallWrites } = require('../lib/call-writes');
 const F = require('../lib/call-files');
 const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
+const D = require('../lib/app-data');
 const { folders, record, jobOf, finishing } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta', C = '2026-01-01-1014-gamma';
@@ -384,6 +385,22 @@ function abandon(call) {
   const died = spawnSync(process.execPath, ['-e', "require('../lib/meeting-lock').learn().then(() => process.stdout.write(require('../lib/meeting-lock').token()))"], { cwd: __dirname, encoding: 'utf8' });
   fs.writeFileSync(file, JSON.stringify({ ...claim, owner: died.stdout }));
 }
+
+test('Action items ticked while the thread works on their call are all saved, in the order of the clicks', async t => {
+  const { writes, data } = await app(t, { fakes: { slow: 5 } });
+  const call = record(A);
+  await writes.run('finish', finishing(call));
+  fs.writeFileSync(call.file('summary.json'), JSON.stringify({ status: 'ready', summary: { actionItems: ['one', 'two', 'three'].map(text => ({ text })) } }));
+  const opening = writes.run('review', { ...call.job, options: {} });
+  await until(() => writes.current?.name === 'review');
+  await soon(30); // it has the call's lock by now
+  const tick = (item, done) => D.setTick(data, A, item, done, (...step) => writes.run(...step));
+  const answers = await Promise.all([tick('one', true), tick('two', true), tick('three', true), tick('one', false)]);
+  assert.deepEqual(answers, answers.map(() => ({ ok: true })));
+  await opening;
+  assert.deepEqual(JSON.parse(fs.readFileSync(call.file('actions.json'), 'utf8')), { done: ['two', 'three'] });
+  assert.deepEqual(await tick('four', true), { ok: false, message: 'This action item is no longer in the summary.' });
+});
 
 test('An update waits for this launch\'s own call that cannot be saved, not for an old one that the disk or its record refuses', async t => {
   const { writes, flags } = await app(t, { fakes: { hold: ['info.json'] } });

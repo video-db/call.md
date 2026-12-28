@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const P = require('../lib/paths');
 const D = require('../lib/app-data');
+const { CallWrites } = require('../lib/call-writes');
 const { summaryBodyHash } = require('../lib/summary-ai');
 const { holdReads } = require('./held-file');
 const root = P.meetingsRoot();
@@ -62,22 +63,24 @@ test('Copy summary copies summary.md as Markdown without its export line, and no
   fs.rmSync(file);
   assert.equal(D.summaryMarkdown('', id), null);
 });
-test('action item ticks are kept in the call’s folder, only for items of its own summary', () => {
+const writes = new CallWrites({ dataDir: '', log() {}, inline: true });
+const setTick = (...click) => D.setTick(...click, (name, job) => writes.run(name, job, { waitMs: 100 }));
+test('action item ticks are kept in the call’s folder, only for items of its own summary', async () => {
   const markdown = '# Call\n\n## Overview\nShip it.\n';
   fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
   const items = [{ text: 'Dan sends the deck', at: 3 }, { text: 'Priya books the room', at: 9 }];
   fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ status: 'ready', markdown_hash: summaryBodyHash(markdown), summary: { overview: [{ text: 'Ship it.', at: 1 }], actionItems: items } }));
   const file = path.join(dir, 'actions.json');
   assert.deepEqual(D.callDetail('', id).ticks, []);
-  assert.deepEqual(D.setTick('', id, 'Dan sends the deck', true), { ok: true });
+  assert.deepEqual(await setTick('', id, 'Dan sends the deck', true), { ok: true });
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { done: ['Dan sends the deck'] });
   assert.deepEqual(D.callDetail('', id).ticks, ['Dan sends the deck'], 'the page reads it back');
-  D.setTick('', id, 'Priya books the room', true);
-  D.setTick('', id, 'Dan sends the deck', false);
+  await setTick('', id, 'Priya books the room', true);
+  await setTick('', id, 'Dan sends the deck', false);
   assert.deepEqual(D.callDetail('', id).ticks, ['Priya books the room']);
   // Only a real item of this call, with a real yes or no; never another folder.
-  assert.equal(D.setTick('', id, 'Not in the summary', true).ok, false);
-  for (const [call, item, done] of [[id, 42, true], [id, 'Priya books the room', 'yes'], ['../secrets', 'Priya books the room', true], [null, 'x', true]]) assert.equal(D.setTick('', call, item, done).ok, false);
+  assert.equal((await setTick('', id, 'Not in the summary', true)).ok, false);
+  for (const [call, item, done] of [[id, 42, true], [id, 'Priya books the room', 'yes'], ['../secrets', 'Priya books the room', true], [null, 'x', true]]) assert.equal((await setTick('', call, item, done)).ok, false);
   // A summary written again keeps ticks only for the items it still has; a hand-edited one has none.
   fs.writeFileSync(file, JSON.stringify({ done: ['Priya books the room', 'An item from before', 7] }));
   assert.deepEqual(D.callDetail('', id).ticks, ['Priya books the room']);
@@ -85,7 +88,7 @@ test('action item ticks are kept in the call’s folder, only for items of its o
   assert.deepEqual(D.callDetail('', id).ticks, []);
   fs.rmSync(file); fs.rmSync(path.join(dir, 'summary.md')); fs.rmSync(path.join(dir, 'summary.json'));
 });
-test('a tick never erases the others while another program holds the file', (t) => {
+test('a tick never erases the others while another program holds the file', async (t) => {
   const markdown = '# Call\n\n## Overview\nShip it.\n';
   const texts = ['one', 'two', 'three'];
   fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
@@ -97,17 +100,17 @@ test('a tick never erases the others while another program holds the file', (t) 
   assert.deepEqual(D.callDetail('', id).ticks, ['one', 'two']);
   // Held for a moment: it is read again, and all are kept.
   let hold = holdReads(t, file, { times: 2 });
-  assert.deepEqual(D.setTick('', id, 'three', true), { ok: true });
+  assert.deepEqual(await setTick('', id, 'three', true), { ok: true });
   assert.equal(hold.refused(), 2);
   assert.deepEqual(saved(), ['one', 'two', 'three']);
   // Held longer: not saved, said so, and the file is as it was. Unticking too.
   const before = read(file, 'utf8');
   hold = holdReads(t, file, { code: 'UNKNOWN' }); // as Windows says at times
-  assert.deepEqual(D.setTick('', id, 'three', false), { ok: false });
+  assert.deepEqual(await setTick('', id, 'three', false), { ok: false });
   assert.equal(hold.refused(), 1, 'an error that repeating rarely mends: said at once');
   hold.release();
   hold = holdReads(t, file);
-  assert.deepEqual(D.setTick('', id, 'three', false), { ok: false });
+  assert.deepEqual(await setTick('', id, 'three', false), { ok: false });
   assert.equal(read(file, 'utf8'), before);
   // The page keeps the ticks it last showed, and reads the file again once it is free, though it hasn't changed.
   assert.deepEqual(D.callDetail('', id).ticks, ['one', 'two']);
@@ -115,11 +118,11 @@ test('a tick never erases the others while another program holds the file', (t) 
   assert.deepEqual(D.callDetail('', id).ticks, ['one', 'two', 'three']);
   // A held summary isn't one without that item.
   hold = holdReads(t, path.join(dir, 'summary.json'));
-  assert.deepEqual(D.setTick('', id, 'one', false), { ok: false });
+  assert.deepEqual(await setTick('', id, 'one', false), { ok: false });
   hold.release();
   // A damaged file still counts as none ticked.
   fs.writeFileSync(file, '{"done": ["on');
-  assert.deepEqual(D.setTick('', id, 'two', true), { ok: true });
+  assert.deepEqual(await setTick('', id, 'two', true), { ok: true });
   assert.deepEqual(saved(), ['two']);
   for (const name of ['actions.json', 'summary.md', 'summary.json']) fs.rmSync(path.join(dir, name));
 });

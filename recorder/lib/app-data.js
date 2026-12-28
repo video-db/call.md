@@ -9,6 +9,7 @@ const { hasPage } = require('./pages');
 const store = require('./store');
 const R = require('./review');
 const speakers = require('./speakers');
+const Info = require('./meeting-info');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
 
@@ -108,30 +109,35 @@ async function listCalls(dataDir, pages, delivery) {
 const ACTIONS_JSON = 'actions.json';
 const actionItemsOf = (summaryData) => (summaryData && summaryData.status === 'ready' && summaryData.summary && Array.isArray(summaryData.summary.actionItems) ? summaryData.summary.actionItems : [])
   .map((row) => row && row.text).filter((t) => typeof t === 'string' && t);
+const tickedIn = (saved, items) => (saved && Array.isArray(saved.done) ? [...new Set(saved.done.filter((t) => items.includes(t)))] : []);
 /** The items ticked, or READ_BUSY while another program holds the file: never taken for "none ticked". */
 function ticked(dir, items, { tries } = {}) {
   const saved = store.readJsonHeld(path.join(dir, ACTIONS_JSON), { tries });
   if (saved === store.READ_BUSY) return saved;
-  return saved && Array.isArray(saved.done) ? [...new Set(saved.done.filter((t) => items.includes(t)))] : [];
+  return tickedIn(saved, items);
 }
-/** A tick box clicked on the call's page: the item, as its words, is ticked (done true) or not. */
-function setTick(dataDir, id, item, done) {
+const TICK_WAIT_MS = 5000; // the tick shows at once, and goes away again when it couldn't be saved by then
+/**
+ * A tick box clicked on the call's page: the item, as its words, is ticked (done true) or not.
+ * run: the call's queue (call-writes.js), so a tick waits for what is being written into the call.
+ */
+async function setTick(dataDir, id, item, done, run) {
   const dir = callDir(dataDir, id);
   if (!dir || typeof item !== 'string' || typeof done !== 'boolean') return { ok: false };
-  const summary = store.readJsonHeld(path.join(dir, 'summary.json'));
-  if (summary === store.READ_BUSY) return { ok: false };
-  const items = actionItemsOf(summary);
-  if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
-  const saved = ticked(dir, items);
-  if (saved === store.READ_BUSY) return { ok: false }; // nothing is written: the other ticks would be lost
-  const kept = saved.filter((t) => t !== item);
+  const info = store.readJsonHeld(path.join(dir, 'info.json'));
+  if (!info || info === store.READ_BUSY) return { ok: false };
   try {
-    const info = store.readJsonStrict(path.join(dir, 'info.json'));
-    store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept }, undefined, { writer: 'actions', info });
+    return await run('tick', { id, ...Info.caller(info), item, done }, { waitMs: TICK_WAIT_MS }) || { ok: false };
   } catch {
     return { ok: false };
   }
-  return { ok: true };
+}
+/** What to save for that click, from what the two files say under the call's lock, so two quick clicks both count. */
+function ticksWith(summary, saved, item, done) {
+  const items = actionItemsOf(summary);
+  if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
+  const kept = tickedIn(saved, items).filter((t) => t !== item);
+  return { ok: true, ticks: { done: done ? [...kept, item] : kept } };
 }
 
 function callDetail(dataDir, id, options = {}, delivery) {
@@ -196,4 +202,4 @@ function seekTime(at, duration) {
 
 const { playerLink } = R; // Copy link and Open recording check a link as the browser call page's Copy link does
 
-module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, setTick };
+module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, setTick, ticksWith, ACTIONS_JSON };

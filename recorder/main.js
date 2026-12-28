@@ -4805,7 +4805,7 @@ async function appAction(msg) {
     }
     case 'tick': {
       // An action item's tick box on a call's page, kept in the call's folder (lib/app-data.js setTick).
-      const r = appData.setTick(DATA, msg.id, msg.item, msg.done);
+      const r = await appData.setTick(DATA, msg.id, msg.item, msg.done, (...step) => recorder.writes.run(...step));
       if (!r.ok) return { ok: false, message: r.message || 'That action couldn’t be completed. Please try again.' };
       return { ok: true };
     }

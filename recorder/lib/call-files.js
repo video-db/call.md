@@ -108,6 +108,12 @@ function textOf(c, name) {
   return readText(path.join(c.dir, name));
 }
 
+/** A small file's value. null when it is missing or damaged, never because it is held. */
+function jsonOf(c, name) {
+  const text = textOf(c, name);
+  try { return JSON.parse(text ?? 'null'); } catch { return null; }
+}
+
 /** The log. text is null when it is missing: that is never the same as a call without events. */
 function logOf(c, info, more = []) {
   const text = textOf(c, EVENTS);
@@ -453,13 +459,12 @@ function unfinished(state) {
 
 /** The state that a new one must not take the place of. keep: 'ready' for a finished one, 'repair' (a launch's own work) for any that isn't unfinished. */
 function keptState(c, name, keep) {
-  let now = null;
-  try { now = keep && JSON.parse(textOf(c, name) ?? 'null'); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  const now = keep && jsonOf(c, name);
   return now && (now.status === 'ready' || (keep === 'repair' && !unfinished(now))) ? now : null;
 }
 
-/** One of the call's small state files: summary.json, coach.json, actions.json, delivery-tokens.json. { kept } when the one there stays. */
-const STATES = new Set(['summary.json', 'coach.json', 'actions.json', 'delivery-tokens.json']);
+/** One of the call's small state files: summary.json, coach.json, delivery-tokens.json. { kept } when the one there stays. */
+const STATES = new Set(['summary.json', 'coach.json', 'delivery-tokens.json']);
 function state(job) {
   if (!STATES.has(job.name)) refuse('Not a state file: ' + job.name);
   return onCall(job, c => {
@@ -469,6 +474,16 @@ function state(job) {
     if (kept) return { kept };
     put(c, job.name, text);
     return true;
+  });
+}
+
+/** An action item ticked, or not any more, on the call's page. */
+function tick(job) {
+  return onCall(job, c => {
+    const D = require('./app-data');
+    const { ticks, ...answer } = D.ticksWith(jsonOf(c, 'summary.json'), jsonOf(c, D.ACTIONS_JSON), job.item, job.done);
+    if (ticks) put(c, D.ACTIONS_JSON, JSON.stringify(ticks, null, 2) + '\n');
+    return answer;
   });
 }
 
@@ -551,7 +566,7 @@ function sweep(job) {
   });
 }
 
-const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, link, summary, recap, review, sweep };
+const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, tick, link, summary, recap, review, sweep };
 
 /** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
 async function prepare(job) {

@@ -432,7 +432,7 @@ async function renamedCall() {
   return { ...a, id, dir, session };
 }
 const WRITES = {
-  tick: ({ dataDir, id }) => D.setTick(dataDir, id, 'Send the deck', true).ok,
+  tick: async ({ rec, dataDir, id }) => (await D.setTick(dataDir, id, 'Send the deck', true, (...step) => rec.writes.run(...step))).ok,
   recap: ({ id, dir }) => {
     const info = store.readInfo(path.join(dir, 'info.json'));
     return step('recap', { id, ...Info.caller(info), text: '## Overview\n\nTen seats.\n' }) === true;
@@ -450,7 +450,7 @@ for (const [name, write] of Object.entries(WRITES)) test(`In a folder somebody r
   const b = app(a.dataDir);
   t.after(() => b.rec.shutdown());
   const call = { ...a, rec: b.rec }, [file, words] = SAVED[name];
-  assert.equal(write(call), true);
+  assert.equal(await write(call), true);
   assert.match(fs.readFileSync(path.join(a.dir, file), 'utf8'), words);
 
   // The same write again, and the folder is swapped right after its record was read.
@@ -459,7 +459,7 @@ for (const [name, write] of Object.entries(WRITES)) test(`In a folder somebody r
     if (name !== 'row') fs.rmSync(path.join(a.dir, file), { force: true });
     if (name === 'recap') fs.writeFileSync(path.join(a.dir, file), '# Another call\n');
     let swapped = null;
-    const read = name === 'tick' ? 'readJsonStrict' : 'readInfo', real = store[read];
+    const read = name === 'tick' ? 'readJsonHeld' : 'readInfo', real = store[read];
     const mock = t.mock.method(store, read, at => {
       const info = real(at);
       if (!swapped && path.basename(at) === 'info.json') {
@@ -469,7 +469,7 @@ for (const [name, write] of Object.entries(WRITES)) test(`In a folder somebody r
       return info;
     });
     let saved = false;
-    try { saved = write(call); } catch (error) { assert.equal(error.code, 'EANOTHER'); }
+    try { saved = await write(call); } catch (error) { assert.equal(error.code, 'EANOTHER'); }
     mock.mock.restore();
     assert.ok(swapped, 'the folder was swapped');
     assert.equal(saved, false);

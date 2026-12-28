@@ -85,6 +85,7 @@ const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer 
 const LIVE_GAP_MIN_MS = 3000; // a side whose live lines were away for less than this missed nothing worth noting
 const LIVE_LOST_MS = 10_000; // the capture says LIVE_UNAVAILABLE after this long without VideoDB's confirmation
 const MISSED_WAIT_MS = 90 * 1000; // a summary waits this long after Stop, at most, for the lines the live transcript missed
+const STORED_WAIT_MS = 10 * 1000; // and this long, at most, for the lines VideoDB stored (readStoredLines)
 const HEAD_FILL_WAIT_MS = 60 * 1000; // a resumed summary waits this long, at most, for the call's first seconds to be filled in
 const RESUME_WRITING_MAX_MS = 7 * 24 * 60 * 60 * 1000; // at launch, a summary or review cut short in a call this recent is written again
 const OWED_MAX_MS = 30 * 24 * 60 * 60 * 1000; // what a call is still owed is forgotten after this
@@ -165,6 +166,18 @@ const TIMING = Object.freeze({
   languageStartMs: 15000, // a transcript request with a language that takes longer is tried again
   transcriptStartWaitMs: 30000, // a started transcript that never says transcript_started is started again (the pro model has done this)
   transcriptRestarts: 3, // at most this many times per side and meeting
+  storedQuietMs: 60_000, // a side with no live words for this long: VideoDB is asked whether it has lines the app lacks
+  storedAskMs: 120_000, // and again this often while it stays quiet
+  storedSureMs: 10_000, // lines the app lacks may be just arriving: they count when they are still missing after this
+  storedEveryMs: 12_000, // a side whose live lines stopped: its stored lines are read this often
+  storedSlowAfterMs: 5 * 60_000, // one that said nothing for this long,
+  storedSlowMs: 30_000, // only this often
+  storedErrorMaxMs: 120_000, // after errors the wait doubles, up to this
+  storedSpreadMs: 3000, // every wait is up to this much longer, so that many apps don't ask in step
+  storedTriesMs: [1000, 5000, 15000, 45000], // after Stop, VideoDB's stored lines are asked for after these waits
+  muteEdgeMs: 1500, // a stored line that begins and ends this soon after a mute or a pause may have been said before it (saidWhileMuted)
+  storedOfflineMs: 30000, // without internet it is asked again after this, and that is no try
+  storedHeldMs: [500, 1000, 2000, 3000], // a file of the call that another program holds is tried again after these waits, then every last one
   sessionCheckMs: 30000,
   oneSidedMs: 3 * 60_000,
   recoveredFlashMs: 3000, // the controls may still be loading when a recovered meeting is announced
@@ -236,6 +249,31 @@ const missedLines = (events, info, startedAtMs) => {
   const spans = T.missedSpans(events, startedAtMs);
   return spans.me.length + spans.them.length + spans.both.length > 0;
 };
+/** What the app knows of a side's lines at VideoDB during a call (watchStored). */
+const storedState = () => ({
+  fetching: false, // live lines stopped: the stored ones are read instead
+  last: false, // live lines come again: one more read, for what was stored in between
+  since: 0, // when fetching began: live words said after it prove that lines come again
+  heardAt: null, // the last sign of live lines, or since when the side is wanted
+  wantedAt: null, // since the side was unmuted or the recording resumed, until live lines are proven
+  lastEnd: 0, // the end of the newest line kept, live or stored (epoch ms)
+  liveEnd: 0, // the end of the newest live line
+  mark: 0, // fetching: everything stored up to here is known
+  newAt: 0, // when a read last brought something
+  suspect: new Set(), // lines missing at the last look
+  leftOut: new Set(), // when lines said while muted or paused began: they are never added (withoutMuted)
+  nextAt: 0,
+  startAt: 0, // the next question about a transcript that never said it started
+  asked: false, // that question got no answer once
+  errors: 0,
+  busy: false,
+  noCredit: false, // a start was refused for lack of credit
+  told: false, // the controls said that the transcript did not come back
+});
+/** Whether VideoDB's stored lines of a call are still to be read: until then nothing is taken from the recording. */
+const storedOpen = (info) => info?.stored_lines?.status === 'pending';
+/** Whether VideoDB answered at all, if only with an error. Without internet, or after a timeout, it did not. */
+const answered = (error) => Boolean(error && (error.answered || (error.response && error.response.status) || error.status || error.data));
 /** Lets everything else that waits have its turn. */
 const breathe = () => new Promise((resolve) => setImmediate(resolve));
 /** Goes through a generator of short steps, letting others have their turn every few milliseconds. */
@@ -555,7 +593,7 @@ function unfinished(state) {
 class Recorder {
   /**
    * deps: dataDir, sdk, CaptureClient, auth, getSettings, patchSettings, log,
-   *       ui { state(snapshot), pill(pill|null), flash(text), caption(c) }, notify({title, body, onClick}),
+   *       ui { state(snapshot), pill(pill|null), flash(text), caption(c), lateLines(lines) }, notify({title, body, onClick}),
    *       openExternal(url), openReview(url, { background }), fetch, platform, arch, timing
    */
   constructor(deps) {
@@ -619,6 +657,8 @@ class Recorder {
     this.resumeQueue = Promise.resolve(); // those restarts, one call at a time
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
+    this.storedReads = new Map(); // calls whose stored lines are being read after Stop (readStoredLines)
+    this.storedTried = new Set(); // calls whose stored lines could not be read in this launch
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
@@ -2542,6 +2582,8 @@ class Recorder {
       liveWait: null, // while the transcript waits for recording-live: call it with 'live' or 'unavailable'
       liveGaveUp: false, // LIVE_UNAVAILABLE was said for this meeting
       transcriptRestarts: { me: 0, them: 0 },
+      stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
+      halts: [], // the mute, pause and resume events of the call (withoutMuted)
       transcriptOps: {}, // one start or stop at a time per side
       transcriptLive: false,
       transcriptDirty: false,
@@ -3137,10 +3179,16 @@ class Recorder {
     const channel = msg.channel || msg.type || msg.event_type;
     if (channel === 'alert') return this.onAlert(m, kind, msg);
     if (kind === 'session' || !m.dir) return;
-    if (channel === 'transcript' || (channel === 'rtstream' && msg.data && msg.data.type === 'transcript_started')) m.startWait[kind] = null;
     const caption = T.captionFromMessage(msg, kind);
     const line = T.transcriptEventFromMessage(msg, kind);
-    const began = channel === 'rtstream' && msg.data && msg.data.type === 'transcript_started';
+    const status = channel === 'rtstream' && msg.data ? msg.data.type : null;
+    const began = status === 'transcript_started';
+    // It started again without being asked to: the speakers' letters begin again too, so nobody keeps one from before.
+    if (began && m.transcribing[kind] && m.startWait[kind] === null) m.transcriptRun[kind] += 1;
+    if (channel === 'transcript' || began) m.startWait[kind] = null;
+    if (caption || began) this.liveHeard(m, kind, line, began);
+    // Not asked for: its status says whether it is so, at the next look.
+    if (status === 'transcript_stopped' && m.transcribing[kind]) m.stored[kind].nextAt = Date.now();
     if (caption || began) this.liveAgain(m, kind, line);
     if (line || began) this.heardAgain(m, kind, line);
     // A labelled line belongs to a person: the run of this side's transcript and the letter ("2B").
@@ -3154,8 +3202,12 @@ class Recorder {
       }
     }
     if (line && line.who && SP.see(m.people, line.who)) this.publish();
+    const isNew = line ? this.addLine(m, line) : false;
+    if (caption && line) {
+      caption.said = line.start; // where a line that comes late goes (lateLines)
+      if (!isNew && m.startedAt) caption.known = true; // read from VideoDB's stored lines before it came live: it shows already
+    }
     if (caption && !m.paused && this.d.ui.caption) this.d.ui.caption(caption);
-    if (line) this.addLine(m, line);
   }
 
   /**
@@ -3169,6 +3221,7 @@ class Recorder {
     const end = Math.max(start, (line.end - m.startedAt) / 1000);
     if (m.lines.has(line.src, line.text, start, slackSec)) return false;
     m.lines.add(line.src, line.text, start);
+    m.stored[line.src].lastEnd = Math.max(m.stored[line.src].lastEnd, line.end);
     this.append(m, line);
     const segment = { src: line.src, ...(line.who ? { who: line.who } : {}), text: line.text, start, end };
     m.segments.push(segment);
@@ -3260,6 +3313,8 @@ class Recorder {
     this.log('info', 'live connection back', { kind });
     if (kind === 'session') return;
     const gap = this.closeGap(m, kind, Date.now());
+    // VideoDB may take the transcript for running and leave the new connection out: its stored lines are read until lines come.
+    if (gap || m.away[kind]) this.fetchStored(m, kind, gap ? gap.from : m.away[kind].from);
     // The transcript starts again on the new connection, then the words it missed are fetched from VideoDB.
     this.syncTranscript(m, kind).then(() => (gap ? this.backfill(m, gap) : null));
     this.rebindAlerts(m, kind).catch((e) => this.log('warn', 'live agents did not follow the new connection', { error: String(e) }));
@@ -3300,6 +3355,8 @@ class Recorder {
     if (m.paused) return;
     for (const side of sides) {
       if (m.muted[side] || !m.streams[side]) continue;
+      Object.assign(m.stored[side], { heardAt: now, wantedAt: now, noCredit: false, told: false });
+      if (!m.stored[side].fetching) m.stored[side].nextAt = 0;
       if (m.away[side]) Object.assign(m.away[side], { noticed: now, gaveUp: false });
       else if (m.socketDown[side] || m.notices.LIVE_UNAVAILABLE) this.liveAway(m, side, now, now);
     }
@@ -3371,14 +3428,10 @@ class Recorder {
     gap.filling = (async () => {
       try {
         const lines = await this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[gap.side], gap.from - 5000, (gap.to || Date.now()) + 5000));
-        let added = 0;
-        for (const l of lines) {
-          if (this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5)) {
-            added += 1;
-          }
-        }
+        const added = this.withoutMuted(m, gap.side, lines).filter((l) => this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5));
         gap.filled = true;
-        if (added) this.log('info', 'filled in the lines the live connection missed', { side: gap.side, added });
+        this.lateLines(m, gap.side, added);
+        if (added.length) this.log('info', 'filled in the lines the live connection missed', { side: gap.side, added: added.length });
       } catch (error) {
         this.log('warn', 'could not fetch the lines the live connection missed', { side: gap.side, error: String(error) });
       } finally {
@@ -3386,6 +3439,199 @@ class Recorder {
       }
     })();
     return gap.filling;
+  }
+
+  // ------------------------------------------- lines VideoDB wrote down and did not send
+
+  /*
+   * VideoDB can take an open connection for gone and never send on it again, while it goes on transcribing the side and
+   * storing its lines. A start is then answered "already running", and the new connection is not used. So the app doesn't
+   * count on being sent everything: a side that is quiet is asked about, and one whose lines VideoDB has and the app lacks
+   * is read every few seconds (fetchStored) until live words come again. Nothing that runs at VideoDB is stopped for this.
+   * A line read this way has no speaker letter: nothing says that VideoDB's letters are still the ones from before.
+   */
+
+  /** Live words, or VideoDB's word that the transcript started, came for a side. */
+  liveHeard(m, side, line, began, now = Date.now()) {
+    const s = m.stored[side];
+    s.heardAt = now;
+    s.wantedAt = null;
+    if (line) s.liveEnd = Math.max(s.liveEnd, line.end);
+    if (!s.fetching) {
+      if (!s.suspect.size) s.nextAt = 0; // the quiet begins anew
+      return;
+    }
+    // Older words can still be on their way: only ones said since then prove that lines come again.
+    if (s.last || !(began || (line && line.end > s.since))) return;
+    s.last = true;
+    s.nextAt = now + this.spread(this.t.storedSureMs);
+  }
+
+  spread(ms) {
+    return ms + Math.random() * this.t.storedSpreadMs;
+  }
+
+  /** From now on a side's stored lines are read, from a minute before `from` on. */
+  fetchStored(m, side, from, now = Date.now()) {
+    const s = m.stored[side];
+    const mark = Math.min(from, s.lastEnd || from);
+    s.mark = s.fetching ? Math.min(s.mark, mark) : mark;
+    if (!s.fetching) this.log('info', "reading the lines VideoDB stored, as live ones don't come", { side });
+    Object.assign(s, { fetching: true, last: false, since: now, newAt: now, errors: 0, suspect: new Set(), nextAt: now + this.spread(this.t.storedEveryMs) });
+  }
+
+  /** A tick: asks about a side that is quiet, or reads the lines of one whose live lines stopped. */
+  watchStored(m, side, now) {
+    const s = m.stored[side];
+    if (s.busy || !m.streams[side] || m.paused || m.muted[side] || m.socketDown[side] || !(s.fetching || m.transcribing[side])) return;
+    if (now < (s.nextAt || (s.heardAt ?? now) + this.t.storedQuietMs)) return;
+    this.lookAtStored(m, side).catch((e) => this.log('warn', 'reading stored lines failed', { side, error: String(e) }));
+  }
+
+  /**
+   * What VideoDB has of a side from a time on, and whether it still transcribes it: { missing, all, status }, or null when it
+   * did not say or the call moved on meanwhile. The status is asked for whenever nothing new was said.
+   */
+  async askStored(m, side, from, { always = false } = {}) {
+    const s = m.stored[side];
+    const run = m.transcriptRun[side];
+    s.busy = true;
+    try {
+      const all = await withTimeout(this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[side], Math.max(from - 60_000, m.startedAt - 60_000), Infinity, { quick: true })), this.t.requestMs, 'The stored lines');
+      const missing = this.withoutMuted(m, side, all.filter((l) => !m.lines.has(side, l.text, Math.max(0, (l.start - m.startedAt) / 1000))));
+      let status = null;
+      if (always || !missing.length) {
+        status = await withTimeout(this.vdbRead(m, () => m.vdb.transcriptStatus(m.streams[side])), this.t.requestMs, 'The transcript status').catch((e) => {
+          this.log('info', 'the transcript status could not be read', { side, error: String(e) });
+          return null;
+        });
+      }
+      s.errors = 0;
+      if (this.m !== m || m.closed || m.stopping) return null;
+      // Muted, paused or started again meanwhile: the status is that of before.
+      const same = run === m.transcriptRun[side] && !m.paused && !m.muted[side] && !m.socketDown[side];
+      return { all, missing, status: same ? status : null };
+    } catch (error) {
+      s.errors += 1;
+      const said = Number(error?.response?.headers?.['retry-after']) * 1000;
+      const wait = Math.min(this.t.storedErrorMaxMs, this.t.storedEveryMs * 2 ** (s.errors - 1));
+      s.nextAt = Date.now() + this.spread(Math.max(s.fetching ? wait : this.t.storedAskMs, said > 0 ? said : 0));
+      if (s.errors === 1) this.log('info', 'the stored lines could not be read', { side, error: String(error) });
+      return null;
+    } finally {
+      s.busy = false;
+    }
+  }
+
+  async lookAtStored(m, side) {
+    const s = m.stored[side];
+    const was = s.fetching;
+    const last = s.last;
+    const r = await this.askStored(m, side, was ? s.mark : s.lastEnd || m.startedAt, { always: !was });
+    if (!r) return;
+    const now = Date.now();
+    if (was) {
+      if (this.keepStored(m, side, r.missing)) s.newAt = now;
+      for (const l of r.all) s.mark = Math.max(s.mark, l.end);
+      s.nextAt = now + this.spread(now - s.newAt >= this.t.storedSlowAfterMs ? this.t.storedSlowMs : this.t.storedEveryMs);
+      if (last && s.last) {
+        Object.assign(s, { fetching: false, last: false, nextAt: 0 });
+        this.log('info', 'live lines are here again, and the stored ones are read', { side });
+      }
+    } else {
+      const keyOf = (l) => `${l.start}|${l.text}`;
+      const sure = r.missing.filter((l) => s.suspect.has(keyOf(l)));
+      if (sure.length) {
+        const off = sure.some((l) => l.end > s.liveEnd);
+        this.keepStored(m, side, r.missing);
+        s.suspect = new Set();
+        // Older than the newest live line: that one was lost on its way, and lines do come.
+        if (off) this.fetchStored(m, side, s.lastEnd, now);
+        else s.nextAt = now + this.spread(this.t.storedAskMs);
+      } else {
+        s.suspect = new Set(r.missing.map(keyOf));
+        s.nextAt = now + this.spread(r.missing.length ? this.t.storedSureMs : this.t.storedAskMs);
+      }
+    }
+    if (r.status?.status === 'stopped') this.transcriptHalted(m, side, r.status);
+  }
+
+  /** Stored lines without the ones said while the side was muted or the call paused. The log has their number, never a word. */
+  withoutMuted(m, side, lines) {
+    const muted = T.saidWhileMuted(m.halts, side, this.t.muteEdgeMs);
+    const { leftOut } = m.stored[side];
+    const before = leftOut.size;
+    const kept = [];
+    for (const l of lines) {
+      if (muted(l)) leftOut.add(l.start);
+      else kept.push(l);
+    }
+    if (leftOut.size > before) this.log('info', 'stored lines from a muted or paused time were left out', { side, lines: leftOut.size - before });
+    return kept;
+  }
+
+  /** Keeps stored lines the app lacks, as lines that came. How many were new. */
+  keepStored(m, side, lines) {
+    const kept = [];
+    for (const l of lines) {
+      const line = { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true };
+      this.liveAgain(m, side, line);
+      this.heardAgain(m, side, line);
+      if (this.addLine(m, line)) kept.push(l);
+    }
+    this.lateLines(m, side, kept);
+    if (kept.length) this.log('info', 'lines VideoDB stored and did not send', { side, added: kept.length });
+    return kept.length;
+  }
+
+  /** Lines read later go to the live transcript too, at their place: when each was said, and its times in the recording. */
+  lateLines(m, side, lines) {
+    if (!lines.length || !this.d.ui.lateLines || this.m !== m || m.closed || m.stopping || !m.clock) return;
+    this.d.ui.lateLines(lines.map((l) => ({ src: side, text: l.text, said: l.start, at: m.clock.atMs(l.start), until: m.clock.atMs(l.end) })));
+  }
+
+  /**
+   * VideoDB doesn't transcribe a side that is wanted: a stop took effect late, or a start after one failed. It is started
+   * again, without a stop, now and at each later look until it works; not for lack of credit. What is said meanwhile is lost.
+   */
+  transcriptHalted(m, side, { at, reason }) {
+    const s = m.stored[side];
+    const now = Date.now();
+    const from = Math.min(now, Math.max(at ?? s.lastEnd, s.lastEnd, m.startedAt));
+    this.log('warn', 'VideoDB stopped transcribing a side', { side, reason: clean(reason, 60) || null });
+    if (!m.away[side]) this.liveAway(m, side, from, now);
+    m.transcribing[side] = false;
+    m.startWait[side] = null;
+    this.fetchStored(m, side, from, now);
+    s.nextAt = now + this.spread(this.t.storedAskMs);
+    if (s.noCredit || /credit|balance/i.test(reason || '')) return;
+    this.syncTranscript(m, side).then(() => {
+      if (m.transcribing[side]) s.nextAt = Math.min(s.nextAt, Date.now() + this.spread(this.t.storedEveryMs));
+    });
+  }
+
+  /**
+   * A started transcript never said that it started. If VideoDB has lines said since then, it runs and only sends nothing:
+   * they are read. If it has none, the transcript is stopped and started, at most transcriptRestarts times for a side.
+   */
+  async neverStarted(m, side, now) {
+    const s = m.stored[side];
+    if (s.busy || now < s.startAt) return;
+    const since = m.startWait[side];
+    const r = await this.askStored(m, side, Math.min(since, s.lastEnd || since), { always: true });
+    if (this.m !== m || m.closed || m.stopping || m.startWait[side] !== since || !m.transcribing[side] || m.paused || m.muted[side] || m.socketDown[side]) return;
+    if (!r && !s.asked) {
+      s.asked = true;
+      s.startAt = Date.now() + this.spread(this.t.storedEveryMs); // one more question before anything is stopped
+      return;
+    }
+    Object.assign(s, { startAt: 0, asked: false });
+    if (r) this.keepStored(m, side, r.missing);
+    if (r?.status?.status === 'stopped') return this.transcriptHalted(m, side, r.status);
+    const runs = r && r.all.some((l) => l.end > since);
+    if (!runs && m.transcriptRestarts[side] < this.t.transcriptRestarts) return this.restartTranscript(m, side);
+    m.startWait[side] = null;
+    this.fetchStored(m, side, s.lastEnd || since);
   }
 
   /** Live agents' alerts are tied to a connection: after a reconnect they are made again on the new one. */
@@ -3514,7 +3760,9 @@ class Recorder {
 
   /** The event with its time, in memory only until writeEvents. */
   keepEvent(m, event) {
-    if (m.dir) m.unwritten.push(JSON.stringify({ ts: Date.now(), ...event }));
+    const e = { ts: Date.now(), ...event };
+    if (['muted', 'paused', 'resumed'].includes(e.t)) m.halts.push(e);
+    if (m.dir) m.unwritten.push(JSON.stringify(e));
   }
 
   /** Writes the events in memory, oldest first. Returns the error that stopped it, or null. */
@@ -4230,10 +4478,8 @@ class Recorder {
       }
       // Without pings that come back, a connection that says nothing for long while its side is heard is taken as dead.
       const waited = m.startWait[side] ? now - m.startWait[side] : 0;
-      if (waited >= this.t.transcriptStartWaitMs && m.transcribing[side] && !m.paused && !m.muted[side] && !down) {
-        if (m.transcriptRestarts[side] < this.t.transcriptRestarts) this.restartTranscript(m, side);
-        else m.startWait[side] = null;
-      }
+      if (waited >= this.t.transcriptStartWaitMs && m.transcribing[side] && !m.paused && !m.muted[side] && !down) this.neverStarted(m, side, now);
+      else this.watchStored(m, side, now);
       const hb = m.heartbeats[side];
       const quietFor = now - (m.lastMessageAt[side] || now);
       if (!down && !(hb && hb.pongs > 0) && m.transcribing[side] && !m.paused && !m.muted[side] && quietFor >= this.t.silentSocketMs) {
@@ -5964,6 +6210,176 @@ class Recorder {
     });
   }
 
+  /** transcript.md from the lines in events.jsonl, after some were added. Null without a line, false when the call was replaced. */
+  rewriteTranscript(id, info, origin, { tries } = {}) {
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const startedAt = Date.parse(info.started_at);
+    const segments = T.linesFrom(store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: true }), startedAt);
+    if (!segments.length) return null;
+    const text = T.renderTranscriptMarkdown({ title: info.title, startedAt, durationSec: Number(info.duration_sec) || 0, live: false }, segments);
+    return store.writeFileAtomic(path.join(dir, 'transcript.md'), text, undefined, { capture: origin.read, tries }) !== false;
+  }
+
+  /**
+   * After Stop: the lines VideoDB stored and the app never got. VideoDB can stop sending a side's lines while it goes on
+   * writing them down, so each side's stored transcript is read once, whole, and what is missing is added to events.jsonl
+   * (backfill: true), transcript.md and the page. It costs nothing, and holds up nothing but the summary (waitForStoredLines).
+   *
+   * Tried after storedTriesMs. When that fails there is one more round of tries (last): as soon as the recording's words
+   * are ready to be read (fillTranscriptHead), or at the next launch. Then it is over: the missed lines are taken from the
+   * recording, and a stored line is never added after that, or it could be there twice. A try without internet is no try:
+   * it is made again until there is an answer, as long as the app runs. Nor is a file of the call that another program
+   * holds: that step is made again until the file is free, and VideoDB is not asked again for it.
+   */
+  readStoredLines(id, { origin = pinWriting(this, id), last = false } = {}) {
+    const running = this.storedReads?.get(id);
+    if (running) return running;
+    if (!origin?.current() || !this.storedReads || (!last && this.storedTried.has(id))) return Promise.resolve(null);
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
+    const wanted = (info) => storedOpen(info) && info.capture_session_id && info.collection_id;
+    const now = store.readInfo(file);
+    if (now !== store.READ_BUSY && !wanted(now)) return Promise.resolve(null);
+    const over = () => this.closed || this.quitting || !origin.current();
+    let held = false; // said once
+    const free = (step) => this.onceFree(origin, step, over, (error) => {
+      if (!held) this.log('info', 'the stored lines wait for a file that another program holds', { meetingId: id, error: String(error.code) });
+      held = true;
+    });
+    const mark = (state) => free((fresh) => {
+      if (fresh) store.writeJson(file, { ...fresh, stored_lines: { ...state, at: new Date().toISOString() } }, undefined, { capture: origin.read, tries: 1 });
+    });
+    const run = (async () => {
+      const first = now === store.READ_BUSY ? await free((fresh) => fresh) : now;
+      if (!wanted(first)) return null;
+      const waits = [...(last ? [0] : []), ...this.t.storedTriesMs.slice(last ? 1 : 0)];
+      let offline = false; // said once, not at every look
+      while (waits.length) {
+        if (waits[0]) await this.quietly(waits[0]);
+        if (over()) return null;
+        try {
+          const lines = await this.storedLinesOnce(id, first, origin, free);
+          await mark({ status: 'read', lines });
+          this.log('info', 'the lines VideoDB stored were read after the call', { meetingId: id, added: lines });
+          return lines;
+        } catch (error) {
+          if (over() || error instanceof MediaPaused) return null;
+          const counts = answered(error);
+          if (counts || !offline) this.log('info', 'the lines VideoDB stored could not be read', { meetingId: id, answered: counts, error: String(error) });
+          offline = !counts;
+          if (counts) waits.shift();
+          else waits[0] = this.t.storedOfflineMs;
+        }
+      }
+      this.storedTried.add(id);
+      if (last) await mark({ status: 'failed' });
+      return null;
+    })()
+      .catch((error) => {
+        if (error instanceof MediaPaused) return null;
+        this.log('warn', 'reading the stored lines ended early', { meetingId: id, error: String(error) });
+        return null;
+      })
+      .finally(() => { if (this.storedReads.get(id) === run) this.storedReads.delete(id); });
+    this.storedReads.set(id, run);
+    return run;
+  }
+
+  /**
+   * A step that only uses the call's files, given what info.json holds now. One of them may be held by another program
+   * (a scan, a backup): then the step is made again, whole, after storedHeldMs. A single look each time, so that the app
+   * never stands still for it. waiting: told of each failure.
+   */
+  async onceFree(origin, step, over, waiting) {
+    for (let n = 0; ; n += 1) {
+      try {
+        const info = origin.read();
+        if (info === store.READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+        return step(info);
+      } catch (error) {
+        if (!store.TRANSIENT_IO.has(error.code) && error.code !== store.NOT_OURS) throw error;
+        waiting(error);
+        await this.quietly(this.t.storedHeldMs[Math.min(n, this.t.storedHeldMs.length - 1)]);
+        if (over()) throw new MediaPaused();
+      }
+    }
+  }
+
+  /** One try: every line stored for the call, and those not in events.jsonl added to it. How many were added. free: onceFree. */
+  async storedLinesOnce(id, info, origin, free) {
+    const vdb = await this.client();
+    if (!vdb) throw new Error('signed out');
+    const account = new MediaJob(this, id, info, { origin });
+    const own = () => {
+      account.guardAccount(vdb.apiKey, mediaOwner(info));
+      if (this.deletes?.state(id) || !origin.current()) throw new MediaPaused();
+    };
+    own();
+    const startedAt = Date.parse(info.started_at);
+    const eventsFile = path.join(P.meetingDir(this.d.dataDir, id), 'events.jsonl');
+    const streams = await vdb.everyStream(info.capture_session_id, info.collection_id);
+    let added = 0;
+    let failed = null;
+    for (const side of SIDES) {
+      const stored = [];
+      try {
+        for (const stream of streams[side]) stored.push(...await vdb.transcriptBetween(stream));
+      } catch (error) {
+        failed = error;
+        stored.push(...(error.lines || [])); // what came counts, and the side is read whole the next time
+      }
+      let leftOut = 0;
+      await free(() => {
+        own();
+        // Read again at every try, so that a line added before the file was held is not added twice.
+        const events = store.readJsonLines(eventsFile, { strict: true });
+        const lines = new T.LineSet();
+        for (const x of T.segmentsFrom(events, startedAt)) lines.add(x.src, x.text, x.start);
+        // VideoDB answers with no lines, not with an error, when its own store fails.
+        if (!failed && !stored.length && events.some((e) => e && e.t === 'transcript' && e.src === side)) {
+          failed = Object.assign(new Error(`VideoDB has none of the lines it sent for ${side}`), { answered: true });
+        }
+        const muted = T.saidWhileMuted(events, side, this.t.muteEdgeMs);
+        leftOut = 0;
+        for (const l of stored) {
+          const start = Math.max(0, (l.start - startedAt) / 1000);
+          if (lines.has(side, l.text, start)) continue;
+          if (muted(l)) {
+            leftOut += 1;
+            continue;
+          }
+          lines.add(side, l.text, start);
+          if (this.addEvent(eventsFile, { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true }, origin.read) === false) throw new MediaPaused();
+          added += 1;
+        }
+      });
+      if (leftOut) this.log('info', 'stored lines from a muted or paused time were left out', { meetingId: id, side, lines: leftOut });
+    }
+    if (added && await free((now) => now && this.rewriteTranscript(id, now, origin, { tries: 1 }))) this.renderReview(id, true, undefined, origin);
+    if (failed) throw failed;
+    return added;
+  }
+
+  /** Waits ms without keeping the app open; Quit is seen by the caller after it. */
+  quietly(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+  }
+
+  /** A summary or coach review waits for the stored lines, at most STORED_WAIT_MS. Never throws. */
+  async waitForStoredLines(id) {
+    const read = this.storedReads?.get(id);
+    if (!read) return;
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, this.t?.storedWaitMs ?? STORED_WAIT_MS); });
+    try {
+      await Promise.race([read, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * The live transcript begins some seconds after the recording does, so a call's first words are missing from it.
    * Once the recording is a video whose spoken words VideoDB has indexed (labelVideo), those words are read back,
@@ -5991,7 +6407,7 @@ class Recorder {
     // The words are private to this call: every write below belongs to its folder and session.
     origin ||= pinWriting(this, meetingId, info);
     if (!origin?.current()) return Promise.resolve(null);
-    const own = (result) => { if (result === false) throw new MediaPaused(); };
+    const own = (result) => { if (result === false) throw new MediaPaused(); return result; };
     const mark = (lines) => {
       const fresh = origin.read();
       if (!fresh) throw new MediaPaused();
@@ -6023,6 +6439,14 @@ class Recorder {
     };
     const run = (async () => {
       job.guard();
+      // VideoDB's stored lines come first: what is taken from the recording is only what they don't have, and no line is
+      // there twice. While they can still be read, nothing is taken.
+      if (storedOpen(info)) {
+        await this.readStoredLines(meetingId, { origin });
+        // VideoDB answered every try with an error: one more round now, and then on without them, not at the next launch.
+        if (storedOpen(current())) await this.readStoredLines(meetingId, { origin, last: true });
+        if (storedOpen(current())) return null;
+      }
       await breathe();
       const before = store.readJsonLines(eventsFile, { strict: true });
       if (T.headGap(before, startedAt) === null && !missedLines(before, info, startedAt)) return mark(0);
@@ -6057,13 +6481,9 @@ class Recorder {
       const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
       if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
       const now = await pause();
-      if (lines.length) {
-        const segments = T.linesFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
-        if (segments.length) {
-          own(store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: now.title, startedAt, durationSec: Number(now.duration_sec) || 0, live: false }, segments), undefined, { capture: origin.read }));
-          await pause();
-          this.renderReview(meetingId, true, undefined, origin);
-        }
+      if (lines.length && own(this.rewriteTranscript(meetingId, now, origin))) {
+        await pause();
+        this.renderReview(meetingId, true, undefined, origin);
       }
       this.log('info', 'the first seconds of the call are in the transcript', { meetingId, lines: lines.length - missed.lines.length });
       if (gaps) this.log('info', 'lines the live transcript missed were looked for in the recording', { meetingId, lines: missed.lines.length, unplaced: missed.unplaced, ...(missed.why.length ? { why: missed.why.join('; ') } : {}) });
@@ -6522,6 +6942,7 @@ class Recorder {
     if (recent && !rename && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
       this.labelVideo(id, labelVideoId);
     }
+    if (storedOpen(info)) this.readStoredLines(id, { last: true });
     if (recent && info.label?.indexed === true && !info.transcript_head) this.fillTranscriptHead(id);
     const origin = pinWriting(this, id, info);
     if (origin?.current()) {
@@ -6684,6 +7105,7 @@ class Recorder {
       this.delivery.expect(info.capture_session_id, { unsure: info.capture_unsure === true });
     }
     this.log('info', 'recovered an interrupted meeting', { id });
+    this.readStoredLines(id, { last: true });
     this.writeRecovered(id, info, pinWriting(this, id, info));
     this.pollExport(id);
   }
@@ -6915,6 +7337,7 @@ class Recorder {
   adoptStreams(m, streams) {
     m.streams = { ...(streams.me ? { me: streams.me } : {}), ...(streams.them ? { them: streams.them } : {}) };
     m.info.rtstreams = { me: streams.me ? streams.me.id : null, them: streams.them ? streams.them.id : null };
+    m.info.stored_lines = { status: 'pending' }; // read after the call, or at the next launch if this one is cut short
     this.saveInfo(m);
   }
 
@@ -6972,7 +7395,7 @@ class Recorder {
         const on = await this.startTranscript(m, side, { initial: first, wanted });
         first = false;
         if (!on) {
-          if (m.away[side]) m.away[side].gaveUp = true; // said in its own words
+          this.notStarted(m, side);
           return;
         }
       }
@@ -6980,6 +7403,20 @@ class Recorder {
     const next = (m.transcriptOps[side] || Promise.resolve()).then(run).catch((error) => this.log('warn', 'transcript sync failed', { side, error: String(error) }));
     m.transcriptOps[side] = next;
     return next;
+  }
+
+  /**
+   * All tries to start a side's transcript failed. What it says since the unmute or the resume is lost and noted, and its
+   * stored lines are asked for: they show whether VideoDB transcribes it after all, and its status starts it again
+   * (transcriptHalted). Without credit nothing is tried again.
+   */
+  notStarted(m, side) {
+    const s = m.stored[side];
+    if (!m.away[side] && s.wantedAt !== null) this.liveAway(m, side, s.wantedAt);
+    const away = m.away[side];
+    if (!away) return;
+    away.gaveUp = true; // said in its own words
+    if (!s.noCredit && !s.fetching) this.fetchStored(m, side, away.from);
   }
 
   /**
@@ -7018,6 +7455,8 @@ class Recorder {
         return true;
       }
     }
+    if (m.stored[side].told) return false; // said once: it is tried again without a word (transcriptHalted)
+    m.stored[side].told = true;
     const verb = initial ? 'did not start' : 'did not come back';
     this.notice(m, 'warn', `The live transcript for ${side === 'me' ? 'your microphone' : 'the other side'} ${verb}. The recording continues.`);
     this.d.ui.flash({
@@ -7042,7 +7481,10 @@ class Recorder {
       await this.vdbCall(m, () => m.vdb.startTranscript(m.streams[side], { wsConnectionId: ws.connectionId, ...opts, timeoutMs: this.t.languageStartMs }));
     } catch (error) {
       m.startWait[side] = null;
-      if (this.guardCredit(error)) return 'credits';
+      if (this.guardCredit(error)) {
+        m.stored[side].noCredit = true;
+        return 'credits';
+      }
       if (isAuthError(error)) return 'auth';
       const said = String((error && error.response && error.response.data && error.response.data.message) || (error && error.message) || '');
       const status = Number(error && error.response && error.response.status);
@@ -7057,7 +7499,8 @@ class Recorder {
     m.transcribing[side] = true;
     m.transcriptLive = true;
     m.lastMessageAt[side] = Date.now();
-    m.transcriptRun[side] += 1;
+    Object.assign(m.stored[side], { heardAt: Date.now(), noCredit: false, told: false });
+    m.transcriptRun[side] += 1; // "already running" too: nothing says that the speakers' letters go on
     m.labelled[side] = opts.speakerLabels;
     this.log('info', 'live transcript on', { side, model: opts.model || 'standard', labels: opts.speakerLabels });
     this.publish();
@@ -7068,6 +7511,8 @@ class Recorder {
   restartTranscript(m, side) {
     m.startWait[side] = null;
     m.transcriptRestarts[side] += 1;
+    // What was said since the unmute or the resume was not written down. A loss before that is noted already.
+    if (m.stored[side].wantedAt !== null) this.liveAway(m, side, m.stored[side].wantedAt);
     this.log('warn', 'live transcript never started, starting it again', { side, restarts: m.transcriptRestarts[side] });
     const next = (m.transcriptOps[side] || Promise.resolve())
       .then(async () => {
@@ -7352,6 +7797,7 @@ class Recorder {
       return null;
     };
     if (!origin?.current()) return owe();
+    if (!quit) this.readStoredLines(m.id, { origin });
     this.startSummary(m.id, { quit, origin });
     if (this.d.getSettings().review === false) return null;
     const enough = R.coachable(speechOf(m.segments));
@@ -7516,9 +7962,10 @@ class Recorder {
         return next;
       });
       if (!SUMMARY.hasSummaryPlaceholder(store.readText(markdownFile))) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
-      if (this.missesLines(meetingId, info)) {
+      if (this.storedReads?.has(meetingId) || this.missesLines(meetingId, info)) {
         const waiting = await saveState({ status: 'pending' });
         if (waiting?.status !== 'pending') return waiting;
+        await this.waitForStoredLines(meetingId);
         await this.waitForMissedLines(meetingId, guard);
         if (this.closed || this.quitting || !await guard.waitForCapture()) return null;
       }
@@ -7631,6 +8078,7 @@ class Recorder {
       // The summary arrives first; a failed summary still allows the coach to run.
       const summaryJob = this.summaryJobs.get(meetingId);
       if (summaryJob) await summaryJob.catch(() => {});
+      await this.waitForStoredLines(meetingId);
       await this.waitForMissedLines(meetingId, guard);
       if (!await guard.waitForCapture()) return null;
       if (this.closed || this.quitting) {

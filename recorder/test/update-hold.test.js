@@ -355,7 +355,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     }, pill() {}, flash() {}, caption() {} }, notify() {}, openExternal() {}, openReview() {},
     fetch: async () => ({ ok: true, json: async () => ({}) }), platform: 'darwin', arch: 'arm64', windowRecording: false,
     quitWaiting: () => Boolean(ctx.quitWaits()), updateHoldChanged: () => ctx.syncUpdateBusy(), recordingChanged: (...a) => ctx.recordingChanged(...a),
-    timing: { transcriptSettleMs: 5, finalLinesMs: 50, finalMinMs: 20, socketCloseMs: 50, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 100, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, captureStopWaitMs: 50, captureStopCapMs: 300, captureRestartMs: 10, ...timing },
+    timing: { transcriptSettleMs: 5, storedTriesMs: [1, 5, 5, 5], finalLinesMs: 50, finalMinMs: 20, socketCloseMs: 50, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 100, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, captureStopWaitMs: 50, captureStopCapMs: 300, captureRestartMs: 10, ...timing },
     deliveryTiming: SEND,
   });
   clearInterval(rec.ticker);

@@ -22,6 +22,7 @@ const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
   transcriptSettleMs: 5,
+  storedTriesMs: [1, 5, 5, 5],
   finalLinesMs: 150,
   finalMinMs: 20,
   socketCloseMs: 100,
@@ -172,8 +173,8 @@ test('a recording writes the transcript, then the Call.md files when it stops', 
   assert.equal(current.meeting_id, m.id);
   assert.equal(current.source, 'cli');
   assert.deepEqual(ctx.ui.captions, [
-    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true },
-    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true },
+    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true, said: m.startedAt + 1000 },
+    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true, said: m.startedAt + 6000 },
     { src: 'me', text: 'partial', final: false },
   ]);
 

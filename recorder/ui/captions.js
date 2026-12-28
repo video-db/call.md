@@ -107,6 +107,8 @@
    * side's speakers are labelled. main.js numbers each utterance (uid) and gives its time in the recording (at, ms)
    * before the controls get it, so every window means the same line by the same number; without them this model
    * numbers it, and elapsedMs (the recording's time now) is the time of its first words.
+   * said: when a final line was said (ms), for the place of a line that comes late (addLate). known: a final line that
+   * shows already, since it was read before it came live: only the unfinished words go.
    * Returns the line as kept, or false.
    */
   function addCaption(c, caption, now, elapsedMs) {
@@ -119,6 +121,11 @@
     c.heard = true;
     if (!c.said) c.said = { me: false, them: false };
     c.said[src] = true;
+    if (caption.final && caption.known) {
+      c.interim[src] = null;
+      c.dirty = true;
+      return false;
+    }
     const tag = src === 'them' && caption.labelled ? { labelled: true, ...(caption.final && caption.who ? { who: String(caption.who) } : {}) } : {};
     // One id per utterance: the unfinished words and the final line that completes them share it, so the
     // controls know the words already shown and do not raise them again.
@@ -128,19 +135,62 @@
     if (given > (c.uid || 0)) c.uid = given;
     const atOf = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : null);
     const at = atOf(caption.at) ?? (before && before.uid === uid ? atOf(before.at) : null) ?? atOf(elapsedMs);
-    const line = { src, text, uid, ...(at !== null ? { at } : {}), ...tag };
+    const line = { src, text, uid, ...(at !== null ? { at } : {}), ...(caption.final && Number.isFinite(caption.said) ? { said: caption.said } : {}), ...tag };
     if (caption.final) {
       c.lines.push(line);
-      if (c.lines.length > (c.max || MAX_LINES)) {
-        const gone = c.lines.shift();
-        c.pinned = c.pinned.filter((u) => u !== gone.uid);
-      }
+      trim(c);
       c.interim[src] = null;
     } else {
       c.interim[src] = line;
     }
     c.dirty = true;
     return line;
+  }
+
+  /**
+   * A final line that comes late, read from what VideoDB stored: { src, text, said, at, until }, said being when it was
+   * said, at and until its times in the recording. It goes to its place among the lines, without a word about it. It is no
+   * sign that someone speaks now. Unfinished words of its side that it completes become this line; newer ones stay.
+   * uid as for addCaption. Returns the line as kept, or false (malformed, or older than all that is kept).
+   */
+  function addLate(c, late) {
+    if (!late || typeof late.text !== 'string' || !late.text.trim() || !Number.isFinite(late.said)) return false;
+    const src = late.src === 'me' ? 'me' : 'them';
+    const max = c.max || MAX_LINES;
+    let i = c.lines.length;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      if (!Number.isFinite(c.lines[j].said)) continue;
+      if (c.lines[j].said <= late.said) break;
+      i = j;
+    }
+    if (i === 0 && c.lines.length >= max) return false;
+    const given = Number.isInteger(late.uid) && late.uid > 0 ? late.uid : 0;
+    const words = c.interim[src];
+    const done = words && Number.isFinite(words.at) && Number.isFinite(late.until) && late.until > words.at ? words : null;
+    const uid = given || (done ? done.uid : (c.uid = (c.uid || 0) + 1));
+    if (given > (c.uid || 0)) c.uid = given;
+    if (done) c.interim[src] = null;
+    const line = { src, text: late.text.trim(), uid, ...(Number.isFinite(late.at) ? { at: Math.max(0, Math.round(late.at)) } : {}), said: late.said, late: true };
+    c.lines.splice(i, 0, line);
+    trim(c);
+    c.heard = true;
+    if (!c.said) c.said = { me: false, them: false };
+    c.said[src] = true;
+    c.dirty = true;
+    return line;
+  }
+
+  /** Who the newest line is from that came as it was said ({ src, who }), or null: a line that came late says nothing about now. */
+  function newestLive(c) {
+    for (let i = c.lines.length - 1; i >= 0; i -= 1) if (!c.lines[i].late) return c.lines[i];
+    return null;
+  }
+
+  /** The oldest line goes when there are more than are kept, and its pin with it. */
+  function trim(c) {
+    if (c.lines.length <= (c.max || MAX_LINES)) return;
+    const gone = c.lines.shift();
+    c.pinned = c.pinned.filter((u) => u !== gone.uid);
   }
 
   /** A line kept, by its number: a final line, or words still being said. */
@@ -383,7 +433,7 @@
         key = `p${s.who}`;
         name = p && p.label ? String(p.label) : 'Speaker';
       }
-      const line = { uid: s.uid, text: s.text, ...(s.interim ? { interim: true } : {}), ...(c.pinned.includes(s.uid) ? { pinned: true } : {}) };
+      const line = { uid: s.uid, text: s.text, ...(s.interim ? { interim: true } : {}), ...(s.late ? { late: true } : {}), ...(c.pinned.includes(s.uid) ? { pinned: true } : {}) };
       const last = out[out.length - 1];
       if (last && last.key === key) last.lines.push(line);
       else out.push({ key, src: s.src, name, ...(wait ? { wait: true } : {}), lines: [line] });
@@ -666,6 +716,8 @@
     clear,
     hearing,
     addCaption,
+    addLate,
+    newestLive,
     lineOf,
     pin,
     unpin,

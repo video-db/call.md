@@ -81,7 +81,7 @@
 
 /* ----- The lines (txview.js), between the tool row and the bottom: they fade under both. */
 .mid { overflow: clip; position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.txb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 16px 20px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.18) transparent; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 22px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 22px), transparent 100%); }
+.txb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 0 16px 20px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.18) transparent; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 22px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 22px), transparent 100%); }
 .txb::-webkit-scrollbar { width: 6px; }
 .txb::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(var(--fg) / 0.18); }
 .txin { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; padding-top: 8px; }

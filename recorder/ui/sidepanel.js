@@ -153,6 +153,8 @@ window.callmd.on('transcript', (msg) => {
     store.set({ app: msg.state, sentAt: now });
   } else if (msg.type === 'caption') {
     CAP.addCaption(caps, msg.caption, now);
+  } else if (msg.type === 'late-lines' && Array.isArray(msg.lines)) {
+    for (const l of msg.lines) CAP.addLate(caps, l);
   } else if (msg.type === 'pinned' && Number.isInteger(msg.uid)) {
     CAP.pin(caps, msg.uid);
   } else if (msg.type === 'unpinned' && Number.isInteger(msg.uid)) {

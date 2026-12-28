@@ -5712,6 +5712,18 @@ function guideSignIn(reason = null) {
   showSetup();
 }
 
+/** The saved sign-in was only held by another program at launch: once it can be read, setup's card moves on by itself. */
+function watchHeldSignIn() {
+  if (!credentials.held()) return;
+  const timer = setInterval(() => {
+    const { signedIn } = auth.status(); // looks at the file again
+    if (credentials.held()) return;
+    clearInterval(timer);
+    if (signedIn) refreshSetup();
+  }, 2000);
+  timer.unref();
+}
+
 /** Keep the current card across settings refreshes. Count it on entry so a recording or restart cannot repeat it. */
 function setupStepNow() {
   const signedIn = auth.status().signedIn;
@@ -6541,8 +6553,9 @@ function stopAgentRuns(why) {
 // A reminder is handled per occurrence (id@start) as soon as it appears. Explicit skips stay keyed by event id.
 function loadReminders(events) {
   const file = path.join(DATA, 'reminders.json');
-  const raw = store.readJson(file, null);
-  if (!raw || typeof raw !== 'object') return { handled: {}, skipped: [], skippedAt: {} };
+  const raw = store.readJsonHeld(file);
+  // held: another program has the file just now. Nothing may be written over it, and no reminder shows on a guess.
+  if (!raw || typeof raw !== 'object') return { handled: {}, skipped: [], skippedAt: {}, held: raw === store.READ_BUSY };
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   let known = Array.isArray(events) ? events : null;
   let hasUpcoming = Array.isArray(events);
@@ -6619,7 +6632,8 @@ function markHandled(target, skip = false) {
   const hasUpcoming = Boolean(doc && (Array.isArray(doc) || Array.isArray(doc.events)));
   const known = hasUpcoming ? S.normalizeUpcoming(doc, 0) : [];
   const byId = new Map(known.map((e) => [e.id, e]));
-  const { handled, skippedAt } = loadReminders(hasUpcoming ? known : undefined);
+  const { handled, skippedAt, held } = loadReminders(hasUpcoming ? known : undefined);
+  if (held) return; // it may show once more; the ones handled before stay handled
   let id = null;
   let occ = null;
   if (target && typeof target === 'object') {
@@ -6692,6 +6706,7 @@ function checkReminders() {
     }
   }
   const rem = loadReminders(events);
+  if (rem.held) return; // the next check reads it again
   if (still && still.eventId && Array.isArray(rem.skipped) && rem.skipped.includes(still.eventId) && questions.get('reminder')) {
     setPill('reminder', null);
   }
@@ -7942,6 +7957,7 @@ async function boot() {
     // Signed in before, but the saved sign-in could not be read (an earlier version kept it with the keychain, or its key is gone): say so, and the ways back in.
     guideSignIn(SIGNED_OUT_TEXT);
     notify({ body: SIGNED_OUT_TEXT });
+    watchHeldSignIn();
   } else if (needsSetup()) {
     // (A permission that stopped working after an update was cleared above, so the card asks for it afresh.)
     // First run, or signed out: setup shows on the controls, which are there at once.

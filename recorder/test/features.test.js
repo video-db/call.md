@@ -531,6 +531,43 @@ test('the Permissions card only makes the first missing Allow primary', () => {
   }
 });
 
+test('the first card says that usage data is shared: only when this run shares it, only to a new install, and on no other card', () => {
+  const vm = require('node:vm');
+  const A = require('../lib/analytics');
+  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
+  const line = 'Call.md shares which features are used, never what you record. Change this in Settings.';
+  const build = { installed: true, env: {}, callmd: { analytics_key: 'a'.repeat(32) }, release: { analytics: { server_url: 'https://usage.example.com/' } } };
+  const show = ({ config = {}, launch = {}, share = true, setup = { step: 0, welcome: true }, signedIn = false } = {}) => {
+    let sharing = share;
+    const analytics = A.createAnalytics({ config: A.configForBuild({ ...build, ...config }), consent: () => sharing, generation: () => '00000000-0000-4000-8000-000000000001', dataDir: require('os').tmpdir(), post: async () => assert.fail('nothing is sent'), timers: { setTimeout: () => null, clearTimeout() {} } });
+    const context = vm.createContext({
+      analytics, setup, SETTINGS_AT_LAUNCH: launch, INSTALLED: true, IS_MAC: true, auth: { status: () => ({ signedIn }) }, SERVERS: { name: 'production' },
+      getSettings: () => ({}), permissionState: () => ({ mic: 'granted', screen: 'granted' }), permissionsReady: () => true, activeKeys: {}, SETUP_LAST_MS: 1,
+    });
+    for (const name of ['usageNote', 'setupPill']) vm.runInContext(main.match(new RegExp(`function ${name}\\(\\) \\{[\\s\\S]*?\\n\\}`))[0], context);
+    return { fine: () => context.setupPill().fine || null, off: () => { sharing = false; } };
+  };
+  const first = show();
+  assert.equal(first.fine(), line);
+  first.off();
+  assert.equal(first.fine(), null, 'sharing turned off in Settings while the card shows');
+  for (const [what, options] of Object.entries({
+    'sharing off': { share: false },
+    'CALL_MD_ANALYTICS=0': { config: { env: { CALL_MD_ANALYTICS: '0' } } },
+    'a build without a key': { config: { callmd: {} } },
+    'a build without an address': { config: { release: {} } },
+    'a development run': { config: { installed: false } },
+    'an update, welcomed before': { launch: { welcomed: true } },
+    'an update, set up before': { launch: { setup: { done: true } } },
+    'an update that never signed in': { launch: { last_version: '2.0.9' } },
+    'the Connect card': { setup: { step: 0 } },
+    'the Permissions card': { setup: { step: 1 }, signedIn: true },
+    "You're ready": { setup: { step: 3 }, signedIn: true },
+  })) assert.equal(show(options).fine(), null, what);
+  // Settings says the same.
+  assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'ui', 'settings.html'), 'utf8'), /Share usage data<\/label>.*data-tip="Which features are used, never what you record"/);
+});
+
 test("meetings run: whose calendar was read, and why there was none", () => {
   const at = '2026-12-14T10:00:00.000Z';
   const opts = { on: true, everyMs: 4 * 3600e3, firstMs: 60e3 };

@@ -1396,7 +1396,7 @@ try {
     const box = document.getElementById('share-usage');
     const row = box.closest('.row');
     return { on: box.checked, label: row.querySelector('label').firstChild.textContent.trim(), hint: row.querySelector('.info').dataset.tip, after: row.previousElementSibling.querySelector('#diagnostics') !== null };
-  }), { on: true, label: 'Share usage data', hint: 'Which features are used, never what is said', after: true });
+  }), { on: true, label: 'Share usage data', hint: 'Which features are used, never what you record', after: true });
   await shot('settings-about');
   await settings.evaluate(() => window.showTab('general'));
   await shot('settings-light');

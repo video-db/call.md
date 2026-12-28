@@ -48,6 +48,8 @@ function clockOf(raw) {
   // Which run's file it is, -1 when nothing says so: the capture ran again, and an earlier version made the recording.
   const sent = runs.length > 1 ? runs.findIndex((r) => r.recording && r.recording === exp.recording_id) : 0;
   const end = runs[sent]?.to ?? endSec;
+  // After a crash the call ends at its last saved moment and the file later, so its length proves nothing.
+  const cut = events.some((e) => e?.t === 'ended' && e.reason === 'interrupted') && !(sent < runs.length - 1);
   const asleep = (from) => events
     .filter((e) => e?.t === 'slept' && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from)
     .map((e) => ({ from: Math.max(from, (e.from - startedAt) / 1000), to: Math.min(end, (e.to - startedAt) / 1000) }))
@@ -59,13 +61,14 @@ function clockOf(raw) {
     const sleeps = asleep(saved);
     if (!sleeps.length) return { began: saved, length, sleeps };
     // The length says whether the file has the sleep, when it is known where the file ends.
-    const missing = sent < 0 ? NaN : end - saved - length;
+    const missing = sent < 0 || cut ? NaN : end - saved - length;
     if (Math.abs(missing) <= FIT_SEC) return { began: saved, length, sleeps: [] };
     if (Math.abs(missing - total(sleeps)) <= FIT_SEC) return { began: saved, length, sleeps };
     return { began: saved, length, sleeps: [], lostFrom: sleeps[0].from };
   }
   if (sent > 0) return { unknown: true };
   if (sent < 0) return exp.began_at === undefined ? null : { unknown: true }; // undefined: an earlier version didn't look
+  if (cut) return null;
   // Nothing saved: the end of the call and the length tell when its first file began, if that is near the start.
   const fits = (began) => began >= -EARLY_SEC && began <= FIT_SEC;
   const sleeps = asleep(0);

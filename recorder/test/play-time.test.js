@@ -154,6 +154,29 @@ test('the first file is the recording: what was said after it says so', () => {
   both(call(148.5, restarted, { length_sec: 93, recording_id: 'live-1', partial: 'interrupted' }), [21.8, OUTSIDE, OUTSIDE]);
 });
 
+test('a call cut off by a crash: its file goes on after the last saved moment, so only a saved start tells where it began', () => {
+  const crashed = (end, events, exp) => {
+    const raw = call(end, events, exp);
+    raw.events = raw.events.map((e) => (e.t === 'ended' ? { ...e, reason: 'interrupted' } : e));
+    return raw;
+  };
+  // Saved up to 60 s, the last "quiet" mark at 68 s, and the file ends at 70 s.
+  const said = [says(13), says(55), { t: 'quiet', ts: ms(68) }];
+  const pause = [{ t: 'paused', ts: ms(25) }, { t: 'resumed', ts: ms(45) }];
+  both(crashed(60, said, { length_sec: 74.8, began_at: iso(-4.8) }), [17.8, 59.8]);
+  both(crashed(60, [...said, ...pause], { length_sec: 74.8, began_at: iso(-4.8) }), [17.8, 59.8]);
+  // Without a saved start its length would say -14.8 s: as before.
+  for (const exp of [{}, { began_at: null }]) {
+    const p = places(crashed(60, said, { length_sec: 74.8, ...exp }));
+    assert.equal(p.clip, null);
+    assert.deepEqual(p.play, [13, 55]);
+  }
+  // Asleep for 10 s, and 10 s more in the file than in the call: the length can't say whether the file has the sleep.
+  both(crashed(60, [...said, { t: 'slept', ts: ms(40), from: ms(30), to: ms(40) }], { length_sec: 64.8, began_at: iso(-4.8) }), [17.8, UNKNOWN]);
+  // The first of two files ended before the crash, where the notice says.
+  both(crashed(148.5, restarted, { length_sec: 93, recording_id: 'live-1' }), [21.8, OUTSIDE, OUTSIDE]);
+});
+
 test('an earlier call that does not say which file was sent: as before', () => {
   const p = places(call(148.5, restarted, { length_sec: 55.5 }));
   assert.equal(p.clip, null);

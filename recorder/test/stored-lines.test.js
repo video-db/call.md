@@ -16,7 +16,7 @@ const { saidWhileMuted } = require('../lib/transcript');
 const { buildReview, loadMeeting } = require('../lib/review');
 const { summarySources } = require('../lib/summary-ai');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { FakeTranscripts } = require('./fake-transcripts');
 
 // The app's waits after Stop don't keep a program open. A test that waits only for one of them would end the whole file.
@@ -652,7 +652,7 @@ function hold(t, c, uses) {
     });
   };
   wrap('readFileSync', (args) => args[0], 'read');
-  wrap('openSync', (args) => args[0], (args) => (args[1] === 'a' ? 'append' : 'open'));
+  wrap('openSync', (args) => args[0], (args) => (typeof args[1] === 'number' && args[1] & fs.constants.O_APPEND ? 'append' : 'open'));
   wrap('renameSync', (args) => args[1], 'replace');
   return { tries, let: () => { held = false; } };
 }
@@ -701,10 +701,10 @@ test('after Stop, the file is held after the first of two missing lines was writ
   c.server.say('me', 'Nor this one.');
   await c.rec.stop('user');
   const reading = c.rec.storedReads.get(c.m.id);
-  const held = hold(t, c, (name, how) => name === 'events.jsonl' && how === 'append' && c.texts().includes('Nobody sent this one.'));
-  await until(() => held.tries.length > 3, 10_000, 'the looks');
+  const held = holdLog(t, () => c.m.dir, { cut: 'line' });
+  await until(() => held.mock.callCount() > 3, 10_000, 'the looks');
   assert.deepEqual(c.texts(), ['Hello there.', 'Nobody sent this one.'], 'held in the middle');
-  held.let();
+  held.mock.restore();
   assert.equal(await reading, 2);
   assert.deepEqual(c.texts(), ['Hello there.', 'Nobody sent this one.', 'Nor this one.']);
   for (const x of c.texts()) assert.equal(count(c.transcript(), x), 1, `${x} in transcript.md`);

@@ -20,7 +20,7 @@ const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { parseIndex, updateIndex } = require('../lib/export-md');
-const { holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const { beganEarlier, restedLong, recorderDied, atLaunch, holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -131,6 +131,7 @@ function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwi
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker); // tests drive the checks themselves, at the times they choose (rec.tick(now))
+  atLaunch(rec);
   return { rec, dataDir, meetingsDir, state, conn, ui, notes, opened, reviews, reviewOptions, logs, fetches, settingsFile, auth };
 }
 
@@ -438,6 +439,7 @@ test('an interrupted meeting is finished from its events on the next launch', as
   store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Standup', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 60_000, src: 'me', text: 'Morning all', start: t0 + 58_000, end: t0 + 59_000 });
+  restedLong(dir);
   ctx.rec.resumeExportPolls();
   const info = store.readJson(path.join(dir, 'info.json'));
   assert.equal(info.status, 'processing');
@@ -1566,6 +1568,7 @@ test('a second start says what is going on: starting, saving or already recordin
 test('a meeting folder that cannot be written stops the capture and leaves the recorder ready (REC-31)', async () => {
   const ctx = setup();
   // A file named like the meetings folder, the way a ~/Call.md note would be.
+  fs.rmdirSync(ctx.meetingsDir);
   fs.writeFileSync(ctx.meetingsDir, 'not a folder');
   ctx.rec.start({ title: 'Cannot write' });
   await ctx.rec.startPromise;
@@ -1633,6 +1636,7 @@ test('a stop that cannot write its files still ends idle, and the next launch fi
   await ctx.rec.shutdown();
   // Next launch, with the disk fixed.
   fs.rmdirSync(path.join(m.dir, 'metrics.md'));
+  recorderDied(m.dir);
   const next = setup({ dataDir: ctx.dataDir });
   next.rec.resumeExportPolls();
   assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1, 'one "ended" per meeting');
@@ -3381,6 +3385,7 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   assert.equal(notes.length, 1);
   assert.match(notes[0].body, /^Your recording from [A-Z][a-z]{2} \d+, \d+:\d\d (AM|PM) is saved\./);
   await until(() => flashed(ctx, /^Your recording from .* is saved\.$/).length === 1, 500, 'the message on the controls');
+  restedLong(dir);
   ctx.state.exported = true;
   await until(() => store.readJson(path.join(dir, 'info.json')).export.status === 'ready', 1000, 'the recording link');
   // A second launch finds nothing more to recover.
@@ -3708,6 +3713,7 @@ test('recovery after a crash keeps a finished summary and coach review byte for 
 
 for (const how of DRIVES) {
   test('a meeting cut short by a crash gets its summary, its coach review and its page on a drive that ' + how, async (t) => {
+  restedLong(dir);
     const ctx = setup();
     const id = '2026-10-29-0900-old-call';
     const dir = P.meetingDir(ctx.dataDir, id);
@@ -3727,6 +3733,7 @@ for (const how of DRIVES) {
     assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
     assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.t === 'ended').length, 1);
     await ctx.rec.shutdown();
+    restedLong(dir);
   });
 }
 
@@ -4088,7 +4095,7 @@ const R = require('../lib/review');
 test('metrics.md leaves a muted stretch out of talk share and says how long it was', async () => {
   const ctx = setup();
   const m = await started(ctx, { title: 'Muted call' });
-  m.startedAt -= 5 * MIN;
+  beganEarlier(m, 5 * MIN);
   ctx.rec.append(m, { t: 'muted', src: 'them', muted: true, ts: m.startedAt + 60_000 });
   ctx.rec.append(m, { t: 'muted', src: 'them', muted: false, ts: m.startedAt + 180_000 });
   say(m, 'me', 'Let me walk you through the plan while you are muted.', 70, 60);
@@ -4812,7 +4819,7 @@ test('page sharing keeps transport errors and reflected credentials out of repli
     return { ok: true, json: async () => ({ id }) };
   } });
   t.after(() => fs.rmSync(ctx.dataDir, { recursive: true, force: true }));
-  const info = { meeting_id: meeting, page_owner: 'owner-a', media_owner: 'owner-a', title: 'Pricing', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } };
+  const info = { meeting_id: meeting, page_owner: 'owner-a', media_owner: 'owner-a', title: 'Pricing', started_at: '2026-10-30T10:30:00Z', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } };
   for (let i = 0; i < 2; i++) {
     // Each bad reply needs a separate create. A held page cannot be retried.
     const id = meeting + '-' + i;
@@ -4905,6 +4912,7 @@ test('ready debounces changes, serializes publication and patches the newest not
   patchSettings(ctx.settingsFile, { review: false });
   ctx.ready();
   ctx.rename('First rename');
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
   ctx.rename('Second rename');
   assert.equal(requests.length, 0);
   await until(() => requests.length, 1000, 'first publish');
@@ -5525,6 +5533,7 @@ test('page owner is bound at capture, before export and before the first POST, a
   assert.deepEqual(c.requests, []);
   // Offline before dispatch is retryable. A failed POST itself may have been accepted.
   const credential = c.auth.credential;
+  ctx.rec.writes.letGo(m.id); // as after its Stop
   c.auth.credential = async () => null;
   c.login('first-user', 'replacement');
   c.rec.pages.signedIn();

@@ -26,7 +26,7 @@ const store = require('../lib/store');
 const CallFiles = require('../lib/call-files');
 const Q = require('../lib/prompts');
 const CC = require('../lib/callcard');
-const { fakeSdk, FakeCaptureClient, holdLog, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, fakeSdk, FakeCaptureClient, holdLog, tick, until, useMeetingsDir } = require('./helpers');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 const MIN = 60_000;
@@ -360,6 +360,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     deliveryTiming: SEND,
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   const noop = () => {};
   const updater = {
     ready: true, unpack: null,
@@ -892,11 +893,7 @@ test('Stop\'s last events are still in memory: Quit and Restart both wait until 
   await a.rec.startPromise;
   await tick(30);
   const { dir } = a.rec.m;
-  const real = fs.appendFileSync;
-  const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
-    if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
-    return real(file, ...rest);
-  });
+  const held = holdLog(t, () => dir);
   await a.rec.stop('user');
   FakeCaptureClient.instances.at(-1).fileReady();
   await tick(60);
@@ -1201,6 +1198,7 @@ test('a last line that waits for its file is noted as owed until it is written, 
     const { rec, write, release, lines } = heldCall(t, { owe: (id, what, origin, info, still = true) => { if (still) owed.add(what); else owed.delete(what); } });
     const written = write();
     assert.deepEqual([[...owed], rec.holdsUpdate('restart')], [['event'], ['saving']], 'noted, and Restart waits');
+    await tick(5); // the try under way is over, the next one waits
     if (quit) rec.closed = true;
     release();
     await written;

@@ -18,7 +18,7 @@ const { Recorder, TIMING } = require('../lib/recorder');
 const { recordingBegan, recordingsRoot } = require('../lib/recording-file');
 const store = require('../lib/store');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const FAST = {
   transcriptSettleMs: 5, finalLinesMs: 60, finalMinMs: 5, socketCloseMs: 100, wsConnectMs: 200, requestMs: 300, captureStartMs: 1000,
@@ -71,6 +71,7 @@ function setup(t, { platform = 'win32', blankDisplay = true, timing, deps } = {}
     ...(deps || {}),
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   t.after(() => rec.shutdown());
   return { rec, logs, flashes, notes, held };
 }

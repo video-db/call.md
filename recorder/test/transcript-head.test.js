@@ -10,7 +10,7 @@ const store = require('../lib/store');
 const Gate = require('../lib/meeting-guard');
 const { CallWrites } = require('../lib/call-writes');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir } = require('./helpers');
+const { atLaunch, useMeetingsDir } = require('./helpers');
 const { CAPTURE_DOWN_NOTICE, CAPTURE_UP_NOTICE } = require('../lib/mix');
 
 const START = Date.parse('2026-12-20T19:00:00Z');
@@ -144,6 +144,7 @@ function fixture(t, { eventsList, label = { video_id: 'm-1', indexed: true, name
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { headFills: new Map(), d: { dataDir: root, getSettings: () => ({}) }, closed: false, quitting: false, m: null, balanceAccount: 0, pages: { owner: () => 'owner-1' }, log() {}, renderReview: () => { rec.rendered = (rec.rendered || 0) + 1; return null; },
     client: async () => ({ apiKey: 'k', videoWords: async (c, v, guard) => { asked.push([c, v]); return vdbWords(guard, rec); } }) });
+  atLaunch(rec);
   return { rec, id, dir, asked, info: () => store.readJson(path.join(dir, 'info.json')), events: () => store.readJsonLines(path.join(dir, 'events.jsonl')) };
 }
 

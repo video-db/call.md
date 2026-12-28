@@ -16,9 +16,10 @@ const path = require('path');
 const { Recorder } = require('../lib/recorder');
 const { AudioCapture } = require('../lib/capture');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
 const P = require('../lib/paths');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { recorderDied, atLaunch, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const TIMING = {
   transcriptSettleMs: 5, finalLinesMs: 150, finalMinMs: 20, socketCloseMs: 100, wsConnectMs: 200, reconnectMs: [10, 20, 40], reconnectEveryMs: 50,
@@ -51,6 +52,7 @@ function setup(t, { dataDir: reuse, listFails = false, keepCapture = false, plat
     timing: { ...TIMING, ...timing }, deliveryTiming: { ...SEND, ...sending },
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   t.after(() => rec.shutdown());
   return { rec, dataDir, state, logs, flashes, account };
 }
@@ -81,6 +83,7 @@ function stuck(ctx, { exp = {}, info = {}, file = {}, noFile = false } = {}) {
     export: { status: 'pending', stage: 'exporting', since: at, tracks: [{ rtstream_id: 'rts-mic', side: 'me', created_at: 1, state: 'pending' }, { rtstream_id: 'rts-sys', side: 'them', created_at: 1, state: 'pending' }], ...exp },
     ...info,
   });
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '{"t":"ended"}\n');
   if (!noFile) FakeCaptureClient.files.push({ recordingId: 'live-old', sessionId: 'cap-old', stage: 'awaiting_token', durationSeconds: 10.2, partial: false, partialReason: null, ...file });
   return { id, dir };
 }
@@ -308,6 +311,7 @@ test('the capture ends mid-call and starts again: a definite yes from either pro
     const { m, c } = await record(ctx);
     FakeCaptureClient.listFails = order[1];
     c.crash();
+    recorderDied(m.dir);
     await until(() => FakeCaptureClient.instances.length === 2 && !m.captureDown && did(client(), 'start'), 2000, 'the restart');
     await tick(60);
     assert.deepEqual([infoOf(m.dir).capture_local, infoOf(m.dir).capture_unsure], [true, undefined]);

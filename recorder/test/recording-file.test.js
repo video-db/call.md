@@ -26,7 +26,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { trayMenu, sendingLine, flatItems } = require('../lib/menus');
-const { holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, recorderDied, holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const SLOW_MS = 10_000; // for a step that must come, however busy the computer is
@@ -90,6 +90,7 @@ function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, 
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker);
+  atLaunch(rec);
   return { rec, dataDir, settingsFile, state, logs, notes, account, ui };
 }
 
@@ -724,6 +725,7 @@ for (const later of ['in the same session', 'in the same session, with its video
       const kept = eventsIn(m.dir).filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t);
       assert.deepEqual(kept, atQuit ? ['muted', 'ended'] : []);
       assert.equal(infoOf(m.dir).status, 'recording', 'the next launch finishes it');
+      recorderDied(m.dir);
       rec = setup({ dataDir: first.dataDir, keepCapture: true }).rec;
       t.after(() => rec.shutdown());
       assert.deepEqual(rec.resumeExportPolls(), [m.id]);
@@ -731,14 +733,15 @@ for (const later of ['in the same session', 'in the same session, with its video
       sender = client();
       if (atQuit) assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
     } else if (later === 'with another call in its folder') {
-      fs.renameSync(m.dir, `${m.dir}-moved`);
-      fs.mkdirSync(m.dir);
+      const { dir } = m; // the held call goes on in a new one
+      fs.renameSync(dir, `${dir}-moved`);
+      fs.mkdirSync(dir);
       const other = JSON.stringify({ meeting_id: m.id, title: 'Another', status: 'recording', started_at: new Date().toISOString(), capture_session_id: 'cap-other' });
-      fs.writeFileSync(path.join(m.dir, 'info.json'), other);
+      fs.writeFileSync(path.join(dir, 'info.json'), other);
       held.mock.restore();
       await tick(100);
-      assert.deepEqual(fs.readdirSync(m.dir), ['info.json']);
-      assert.equal(fs.readFileSync(path.join(m.dir, 'info.json'), 'utf8'), other);
+      assert.deepEqual(fs.readdirSync(dir), ['info.json']);
+      assert.equal(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'), other);
       return;
     } else if (reported) {
       held.mock.restore();
@@ -771,6 +774,7 @@ test('Call.md itself closed mid-call: the meeting is recovered, waits for its fi
   const m = first.rec.m;
   assert.equal(infoOf(m.dir).status, 'recording');
   // Call.md dies here: no stop, no shutdown. The capture program closes what it has when it next starts.
+  recorderDied(m.dir);
 
   const again = setup({ dataDir: first.dataDir, keepCapture: true });
   assert.deepEqual(again.rec.resumeExportPolls(), [m.id]);
@@ -1253,6 +1257,7 @@ test('Quit, the plugin, restart and sign-out agree across old pending phases wit
     fs.mkdirSync(dir, { recursive: true });
     const date = new Date(Date.now() - n * MIN).toISOString();
     store.writeJson(path.join(dir, 'info.json'), { started_at: date, ended_at: date, capture_session_id: 'session-' + n, media_owner: 'owner-a', status: 'complete', export: exp });
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '{"t":"ended"}\n'); // one that is gone would be waited for
     return id;
   };
   for (let n = 0; n < 31; n++) add(n, { status: 'failed' });
@@ -1450,10 +1455,15 @@ test('an interrupted save retains its marker and cancels Quit', async (t) => {
   ctx.rec.start({});
   await ctx.rec.startPromise;
   const m = ctx.rec.m;
-  ctx.rec.saveInfo = () => { throw new Error('disk full'); };
+  const save = Gate.replace;
+  const full = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+    if (c.id === m.id && path.basename(file) === 'info.json') throw new Error('disk full');
+    return save(c, file, ...rest);
+  });
   await menu.quit();
   await menu.answerQuit('quit-stop');
   await ctx.rec.stopPromise;
+  assert.ok(full.mock.callCount() > 0);
   assert.equal(infoOf(m.dir).status, 'recording');
   assert.deepEqual(ctx.rec.notReady(), [m.id]);
   menu.advance(31 * MIN);
@@ -2267,7 +2277,7 @@ for (const site of ['boot', 'update', 'sign-in during update', 'sign-in', 'state
     let dispatched = false;
     const failures = failMeetingRead(t, m.dir, stack => {
       const n = ctx.requests.length;
-      if (site === 'boot') return stack.includes('Recorder.resumeExportPolls') && !stack.includes('startedAtOf');
+      if (site === 'boot') return stack.includes('Recorder.resumeCall');
       if (site === 'update' || site === 'sign-in during update') return stack.includes('PageQueue.update');
       if (site === 'sign-in') return stack.includes('PageQueue.signedIn');
       if (site === 'state') return stack.includes('PageQueue.state') && account.signedIn;
@@ -3849,6 +3859,7 @@ async function removalFixture(t, state) {
   save({ meeting_id: id, page_owner: 'A', media_owner: 'A', title: 'Call', status: 'complete',
     started_at: '2026-10-30T10:00:00Z', ended_at: '2026-10-30T10:02:00Z',
     export: { status: 'ready', stream_url: 'https://example.invalid/recording.m3u8' } });
+  fs.writeFileSync(path.join(path.dirname(file), 'events.jsonl'), '');
   if (state.startsWith('legacy')) {
     const info = read();
     delete info.media_owner;

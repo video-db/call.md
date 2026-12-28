@@ -12,7 +12,7 @@ const Gate = require('../lib/meeting-guard');
 const drive = require('../lib/drive');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const { atLaunch, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 const sources = S.summarySources([
   { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
   { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
@@ -124,7 +124,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const dir = path.join(root, id);
   fs.mkdirSync(dir);
   const startedAt = Date.parse('2026-12-10T09:00:00Z');
-  const info = { title: 'Release', started_at: new Date(startedAt).toISOString(), ended_at: new Date(startedAt + 60000).toISOString(), duration_sec: 60, status: 'complete', collection_id: 'collection', export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' }, ...meeting };
+  const info = { meeting_id: id, capture_session_id: 'session-one', title: 'Release', started_at: new Date(startedAt).toISOString(), ended_at: new Date(startedAt + 60000).toISOString(), duration_sec: 60, status: 'complete', collection_id: 'collection', export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' }, ...meeting };
   store.writeJson(path.join(dir, 'info.json'), info);
   if (speech) for (const row of sources) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: startedAt + row.at * 1000, src: row.id ? 'them' : 'me', start: row.at, end: row.at + 5, text: row.quote });
   store.writeFileAtomic(path.join(dir, 'summary.md'), md.renderSummaryMarkdown({ title: info.title, startedAt, durationSec: 60 }));
@@ -133,6 +133,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { d: { dataDir: root, getSettings: () => settings, auth: { status: () => ({ signedIn: true }) } }, summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
   rec.paths = { state: path.join(root, 'state.json'), meetings: root };
+  atLaunch(rec);
   rec.delivery = { summary: () => null, finishing: () => false, startHeld: () => false, holdsUpdate: () => false };
   rec.pendingRecordings = new Map();
   rec.d.ui = { state() {} };
@@ -945,9 +946,9 @@ test('a temp whose name never identifies its open handle receives no private byt
   let checks = 0, writes = 0;
   t.mock.method(fs, 'lstatSync', (file, options) => {
     const result = stat(file, options);
-    if (options?.bigint && path.basename(file).startsWith('.callmd-')) {
+    if (options?.bigint && path.basename(file) === 'payload') {
       checks++;
-      result.size += 1n;
+      result.ino += 1n;
     }
     return result;
   });
@@ -1048,7 +1049,7 @@ for (const kind of ['summary', 'coach']) {
   });
 }
 
-test('a rename refused for a moment does not lose the coach pending mark or leave a temp', t => {
+test('a rename refused for a moment does not lose the coach pending mark or leave a temp', async t => {
   const { rec, id, dir } = fixture(t);
   const { pinWriting } = require('../lib/writing-origin');
   const rename = fs.renameSync;
@@ -1060,7 +1061,7 @@ test('a rename refused for a moment does not lose the coach pending mark or leav
     }
     return rename(from, to);
   });
-  assert.equal(rec.markCoachPending(pinWriting(rec, id)), true);
+  assert.equal(await rec.markCoachPending(pinWriting(rec, id)), true);
   assert.equal(refused, 2);
   assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'pending');
   assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
@@ -1191,6 +1192,7 @@ for (const kind of ['summary', 'coach']) {
     rec.renderReview = () => {};
     numberByFirstBlock(t);
     await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
+    atLaunch(rec);
     assert.equal(store.readJson(path.join(dir, kind + '.json'))?.status, 'ready');
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
   });

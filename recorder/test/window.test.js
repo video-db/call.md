@@ -28,7 +28,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const store = require('../lib/store');
 const { loadSettings, patchSettings, sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
-const { holdLog, fakeSdk, FakeCaptureClient, FAKE_WINDOWS, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, holdLog, fakeSdk, FakeCaptureClient, FAKE_WINDOWS, tick, until, useMeetingsDir } = require('./helpers');
 const { trayMenu, controlsMenu, flatItems } = require('../lib/menus');
 
 const CLI = path.join(__dirname, '..', '..', 'scripts', 'callmd.mjs');
@@ -679,6 +679,7 @@ function setup({ platform = 'darwin', timing, runtimeKey = 'videodb 0.3.2, captu
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker);
+  atLaunch(rec);
   return { rec, dataDir, meetingsDir, settingsFile, state, ui, logs, notes };
 }
 

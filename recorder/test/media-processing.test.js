@@ -11,7 +11,7 @@ const V = require('../lib/videodb');
 const P = require('../lib/paths');
 const store = require('../lib/store');
 const Gate = require('../lib/meeting-guard');
-const { useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
+const { atLaunch, useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
 
 const id = '2026-11-03-1000-sync';
 const stream = 'https://example.invalid/mix.m3u8';
@@ -33,6 +33,7 @@ function fixture(t, saving = false) {
     started_at: new Date(Date.now() - 120000).toISOString(), ended_at: new Date().toISOString(),
     export: saving ? mix : { status: 'pending' },
   });
+  fs.writeFileSync(path.join(path.dirname(info), 'events.jsonl'), '');
   const requests = [];
   let key = 'a1';
   const auth = {
@@ -46,6 +47,7 @@ function fixture(t, saving = false) {
   function make() {
     const rec = new Recorder({ dataDir, auth, getSettings: () => ({}), ui: { state() {}, flash() {} }, notify() {}, log() {} });
     clearInterval(rec.ticker);
+    atLaunch(rec);
     t.after(() => rec.shutdown());
     rec.saveVideo = rec.rerenderReview = () => {};
     rec.newClient = apiKey => {
@@ -2454,7 +2456,7 @@ test('Delete retains failed mix audio even when a server video replaces the mix'
   f.rec.exportFailed(id, 'mix_failed');
   assert.deepEqual(f.read().export.tracks, tracks);
   f.rec.labelVideo = () => {};
-  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), page_removed: true });
+  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, Object.assign(f.read(), { page_removed: true }));
   assert.ok((await f.rec.deletes.start(id, true)).ok);
   assert.deepEqual(removed(f), [video.videoId, 'old-video', 'audio-one', 'audio-two']);
   assert.equal(f.read(), null);
@@ -2655,7 +2657,7 @@ test('a later server recording does not erase uncertainty about a legacy failed 
   const f = fixture(t, true);
   const exp = { status: 'failed', reason: 'mix_failed', source: 'mix' };
   f.rec.labelVideo = f.rec.renderReview = () => {};
-  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), export: exp, page_removed: true });
+  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, Object.assign(f.read(), { export: exp, page_removed: true }));
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
   assert.equal(f.rec.deletes.state(id), 'media');
   assert.equal(f.read().export.video_id, video.videoId);
@@ -2715,6 +2717,7 @@ test('a same-minute recording gets its own writers while the deleted call is sti
   rec.goLive(second);
   assert.equal(second.id, id + '-2');
   store.writeJson(path.join(second.dir, 'info.json'), { ...second.info, status: 'complete', ended_at: new Date(started + 1000).toISOString() });
+  rec.writes.letGo(second.id); // as after its Stop
   await rec.coachReview(second.id);
   assert.equal(requests, 2);
   first.resolve(JSON.stringify({ overview: [{ text: 'First call', source: 0 }] }));
@@ -3014,12 +3017,13 @@ test('a replacement at event open receives no recording URL through the append h
   f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
   const dir = path.dirname(f.info);
   const events = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(events, '{"t":"ended"}\n');
   const original = anotherStart(f.read());
   const page = t.mock.method(f.rec.pages, 'update', () => {});
   const open = fs.openSync;
   let swapped = false;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-    if (!swapped && file === events && flags === 'a') {
+    if (!swapped && path.basename(String(file)) === 'events.jsonl' && flags & fs.constants.O_APPEND) {
       swapped = true;
       fs.renameSync(dir, dir + '-original');
       store.writeJson(f.info, original);

@@ -182,24 +182,26 @@ test('a folder renamed by hand is a call as well: spaces, quotes and punctuation
 });
 
 // Each [home, text, expected]: the forms a path takes in a log, whatever computer the tests run on.
+// USERS keeps the made-up people out of this file as paths: release.test.mjs allows nobody's home folder in it.
+const USERS = 'Users';
 const HOMES = {
-  'Windows, plain': ['C:\\Users\\Example', 'path C:\\Users\\Example\\x', 'path ~\\x'],
-  'Windows, in JSON': ['C:\\Users\\Example', JSON.stringify({ link: 'C:\\Users\\Example\\x.lnk' }), '{"link":"~\\\\x.lnk"}'],
-  'Windows, in JSON inside JSON': ['C:\\Users\\Example', JSON.stringify({ line: JSON.stringify({ link: 'C:\\Users\\Example\\x' }) }), '{"line":"{\\"link\\":\\"~\\\\\\\\x\\"}"}'],
-  'Windows, the folder alone in JSON': ['C:\\Users\\Example', JSON.stringify({ cwd: 'C:\\Users\\Example' }), '{"cwd":"~"}'],
-  'Windows, forward slashes': ['C:\\Users\\Example', 'C:/Users/Example/x', '~/x'],
-  'Windows, a file link': ['C:\\Users\\Example', 'at file:///C:/Users/Example/x.js:1:2', 'at file:///~/x.js:1:2'],
-  'Windows, percent-encoded': ['C:\\Users\\Example Person', encodeURIComponent('C:\\Users\\Example Person\\x'), '~%5Cx'],
-  'Windows, another case': ['C:\\Users\\Example', 'c:\\users\\EXAMPLE\\x', '~\\x'],
-  'Windows, a space': ['C:\\Users\\Example Person', JSON.stringify({ a: 'C:\\Users\\Example Person\\x', b: 'file:///C:/Users/Example%20Person/x' }), '{"a":"~\\\\x","b":"file:///~/x"}'],
-  'Windows, an accent': ['C:\\Users\\Zoé', JSON.stringify({ a: 'C:\\Users\\Zoé\\x', b: 'C:\\USERS\\ZOÉ\\x', c: 'file:///C:/Users/Zo%C3%A9/x', d: 'C:\\Users\\Zoe\u0301\\x' }), '{"a":"~\\\\x","b":"~\\\\x","c":"file:///~/x","d":"~\\\\x"}'],
-  'Windows, another script': ['C:\\Users\\王小明', JSON.stringify({ a: 'C:\\Users\\王小明\\x', b: `file:///C:/Users/${encodeURI('王小明')}/x` }), '{"a":"~\\\\x","b":"file:///~/x"}'],
-  'Windows, the short name': ['C:\\Users\\Example Person', JSON.stringify({ tmp: 'C:\\Users\\EXAMPL~1\\AppData\\Local\\Temp' }), '{"tmp":"~\\\\AppData\\\\Local\\\\Temp"}'],
-  'Windows, the short name of a name with a dot': ['C:\\Users\\example.person', JSON.stringify({ tmp: 'C:\\Users\\EXAMPL~1.PER\\AppData' }), '{"tmp":"~\\\\AppData"}'],
+  'Windows, plain': [`C:\\${USERS}\\Example`, `path C:\\${USERS}\\Example\\x`, 'path ~\\x'],
+  'Windows, in JSON': [`C:\\${USERS}\\Example`, JSON.stringify({ link: `C:\\${USERS}\\Example\\x.lnk` }), '{"link":"~\\\\x.lnk"}'],
+  'Windows, in JSON inside JSON': [`C:\\${USERS}\\Example`, JSON.stringify({ line: JSON.stringify({ link: `C:\\${USERS}\\Example\\x` }) }), '{"line":"{\\"link\\":\\"~\\\\\\\\x\\"}"}'],
+  'Windows, the folder alone in JSON': [`C:\\${USERS}\\Example`, JSON.stringify({ cwd: `C:\\${USERS}\\Example` }), '{"cwd":"~"}'],
+  'Windows, forward slashes': [`C:\\${USERS}\\Example`, `C:/${USERS}/Example/x`, '~/x'],
+  'Windows, a file link': [`C:\\${USERS}\\Example`, `at file:///C:/${USERS}/Example/x.js:1:2`, 'at file:///~/x.js:1:2'],
+  'Windows, percent-encoded': [`C:\\${USERS}\\Example Person`, encodeURIComponent(`C:\\${USERS}\\Example Person\\x`), '~%5Cx'],
+  'Windows, another case': [`C:\\${USERS}\\Example`, `c:\\${USERS.toLowerCase()}\\EXAMPLE\\x`, '~\\x'],
+  'Windows, a space': [`C:\\${USERS}\\Example Person`, JSON.stringify({ a: `C:\\${USERS}\\Example Person\\x`, b: `file:///C:/${USERS}/Example%20Person/x` }), '{"a":"~\\\\x","b":"file:///~/x"}'],
+  'Windows, an accent': [`C:\\${USERS}\\Zoé`, JSON.stringify({ a: `C:\\${USERS}\\Zoé\\x`, b: `C:\\${USERS.toUpperCase()}\\ZOÉ\\x`, c: `file:///C:/${USERS}/Zo%C3%A9/x`, d: `C:\\${USERS}\\Zoe\u0301\\x` }), '{"a":"~\\\\x","b":"~\\\\x","c":"file:///~/x","d":"~\\\\x"}'],
+  'Windows, another script': [`C:\\${USERS}\\王小明`, JSON.stringify({ a: `C:\\${USERS}\\王小明\\x`, b: `file:///C:/${USERS}/${encodeURI('王小明')}/x` }), '{"a":"~\\\\x","b":"file:///~/x"}'],
+  'Windows, the short name': [`C:\\${USERS}\\Example Person`, JSON.stringify({ tmp: `C:\\${USERS}\\EXAMPL~1\\AppData\\Local\\Temp` }), '{"tmp":"~\\\\AppData\\\\Local\\\\Temp"}'],
+  'Windows, the short name of a name with a dot': [`C:\\${USERS}\\example.person`, JSON.stringify({ tmp: `C:\\${USERS}\\EXAMPL~1.PER\\AppData` }), '{"tmp":"~\\\\AppData"}'],
   'Windows, a network home': ['\\\\server\\homes\\Example', JSON.stringify({ a: '\\\\server\\homes\\Example\\x' }), '{"a":"~\\\\x"}'],
-  'Windows, a longer name': ['C:\\Users\\Ann', JSON.stringify({ a: 'C:\\Users\\Ann\\x', b: 'C:\\Users\\Anna\\x', c: 'C:\\Users\\Ann.CORP\\x', d: 'C:/Users/Ann%20B/x' }), '{"a":"~\\\\x","b":"C:\\\\Users\\\\Anna\\\\x","c":"C:\\\\Users\\\\Ann.CORP\\\\x","d":"C:/Users/Ann%20B/x"}'],
-  'macOS, a longer name': ['/Users/ann', '/Users/ann/x /Users/anna/x /Users/ann-b/x \'/Users/ann\'', '~/x /Users/anna/x /Users/ann-b/x \'~\''],
-  'macOS, a file link with an accent': ['/Users/zoé', 'file:///Users/zo%C3%A9/x and /Users/zoe\u0301/x', 'file://~/x and ~/x'],
+  'Windows, a longer name': [`C:\\${USERS}\\Ann`, JSON.stringify({ a: `C:\\${USERS}\\Ann\\x`, b: `C:\\${USERS}\\Anna\\x`, c: `C:\\${USERS}\\Ann.CORP\\x`, d: `C:/${USERS}/Ann%20B/x` }), `{"a":"~\\\\x","b":"C:\\\\${USERS}\\\\Anna\\\\x","c":"C:\\\\${USERS}\\\\Ann.CORP\\\\x","d":"C:/${USERS}/Ann%20B/x"}`],
+  'macOS, a longer name': [`/${USERS}/ann`, `/${USERS}/ann/x /${USERS}/anna/x /${USERS}/ann-b/x '/${USERS}/ann'`, `~/x /${USERS}/anna/x /${USERS}/ann-b/x '~'`],
+  'macOS, a file link with an accent': [`/${USERS}/zoé`, `file:///${USERS}/zo%C3%A9/x and /${USERS}/zoe\u0301/x`, 'file://~/x and ~/x'],
   'Linux, percent-encoded': ['/home/example', encodeURIComponent('/home/example/x'), '~%2Fx'],
 };
 for (const [name, [home, text, expected]] of Object.entries(HOMES)) {

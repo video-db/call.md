@@ -257,7 +257,52 @@ test('Words from the recording stay out as after a crash, before and after the l
   assert.equal(T.beginsWithCall([...log, { ...end, kept: true }], info), false);
 });
 
-// ------------------------------------------------------------ what stays behind
+// ------------------------------------------------------------ what the person hears, and what stays behind
+
+const saidOf = (ctx) => ctx.flashes.filter((f) => /files couldn't be saved/.test(f.text || ''));
+
+test('A drive that never answers: the person hears it some seconds after Stop, once, and that Call.md finishes the call', async (t) => {
+  const ctx = await setup(t, { timing: { finishWaitMs: 100, tellWaitsMs: 600 } });
+  const { rec, m, flags, notes } = ctx;
+  stick(flags, true);
+  await rec.setMuted('me', true);
+  await rec.stop('user');
+  assert.equal(saidOf(ctx).length, 0);
+  await until(() => saidOf(ctx).length, 3000, 'the message');
+  assert.match(saidOf(ctx)[0].text, /Call\.md finishes them the next time it starts\.$/);
+  await tick(800);
+  assert.equal(saidOf(ctx).length, 1);
+  assert.equal(notes.filter((n) => /couldn't be saved/.test(n.body)).length, 1);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'recording');
+});
+
+test('A drive that answers after that: the message is taken back, and the call is said to be saved', async (t) => {
+  const ctx = await setup(t, { timing: { finishWaitMs: 100, tellWaitsMs: 400 } });
+  const { rec, m, flags, notes, flashes, dataDir } = ctx;
+  stick(flags, true);
+  await rec.setMuted('me', true);
+  await rec.stop('user');
+  await until(() => saidOf(ctx).length, 3000, 'the message');
+  stick(flags, false);
+  await until(() => flashes.at(-1).kind === 'saved', 5000, 'the Saved card');
+  assert.ok(flashes.some((f) => f.clear && f.slot === saidOf(ctx)[0].slot), 'it leaves the controls');
+  assert.equal(notes.find((n) => /couldn't be saved/.test(n.body)).closed, true);
+  assert.deepEqual(kinds(events(m)).slice(-2), ['muted', 'ended']);
+  await until(() => !left(dataDir).length, 2000, 'nothing kept');
+});
+
+test('Where not even the marks can be kept, the person hears that the end of the transcript may be missing', async (t) => {
+  const ctx = await setup(t, { timing: { finishWaitMs: 5000, eventStopMs: [10, 20] } });
+  const { rec, m, flags, dataDir } = ctx;
+  await until(() => left(dataDir).length, 2000, 'the room');
+  fs.rmSync(path.join(dataDir, 'call-marks'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'call-marks'), 'in the way');
+  DRIVE.full(flags, true);
+  said(rec, m, 'them', 'Later one.');
+  assert.equal((await rec.stop('user')).saved, false);
+  await until(() => saidOf(ctx).length, 3000, 'the message');
+  assert.match(saidOf(ctx)[0].text, /finishes the call the next time it starts, but the end of the transcript may be missing\.$/);
+});
 
 test('A launch removes the files of finished and deleted calls, and never one that a recording still needs', async (t) => {
   const { rec, dataDir } = await setup(t);

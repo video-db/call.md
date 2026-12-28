@@ -147,6 +147,7 @@ const FILE_CLAIM = { writer: 'delivery', requires: [...OUTCOME.requires, 'captur
 // And what the video's name and label are decided from.
 const LABEL = { writer: 'label', requires: ['title', 'title_revision', 'export', 'media_owner', 'label'] };
 const QUIT_LOG_FLUSH_MS = 2_000;
+const MARKS_SAY_MS = 1_000; // Stop's message waits this long at most to know whether the call's marks were kept
 const QUIT_LAST_MS = 1_500; // kept at Quit for what comes after the calls' files
 const OUTCOME_WAIT_MS = 60_000; // events.jsonl and summary.md held by another program when a recording is ready or failed
 const SHARE_EXPORT_CHECK_MS = 20_000; // share and clip wait this long for a look at the recording, then say it is not ready
@@ -223,6 +224,7 @@ const TIMING = Object.freeze({
   quietLineMs: 10_000, // nothing happened for this long: a line says so (noteQuiet)
   eventRetryMs: 1000, // events.jsonl held by another program, or a full disk: the events kept in memory are tried again this often
   eventStopMs: [100, 200, 400, 800], // and after these waits at Stop, before the call is finished
+  tellWaitsMs: 15_000, // after Stop, the person hears that the drive doesn't answer
   quitRetryMs: 250, // and this often at Quit
   marksWaitMs: 300, // Stop's last lines wait longer than this: what the next launch has to know of them is kept (call-marks.js)
   finishWaitMs: 5000, // Stop waits this long for the call's files; after that they are finished in the background
@@ -2645,6 +2647,7 @@ class Recorder {
       ended: null, // the event, from Stop on
       marksFile: null, // where they are kept if the log can't get them
       marksIn: null, // the folder that file is for, from the moment it is written
+      marksKept: false, // it is
       marksWork: Promise.resolve(), // one after the other
       transcriptOps: {}, // one start or stop at a time per side
       transcriptLive: false,
@@ -3197,12 +3200,17 @@ class Recorder {
     else if (saved === null) {
       // The call shows as processing and Record works again. What comes after the save, comes then.
       this.log('info', 'the files of the call are still being saved', { meeting: m.id });
+      const told = setTimeout(() => {
+        if (this.unfinished.has(m) && !this.quitting && !m.refused) this.sayInterrupted(m, { waits: true });
+      }, Math.max(0, this.t.tellWaitsMs - this.t.finishWaitMs));
+      told.unref?.();
       finishing.then(() => {
+        clearTimeout(told);
         this.afterSaved(m, { quit: this.quitting, late: true });
         if (card && !this.quitting && !this.m && !this.pending) this.savedCard(m, durationSec);
-      }, (error) => this.notSaved(m, error));
-      refused.then(() => { if (!this.closed) this.sayInterrupted(); });
-    } else this.sayInterrupted();
+      }, (error) => { clearTimeout(told); this.notSaved(m, error); });
+      refused.then(() => { if (!this.closed) this.sayInterrupted(m); });
+    } else this.sayInterrupted(m);
     // Nothing here may say that a recording is saved when its file failed.
     const failed = saved !== false && this.recordingFailed(m);
     if (saved !== false && reason !== 'quit') this.toldSaved.set(m.id, null); // one that fails later takes this back (deliveryFailed)
@@ -3245,14 +3253,28 @@ class Recorder {
   /** The call thread could not save the call after Stop had settled. */
   notSaved(m, error) {
     this.log('error', 'saving the meeting files failed', { meeting: m.id, error: error.code || error.name });
-    if (!this.closed && !m.refused) this.sayInterrupted();
+    if (!this.closed && !m.refused) this.sayInterrupted(m);
   }
 
-  sayInterrupted() {
-    const lost = 'The recording stopped, but its files could not be saved. Check that the disk has free space. Call.md finishes them the next time it starts.';
-    this.d.ui.flash({ kind: 'hint', tag: 'Recording', text: lost, ms: 15000 });
-    this.d.saveInterrupted?.();
-    this.d.notify({ title: 'Call.md', body: lost });
+  /** The files of a stopped call could not be saved now. waits: nothing refused them, the drive just doesn't answer. */
+  sayInterrupted(m, { waits = false } = {}) {
+    if (m.told) return;
+    const say = () => {
+      if (m.told || m.infoSaved) return;
+      m.told = true;
+      const lost = `The recording stopped, but its files couldn't be saved. Make sure the drive has free space and is connected. ${m.unwritten.length && !m.marksKept
+        ? 'Call.md finishes the call the next time it starts, but the end of the transcript may be missing.' : 'Call.md finishes them the next time it starts.'}`;
+      this.d.ui.flash({ kind: 'hint', slot: 'not-saved', tag: 'Recording', text: lost, ms: 15000 });
+      if (!waits) this.d.saveInterrupted?.();
+      const close = this.d.notify({ title: 'Call.md', body: lost });
+      m.takeBack = () => {
+        this.d.ui.flash({ slot: 'not-saved', clear: true });
+        if (typeof close === 'function') close();
+      };
+    };
+    if (!m.unwritten.length || m.marksKept) return say();
+    this.keepMarks(m); // which of the two is true is known in a moment
+    Promise.race([m.marksWork, sleep(MARKS_SAY_MS)]).then(say);
   }
 
   /**
@@ -4195,8 +4217,11 @@ class Recorder {
     if (!m.marksFile || !m.ended || m.finished || m.marksIn === m.id) return;
     const { id } = m;
     m.marksIn = id;
+    m.marksKept = false;
     this.marksWork(m, () => Marks.write(m.marksFile, { info: m.info, id, marks: m.marks, ended: m.ended })).then((kept) => {
-      if (!kept && m.marksIn === id) m.marksIn = null; // tried again at Quit
+      if (m.marksIn !== id) return;
+      if (kept) m.marksKept = true;
+      else m.marksIn = null; // tried again at Quit
     });
   }
 
@@ -4253,6 +4278,7 @@ class Recorder {
     m.titleSource = done.info.title_source;
     m.speech = done.speech;
     m.infoSaved = true;
+    m.takeBack?.(); // it isn't so any more
     this.dropMarks(m);
     this.indexRecording(m.id, m.info);
     this.addRow(m.job);

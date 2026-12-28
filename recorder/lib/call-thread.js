@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The call thread: runs the steps of call-files.js away from the main thread, one at a time, as
+ * The call thread, and the live one (live-saves.js): runs the steps of call-files.js away from the main thread, one at a time, as
  * call-writes.js sends them. It writes nothing on its own. The start and end of every disk
  * operation are noted in shared memory, so the main thread can tell a slow step from a stuck one.
  */
@@ -31,8 +31,11 @@ parentPort.on('message', async ({ n, name, job, verdict }) => {
   let reply;
   try {
     drive.take(verdict);
-    await F.prepare(job);
-    reply = { n, value: fakes.steps?.[name] ? fakes.steps[name](job, gate) : F.step(name, job) };
+    if (name === 'live') reply = { n, value: F.live(job) }; // nothing is asked first that could hold up the lines of a call
+    else {
+      await F.prepare(job);
+      reply = { n, value: fakes.steps?.[name] ? fakes.steps[name](job, gate) : F.step(name, job) };
+    }
   } catch (error) {
     reply = { n, error: { message: String(error?.message || error), code: error?.code, syscall: error?.syscall, system: error?.system } };
   }

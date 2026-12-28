@@ -22,6 +22,7 @@ const lock = require('./meeting-lock');
 const { realPath, readText, missingFor } = require('./file-id');
 const P = require('./paths');
 const store = require('./store');
+const { CallLog, turn } = require('./call-log');
 const T = require('./transcript');
 const md = require('./export-md');
 const { computeMetrics, mutedSpansFrom } = require('./coach');
@@ -566,6 +567,13 @@ function sweep(job) {
   });
 }
 
+let writing = null; // the log of the call being recorded, in the one thread that writes it
+/** A turn of the live thread (live-saves.js). log: comes with the first one, and when the call goes on in another folder. */
+function live({ log, ...job }) {
+  if (log) writing = CallLog.over(log);
+  return turn(writing, job);
+}
+
 const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, tick, link, summary, recap, review, sweep };
 
 /** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
@@ -597,4 +605,4 @@ function takeNotes() {
   return taken;
 }
 
-module.exports = { unfinished, note, takeNotes, step, prepare, useData, waiting: hinted, STEPS: Object.keys(STEPS) };
+module.exports = { live, unfinished, note, takeNotes, step, prepare, useData, waiting: hinted, STEPS: Object.keys(STEPS) };

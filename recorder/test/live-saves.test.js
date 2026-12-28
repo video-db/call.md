@@ -1,0 +1,215 @@
+'use strict';
+
+/** The call being recorded with its real live thread: a slow, a stuck and a missing disk, and what a crash leaves. */
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const store = require('../lib/store');
+const { FakeCaptureClient, tick, until } = require('./helpers');
+const { setup, events, said, settled, stick } = require('./live-fixture.cjs');
+const { slowDown, wait } = require('./live-fakes.cjs');
+
+test('A calls folder that takes half a second for every operation holds up neither Mute nor Pause nor the Stop click', async (t) => {
+  const ctx = await setup(t, { timing: { finishWaitMs: 300 } }), { rec, m, root, flags } = ctx;
+  Atomics.store(flags, 0, 500);
+  const touched = [];
+  const undo = slowDown(root, (name, args) => { // the main thread's own
+    const { stack } = new Error();
+    if (stack.includes('assertTempDir')) return; // tests only: that the folder is a temp one
+    touched.push(name + ' ' + path.basename(String(args[0])) + stack);
+    wait(500);
+  });
+  t.after(undo);
+  let longest = 0, last = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  t.after(() => clearInterval(beat));
+  const press = async (what, run) => {
+    const at = performance.now();
+    const answer = await run();
+    assert.ok(performance.now() - at < 450, `${what} took ${Math.round(performance.now() - at)} ms, after ${touched}`);
+    return answer;
+  };
+  assert.equal((await press('Mute', () => rec.setMuted('me', true))).ok, true);
+  assert.equal(FakeCaptureClient.instances[0].capturing().mic, false);
+  said(rec, m, 'them', 'While muted.');
+  assert.equal((await press('Pause', () => rec.pause())).ok, true);
+  assert.equal((await press('Resume', () => rec.resume())).ok, true);
+  assert.equal((await press('Unmute', () => rec.setMuted('me', false))).ok, true);
+  await tick(50);
+  assert.deepEqual(touched, [], 'the main thread left the folder alone');
+  assert.ok(longest < 400, `the main thread stood still for ${Math.round(longest)} ms`);
+  const at = performance.now();
+  const stopping = rec.stop('user');
+  await until(() => rec.status === 'stopping' && !Object.values(FakeCaptureClient.instances[0].capturing()).some(Boolean), 450, 'the capture stops');
+  assert.ok(performance.now() - at < 450);
+  Atomics.store(flags, 0, 20); // the rest of this test needn't take minutes
+  undo();
+  await stopping;
+  await until(() => store.readJson(path.join(m.dir, 'info.json')).status === 'processing', 20_000, 'the call is finished');
+  assert.deepEqual(events(m).filter((e) => ['started', 'muted', 'transcript', 'paused', 'resumed', 'ended'].includes(e.t)).map((e) => e.t),
+    ['started', 'muted', 'transcript', 'paused', 'resumed', 'muted', 'ended']);
+});
+
+test('Waiting saves are joined, and the newest state wins', async (t) => {
+  const { rec, m, flags } = await setup(t);
+  stick(flags, true);
+  const names = ['First', 'Second', 'Third'].map((title) => rec.renameCall(m.id, title));
+  for (let n = 0; n < 20; n += 1) said(rec, m, 'me', `Line ${n}.`);
+  await tick(50);
+  const turns = m.saves.number;
+  stick(flags, false);
+  assert.deepEqual(await Promise.all(names), [{ ok: true }, { ok: true }, { ok: true }]);
+  await settled(m);
+  assert.ok(m.saves.number - turns <= 2, 'one more turn has all of them');
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'Third');
+  assert.equal(m.title, 'Third');
+  assert.deepEqual(events(m).filter((e) => e.t === 'transcript').map((e) => e.text), Array.from({ length: 20 }, (_, n) => `Line ${n}.`));
+  await rec.stop('user');
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'Third');
+});
+
+test('Stop writes what still waits before the call counts as saved, and Quit does too', async (t) => {
+  for (const how of ['stop', 'quit']) {
+    const { rec, m, flags, writes } = await setup(t);
+    Atomics.store(flags, 0, 4);
+    const saving = rec.renameCall(m.id, 'Named late');
+    for (let n = 0; n < 10; n += 1) said(rec, m, 'me', `Line ${n}.`);
+    await rec.setMuted('me', true);
+    if (how === 'stop') assert.equal((await rec.stop('user')).saved, true);
+    else await rec.shutdown({ deadline: performance.now() + 20_000 });
+    assert.deepEqual(await saving, { ok: true });
+    const info = store.readJson(path.join(m.dir, 'info.json')), kinds = events(m).map((e) => e.t);
+    assert.deepEqual([info.status, info.title], ['processing', 'Named late']);
+    assert.equal(kinds.filter((k) => k === 'transcript').length, 10);
+    assert.deepEqual(kinds.slice(-2), ['muted', 'ended']);
+    assert.match(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /Line 9\./);
+    assert.equal(fs.existsSync(path.join(m.dir, '.callmd-recording')), false);
+    await writes.close(5000);
+    assert.equal(writes.ended, true);
+  }
+});
+
+test('While the disk never answers, Stop and Quit still do, and nothing says that the call was saved', async (t) => {
+  const { rec, m, flags, writes, logs } = await setup(t, { timing: { finishWaitMs: 100 } });
+  stick(flags, true);
+  await rec.setMuted('me', true);
+  await until(() => logs.some((l) => l.msg === 'events of the recording wait to be written'), 1000, 'the log says so');
+  const at = performance.now();
+  const stopped = await rec.stop('user');
+  assert.ok(performance.now() - at < 2000);
+  assert.equal(stopped.saved, false);
+  assert.ok(rec.holdsUpdate('quit').includes('unfinished'), 'an update waits');
+  await rec.shutdown({ deadline: performance.now() + 2500 });
+  assert.ok(performance.now() - at < 6000);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'recording', 'the next launch finishes it');
+  assert.equal(events(m).filter((e) => e.t === 'ended').length, 0);
+  assert.equal(fs.existsSync(path.join(m.dir, '.callmd-recording')), true);
+  void writes;
+});
+
+test('A stop whose lines come late is finished then, once', async (t) => {
+  const { rec, m, flags, logs } = await setup(t, { timing: { finishWaitMs: 60 } });
+  stick(flags, true);
+  await rec.setMuted('me', true);
+  assert.equal((await rec.stop('user')).saved, false);
+  stick(flags, false);
+  await until(() => store.readJson(path.join(m.dir, 'info.json')).status === 'processing', 5000, 'finished');
+  assert.deepEqual(events(m).slice(-2).map((e) => e.t), ['muted', 'ended']);
+  assert.ok(logs.some((l) => l.msg === 'the waiting events of the recording were written'));
+  await until(() => !rec.holdsUpdate('quit').includes('unfinished'), 2000, 'nothing holds an update');
+});
+
+test('The call\'s folder goes while saves are on their way: they all end in the new one, and nothing in another call', async (t) => {
+  for (const what of ['gone', 'replaced']) {
+    const { rec, m, flags, root, logs } = await setup(t);
+    said(rec, m, 'me', 'Before.');
+    await settled(m);
+    const was = m.dir, before = m.id;
+    stick(flags, true);
+    const named = rec.renameCall(m.id, 'New name');
+    said(rec, m, 'me', 'On its way.');
+    fs.rmSync(was, { recursive: true });
+    if (what === 'replaced') {
+      fs.mkdirSync(was);
+      fs.writeFileSync(path.join(was, 'info.json'), JSON.stringify({ meeting_id: before, title: 'Another', status: 'processing', started_at: '2026-01-01T10:00:00.000Z', capture_session_id: 'cap-other' }));
+      fs.writeFileSync(path.join(was, 'events.jsonl'), '{"t":"started","ts":1}\n');
+    } else fs.utimesSync(root, new Date(), new Date());
+    const other = what === 'replaced' ? fs.readdirSync(was).map((name) => [name, fs.readFileSync(path.join(was, name), 'utf8')]) : null;
+    stick(flags, false);
+    await until(() => logs.some((l) => l.msg === 'the live call goes on in a new folder'), 15_000, 'the move');
+    said(rec, m, 'me', 'After.');
+    await settled(m);
+    const { ok } = await named; // while nobody can tell yet that the folder is gone, the name isn't saved, and that is said
+    assert.equal(ok || what === 'gone', true);
+    assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, ok ? 'New name' : 'Price talk');
+    assert.deepEqual(events(m).filter((e) => e.t === 'transcript').map((e) => e.text), ['Before.', 'On its way.', 'After.']);
+    if (other) assert.deepEqual(fs.readdirSync(was).map((name) => [name, fs.readFileSync(path.join(was, name), 'utf8')]), other);
+    assert.equal((await rec.stop('user')).saved, true);
+  }
+});
+
+test('Where no live thread can start, the main thread writes, and the log says so', async (t) => {
+  const { rec, m, logs } = await setup(t, { thread: false });
+  await until(() => logs.some((l) => /live thread ended, the main thread does its work/.test(l.msg)), 5000, 'the log');
+  assert.equal(m.saves.ready, false);
+  said(rec, m, 'me', 'Hello.');
+  assert.equal(m.unwritten.length, 0, 'written at once');
+  await rec.setMuted('me', true);
+  assert.equal((await rec.stop('user')).saved, true);
+  assert.deepEqual(events(m).slice(-3).map((e) => e.t), ['transcript', 'muted', 'ended']);
+});
+
+test('A live thread that ends in the middle of its work: no line is lost, and none is there twice', async (t) => {
+  // At every one of its disk operations in turn, until the lines are written without it ending.
+  for (let n = 1, ended = true; ended; n += 11) {
+    const { rec, m, flags, logs, writes } = await setup(t);
+    Atomics.store(flags, 2, 0);
+    Atomics.store(flags, 3, n);
+    const named = rec.renameCall(m.id, 'New name');
+    for (let i = 0; i < 4; i += 1) said(rec, m, 'me', `Line ${i}.`);
+    await settled(m);
+    assert.deepEqual(await named, { ok: true });
+    Atomics.store(flags, 3, 0);
+    ended = logs.some((l) => l.msg === 'the live thread ended, the main thread does its work');
+    assert.equal(ended || n > 11, true);
+    assert.deepEqual(events(m).filter((e) => e.t === 'transcript').map((e) => e.text), [0, 1, 2, 3].map((i) => `Line ${i}.`), `after operation ${n}`);
+    assert.equal((await rec.stop('user')).saved, true);
+    assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'New name');
+    await writes.close(5000);
+  }
+});
+
+test('Mute and Pause put their mark in line in the same step as the command, before any wait', async (t) => {
+  const { rec, m } = await setup(t);
+  for (const [press, mark] of [[() => rec.setMuted('me', true), 'muted'], [() => rec.pause(), 'paused']]) {
+    const before = m.halts.length;
+    const pressed = press();
+    assert.equal(m.halts.length, before + 1, 'before anything else can run');
+    assert.equal(m.halts.at(-1).t, mark);
+    said(rec, m, 'them', `Right after ${mark}.`);
+    await pressed;
+  }
+  await settled(m);
+  assert.deepEqual(events(m).filter((e) => ['muted', 'paused', 'transcript'].includes(e.t)).map((e) => e.t), ['muted', 'transcript', 'paused', 'transcript']);
+  await rec.stop('user');
+});
+
+test('A quiet call gets a small line after some seconds, and a click gets none more', async (t) => {
+  const { rec, m } = await setup(t, { timing: { quietLineMs: 100 } });
+  const quiet = () => events(m).filter((e) => e.t === 'quiet').length;
+  rec.noteQuiet(m);
+  assert.equal(quiet(), 0);
+  await tick(120);
+  rec.noteQuiet(m);
+  await settled(m);
+  assert.equal(quiet(), 1);
+  await rec.pause();
+  await tick(120);
+  rec.noteQuiet(m);
+  await settled(m);
+  assert.equal(quiet(), 1, 'none while paused');
+  await rec.stop('user');
+  assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /quiet/);
+});

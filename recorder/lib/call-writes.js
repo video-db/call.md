@@ -14,6 +14,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { AddonGate, shared, OPERATION, RECORDING } = require('./addon-gate');
 const F = require('./call-files');
+const { LiveSaves } = require('./live-saves');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
 const drive = require('./drive');
@@ -53,6 +54,7 @@ class CallWrites {
     this.left = new Set(); // stuck threads that haven't ended
     this.stuck = new Map(); // call -> the thread that may still write it
     this.unfinished = new Set(); // for stuckCalls
+    this.live = new Set(); // the threads of calls being recorded (forLive) that haven't ended
     this.addon = new AddonGate(shared());
     this.closed = false;
     this.number = 0;
@@ -376,8 +378,16 @@ class CallWrites {
 
   // ---------------------------------------------------------------- recording and Quit
 
+  /** The writer of the call that is about to be recorded. Record was pressed. */
+  forLive() {
+    const saves = new LiveSaves({ dataDir: this.dataDir, log: this.log, test: this.test?.live, ended: one => this.live.delete(one) });
+    if (this.mode === 'inline') return saves;
+    this.live.add(saves);
+    return saves.open();
+  }
+
   /** Whether every thread of this launch has ended. While one hasn't, the process can't exit normally. */
-  get ended() { return !this.left.size && (!this.thread || this.thread.ended); }
+  get ended() { return !this.live.size && !this.left.size && (!this.thread || this.thread.ended); }
 
   /** The moment Record is pressed. No operation of the disk module starts after this. */
   recordingStarts() {
@@ -427,10 +437,11 @@ class CallWrites {
       thread.worker.terminate();
     }
     const until = performance.now() + ms;
+    await within(Promise.all([...this.live].map(saves => saves.close())), ms);
     while (this.left.size && performance.now() < until) {
       await within(new Promise(resolve => (this.exits ??= []).push(resolve)), until - performance.now());
     }
-    return this.left.size === 0;
+    return this.ended;
   }
 }
 

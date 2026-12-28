@@ -95,4 +95,17 @@ function restore(raw, source) {
   return value;
 }
 
-module.exports = { read, remember, witness, caller, commit, publish, base, restore };
+/**
+ * A record in memory that was saved elsewhere, as it was in sent. It takes over what others had changed in the file, keeps
+ * what has changed in memory since, and raw is what it goes on from.
+ */
+function adopt(value, sent, raw, source) {
+  const saved = JSON.parse(raw), now = JSON.parse(JSON.stringify(value));
+  for (const key of new Set([...Object.keys(sent), ...Object.keys(saved)])) {
+    if (equal(sent[key], saved[key]) || !equal(now[key], sent[key])) continue;
+    if (Object.hasOwn(saved, key)) value[key] = saved[key]; else delete value[key];
+  }
+  reads.set(value, { source, raw });
+}
+
+module.exports = { adopt, read, remember, witness, caller, commit, publish, base, restore };

@@ -178,6 +178,9 @@ function removeFiles(id, tools, drop = () => {}) {
       flushNames(c.root);
     } else if (c.target) fail('ESTALE'); // the folder that is aside isn't this Delete's
     else if (!c.source) Gate.updateIndexLocked(c, text => withoutRow(text, id));
+    // A crash can have left an unfinished save of index.md, and after this nobody looks for it. It has only other calls'
+    // rows, so one that can't go now doesn't hold up the end.
+    try { Gate.sweepStages(id); } catch { /* it stays */ }
     drop(entry);
     journal.end(entry);
     return true;

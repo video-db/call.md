@@ -367,9 +367,8 @@ for (const kind of ['aside', 'files']) for (const first of [1, 2]) test(`a crash
       Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
       untouched(at, was);
     } else {
-      Steps.removeFiles(A, at.tools);
+      Steps.removeFiles(A, at.tools); // nobody sweeps for a call that is gone, so it does that itself
       at.journal.sweep(Gate.digest(A));
-      Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
       deleted(at);
     }
     n += 2;

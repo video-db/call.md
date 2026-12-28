@@ -637,6 +637,7 @@ test('after Stop, a try without internet is no try, and is logged once', async (
 
 /** Another program holds a file of the call: every use of it that uses(name, how) names fails, until let() is called. */
 function hold(t, c, uses) {
+  const folders = [c.m.dir, fs.realpathSync(c.m.dir)]; // two paths where the temp folder is a link, as on a Mac
   let held = true;
   const tries = [];
   const wrap = (method, fileOf, how) => {
@@ -644,7 +645,7 @@ function hold(t, c, uses) {
     t.mock.method(fs, method, function (...args) {
       const file = String(fileOf(args));
       const name = path.basename(file);
-      if (held && path.dirname(file) === c.m.dir && uses(name, typeof how === 'function' ? how(args) : how)) {
+      if (held && folders.includes(path.dirname(file)) && uses(name, typeof how === 'function' ? how(args) : how)) {
         tries.push(name);
         throw Object.assign(new Error(`EBUSY: resource busy or locked, '${name}'`), { code: 'EBUSY' });
       }

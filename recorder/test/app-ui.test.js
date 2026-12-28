@@ -683,12 +683,13 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
   };
   let listener = null;
   let state = structuredClone(initialState);
+  const bands = new Map();
   const win = {
     document: doc,
     navigator: { platform: 'MacIntel' },
     innerWidth: 1180,
     innerHeight: 720,
-    matchMedia: query => query.includes('color-scheme') ? theme : { matches: false },
+    matchMedia: query => query.includes('color-scheme') ? theme : (bands.get(query) || bands.set(query, { matches: false, listeners: [], addEventListener(_, fn) { this.listeners.push(fn); } }).get(query)),
     requestAnimationFrame: (fn) => { fn(); return 1; },
     requestIdleCallback: () => 1,
     addEventListener: () => {},
@@ -739,6 +740,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     update: updates => listener({ type: 'update', updates }),
     speak: speaking => listener({ type: 'speaking', speaking }),
     open: id => listener({ type: 'open', id }),
+    crossBand: (query, matches) => { const band = bands.get(query); assert.ok(band, `a listener for ${query}`); band.matches = matches; band.listeners.forEach((fn) => fn({ matches })); },
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -1035,6 +1037,26 @@ test('the recording clock is never a live region; only Recording and Paused are 
 });
 
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+
+test('the line under the picked tab follows when the window crosses the tabs\' narrow band', async () => {
+  const calls = [{ id: 'r1', title: 'Weekly sync', startedAt: Date.now() - 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }];
+  const app = mountListApp({ calls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.doc.querySelector('[data-call-id="r1"]').click();
+  await settle();
+  await app.byId.get('tab-Coach').click();
+  await settle();
+  // Coach's tab narrows when its icon goes (721 to 800 px): the line must take its new place and width.
+  Object.assign(app.byId.get('tab-Coach'), { offsetWidth: 41, offsetLeft: 157 });
+  app.crossBand('(min-width: 721px) and (max-width: 800px)', true);
+  const thumb = app.doc.querySelector('.tab-thumb');
+  assert.equal(thumb.style.width, '41px');
+  assert.equal(thumb.style.transform, 'translateX(157px)');
+  Object.assign(app.byId.get('tab-Coach'), { offsetWidth: 62, offsetLeft: 211 });
+  app.crossBand('(min-width: 721px) and (max-width: 800px)', false);
+  assert.equal(thumb.style.width, '62px');
+  assert.equal(thumb.style.transform, 'translateX(211px)');
+});
 
 test('signed out, Connect offers the same sign-in as Settings beside its line', async () => {
   const sent = [];

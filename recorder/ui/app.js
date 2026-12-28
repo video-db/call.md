@@ -2043,6 +2043,9 @@
     for (const card of cards.children) cardLayout.observe(card);
   }
   if (doc.fonts) doc.fonts.ready.then(() => { placeGlide(glideAt, false); if (S.view === 'call') moveThumb(); });
+  // The tabs change size where their narrow band starts and ends (app.css, 721 to 800 px): the line under the picked tab follows.
+  const tabBand = root.matchMedia ? root.matchMedia('(min-width: 721px) and (max-width: 800px)') : null;
+  if (tabBand && tabBand.addEventListener) tabBand.addEventListener('change', () => { if (S.view === 'call') moveThumb(); });
   function renderUpdate(u) {
     const downloading = u?.state === 'downloading';
     const ready = u?.state === 'ready';

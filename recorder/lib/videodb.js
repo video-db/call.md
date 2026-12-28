@@ -519,6 +519,18 @@ class VideoDB {
   }
 
   /**
+   * Whether VideoDB transcribes a stream now: { status: 'running' | 'stopped' | 'not_configured', at: when it stopped
+   * (epoch ms) or null, reason }. Null when the answer says nothing.
+   */
+  async transcriptStatus(stream) {
+    const res = await this.conn.vhttp.get(['rtstream', stream.id, 'transcription', 'status']);
+    const d = (res && res.data) || {};
+    if (typeof d.status !== 'string') return null;
+    const at = Date.parse(d.end || d.stoppedAt || d.stopped_at || '');
+    return { status: d.status, at: Number.isFinite(at) ? at : null, reason: String(d.stoppedReason || d.stopped_reason || '') };
+  }
+
+  /**
    * VideoDB's own export of the capture session, once it has made one. It
    * builds that export around a screen, so a call with audio only never gets
    * one, and Call.md mixes the two sides itself (mix.js). Until then this

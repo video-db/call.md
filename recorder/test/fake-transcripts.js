@@ -9,7 +9,7 @@
  *     and its pings are answered, and only a stop and a start bring lines again.
  *   - A start while the transcript runs is answered "already running", and its new connection is not used. Without credit
  *     a start is refused before that, and the transcript that runs goes on.
- *   - A stop loses the sentence being said.
+ *   - A stop loses the sentence being said, and a start can be answered as usual with nothing transcribed (deafStarts).
  */
 class FakeTranscripts {
   constructor(state) {
@@ -17,6 +17,7 @@ class FakeTranscripts {
     this.sides = { me: this.side('rts-mic'), them: this.side('rts-sys') };
     this.noCredit = false; // every start is refused
     this.quietStarts = false; // a start works and transcript_started never comes
+    this.deafStarts = false; // a start is answered as usual, and nothing is transcribed
     this.refuseAfterStop = false; // a stopped transcript does not start again
     this.lateStops = 0; // this many stops are not answered, and take effect only when settle() is called
     this.offline = false; // no request gets an answer
@@ -54,9 +55,9 @@ class FakeTranscripts {
     if (this.noCredit) throw refuse(402, 'Insufficient credit');
     if (s.running) return this.answer({ status: 'running', message: 'Transcription already running' });
     if (this.refuseAfterStop && s.stops) throw refuse(500, 'Failed to update transcription status');
-    Object.assign(s, { running: true, stopped: null, reason: '', to: body.ws_connection_id });
+    Object.assign(s, { running: true, deaf: this.deafStarts, stopped: null, reason: '', to: body.ws_connection_id });
     this.state.transcripts.push({ id, wsId: body.ws_connection_id });
-    if (!this.quietStarts) this.send(s, { channel: 'rtstream', rtstream_id: id, data: { type: 'transcript_started' } });
+    if (!this.quietStarts && !s.deaf) this.send(s, { channel: 'rtstream', rtstream_id: id, data: { type: 'transcript_started' } });
     return this.answer({ status: 'running', start: new Date().toISOString() });
   }
 
@@ -115,10 +116,16 @@ class FakeTranscripts {
     this.sides[side].to = null;
   }
 
+  /** VideoDB begins the side's session again by itself: the speakers' letters begin again. */
+  beginAgain(side) {
+    const s = this.sides[side];
+    if (s.to) this.send(s, { channel: 'rtstream', rtstream_id: s.id, data: { type: 'transcript_started' } });
+  }
+
   /** A sentence said `ago` ms before now. Without a running transcript nobody writes it down. */
   say(side, text, ago = 0, speaker = null) {
     const s = this.sides[side];
-    if (!s.running) return;
+    if (!s.running || s.deaf) return;
     const end = Date.now() - ago;
     const line = { text, start: (end - 5) / 1000, end: end / 1000, ...(speaker ? { speaker } : {}) };
     s.lines.push(line);

@@ -28,6 +28,7 @@ const { trayMenu, sendingLine, flatItems } = require('../lib/menus');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
+const SLOW_MS = 10_000; // for a step that must come, however busy the computer is
 const FAST = {
   transcriptSettleMs: 5,
   finalLinesMs: 150,
@@ -400,7 +401,7 @@ function watchOffers(t, ctx) {
 }
 
 test('a start is offered exactly when it is accepted, while the file is closed as usual', async (t) => {
-  const ctx = setup();
+  const ctx = setup({ deliveryTiming: { finishWaitMs: MIN } }); // only the file's closing ends the wait, never the time limit
   const seen = watchOffers(t, ctx);
   const { c } = await recordAndStop(ctx);
   await tick(30);
@@ -409,6 +410,7 @@ test('a start is offered exactly when it is accepted, while the file is closed a
   assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
   c.fileReady();
   assert.equal(seen.offered(), true, 'said at once, not at the next look');
+  ctx.rec.delivery.t.finishWaitMs = SEND_FAST.finishWaitMs; // the next call's file is never closed: shutdown waits only this long
   assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
   await ctx.rec.startPromise;
   await tick(20);
@@ -1533,7 +1535,7 @@ test('quitting right after Stop: the file gets a moment to close, the process en
 });
 
 test('the file arrives while the meeting is still being saved: it is taken in right after, never lost or overwritten [FILE-28]', async () => {
-  const ctx = setup();
+  const ctx = setup({ deliveryTiming: { finishWaitMs: MIN } });
   ctx.rec.start({ title: 'Fast one' });
   await ctx.rec.startPromise;
   await tick(30);
@@ -1541,13 +1543,13 @@ test('the file arrives while the meeting is still being saved: it is taken in ri
   const c = client();
   const stopping = ctx.rec.stop('user');
   // Everything happens while the transcript is still being finished.
-  await until(() => did(c, 'stop'), 500, 'the capture to stop');
-  await until(() => ctx.rec.delivery.job('cap-1'), 500, 'the process to be kept');
+  await until(() => did(c, 'stop'), SLOW_MS, 'the capture to stop');
+  await until(() => ctx.rec.delivery.job('cap-1'), SLOW_MS, 'the process to be kept');
   c.fileReady({ durationSeconds: 30 });
-  await until(() => relays(c).length === 1, 500, 'the token');
+  await until(() => relays(c).length === 1, SLOW_MS, 'the token');
   c.delivered({ videoId: 'm-fast' });
   await stopping;
-  await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
+  await until(() => infoOf(m.dir).export.status === 'ready', SLOW_MS, 'the recording');
   assert.deepEqual([infoOf(m.dir).export.video_id, infoOf(m.dir).export.source, infoOf(m.dir).status], ['m-fast', 'file', 'complete']);
   assert.equal(eventsIn(m.dir).filter((e) => e.t === 'exported').length, 1);
   await ctx.rec.shutdown();

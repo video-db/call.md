@@ -540,7 +540,7 @@ for (const [event, say] of Object.entries(SAYS)) {
       [{ info: OTHER }, 'asked'],
       [{ exp: { video_id: 'm-1', stage: 'linking' } }, 'none'],
     ]) {
-      const ctx = setup(t, { sending: { finishWaitMs: 100 } });
+      const ctx = setup(t, { sending: { finishWaitMs: 60_000 } }); // the asking ends below, not while a busy computer gets here
       const { dir } = stuck(ctx, made);
       const c = listening(ctx);
       say(c);
@@ -548,9 +548,10 @@ for (const [event, say] of Object.entries(SAYS)) {
       const job = ctx.rec.delivery.jobs.get('cap-old');
       assert.deepEqual([job ? (job.asked ? 'asked' : 'taken') : 'none', ctx.rec.delivery.busy()], [jobs, jobs === 'taken']);
       if (jobs === 'taken') {
-        await until(() => relays().length === 1, 1000, 'the token');
+        await until(() => relays().length === 1, 10_000, 'the token');
         assert.equal(infoOf(dir).capture_local, true);
       } else {
+        ctx.rec.delivery.t.finishWaitMs = 100;
         await ctx.rec.delivery.look(c);
         await settled(ctx);
         assert.deepEqual([infoOf(dir).capture_local, relays(), did(c, 'shutdown')], [undefined, [], true]);

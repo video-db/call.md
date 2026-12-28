@@ -5669,7 +5669,7 @@ class Recorder {
       if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
       const blocked = this.guardCredit(error);
-      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // no wait changes the plan's answer
+      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // the plan says no: waiting for hours is no use
       if (blocked || unreachable(error)) return 'pending';
       if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
@@ -7280,9 +7280,10 @@ class Recorder {
     const blocked = credits.asInsufficientCredit(error, this.billingUrl());
     if (!blocked) return false;
     const { plan } = blocked;
-    if (plan && !this.planLimits.has(plan.action)) { // once: a step that waits asks again and again
-      this.planLimits.add(plan.action);
-      this.log('info', "VideoDB refused a step: the plan's limit", { action: plan.action, limit: plan.limit });
+    const step = plan && (plan.action || credits.paidFeature(error));
+    if (plan && !this.planLimits.has(step)) { // once: a step that waits asks again and again
+      this.planLimits.add(step);
+      this.log('info', "VideoDB refused a step: the plan's limit", { action: step, limit: plan.limit });
     }
     this.blockAccount(blocked);
     return true;

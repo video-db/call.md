@@ -2420,7 +2420,7 @@ async function creditsBack(source) {
   }
   if (source === 'call-detected') {
     log('info', 'a detected call was not recorded automatically: the account has to be upgraded or topped up');
-    if (recorder.account && !recorder.m) recorder.blockAccount(recorder.account);
+    if (recorder.account && !recorder.m && recorder.status === 'idle') recorder.blockAccount(recorder.account); // else a start began meanwhile: it is that one's to say
     return false;
   }
   const url = (r && r.console_url) || (recorder.account && recorder.account.console_url) || BILLING_URL;

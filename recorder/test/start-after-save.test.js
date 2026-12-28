@@ -509,6 +509,35 @@ for (const [what, account, stillBlocked, body] of [
   });
 }
 
+test('a start that began while a detected call reads the account again is left alone', async (t) => {
+  const a = await app(t, { call_action: 'record' });
+  const notes = [];
+  Object.assign(a.context, { ui: () => {}, sectionOf: () => '', trackPermissions: () => {}, askMicrophoneFirst: async () => {}, tipStartFrom: null, BILLING_URL: 'https://console.example/billing', openWeb: () => assert.fail('no page'), upgrade: { clicked: () => {} } });
+  for (const fn of ['recordActionNow', 'creditsBack']) vm.runInContext(main.match(new RegExp(`async function ${fn}\\([\\s\\S]*?\\n\\}`))[0], a.context);
+  await a.rec.stop('user');
+  closeFile(a);
+  await until(() => a.rec.startable(), 2000, 'the first call to be saved');
+  a.rec.d.notify = (n) => notes.push(n);
+  const account = { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 }, console_url: 'https://console.example/billing' };
+  a.rec.account = account;
+  const read = Promise.withResolvers();
+  a.rec.recheckCredits = () => read.promise;
+  const detected = a.context.recordActionNow('call-detected');
+  const gate = Promise.withResolvers();
+  const startOnce = a.rec.startOnce.bind(a.rec);
+  a.rec.startOnce = async (...args) => { await gate.promise; return startOnce(...args); };
+  a.rec.start({ title: 'From the command line', source: 'cli' }); // credit has arrived, but the read was answered before it
+  await tick(5);
+  const status = a.rec.status;
+  assert.notEqual(status, 'idle');
+  assert.ok(!a.rec.m, 'only its status shows it');
+  read.resolve({ ok: false, plan: account.plan, console_url: account.console_url });
+  assert.equal(await detected, 'billing');
+  assert.deepEqual([a.rec.status, notes], [status, []]);
+  gate.resolve();
+  await until(() => a.rec.status === 'recording', 2000, 'that recording');
+});
+
 for (const [how, then] of [['signs in', signInThere], ['opens the page', () => {}], ['cancels it', (a) => a.context.cancelSignIn()]]) {
   test(`the start that waited has begun, its own sign-in page is not open yet, and the person ${how} by themselves: nothing starts`, async (t) => {
     const a = await waitSignedOut(t);

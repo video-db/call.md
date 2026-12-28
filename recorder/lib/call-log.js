@@ -213,12 +213,13 @@ function turn(log, { info, lines, afterPart = false, save, page, late, last, aga
       if (out.lost) fail();
       if (!log.unfinished(info)) return void (out.over = true);
     }
-    if (again && lines.length) Object.assign(out, log.catchUp(lines) ?? { part: true }, { again: false }); // no file: it can come back with a piece
+    const there = again && lines.length ? log.catchUp(lines) : null;
+    if (again && lines.length) Object.assign(out, there ? { ...there, again: false } : { part: true }); // no file: it can come back, with a piece or the lines
     const left = lines.slice(out.written);
     if (!left.length && !out.part) return; // a last line that lacks only its newline still gets it
     try { log.append(left, { afterPart: out.part }); }
     catch (error) {
-      out.again ||= Boolean(error.doubt);
+      out.again = error.part === undefined && Boolean(out.again || error.doubt);
       out.written += error.written ?? 0;
       out.part = error.part ?? out.part; // a full disk can leave part of a line: the next try starts a new one
       throw error;

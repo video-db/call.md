@@ -311,6 +311,26 @@ test('A log that is away for one try and comes back with the piece: the next lin
   }
 });
 
+test('A log, its record and claim that are away for some tries and come back with the lines: every line is there once', t => {
+  for (const got of [Buffer.byteLength(waiting.join('\n')) + 1, Buffer.byteLength(waiting[0]) + 1, 12, 0]) for (const tries of [1, 2, 3]) {
+    folders();
+    const call = record(A, { events: [] }), { writeFileSync } = fs, info = call.read();
+    const files = ['events.jsonl', 'info.json', Gate.RECORDING].map(call.file);
+    let left = 1;
+    const write = t.mock.method(fs, 'writeFileSync', (at, data, ...rest) => {
+      if (typeof at !== 'number' || !left) return writeFileSync(at, data, ...rest);
+      left = 0;
+      fs.writeSync(at, Buffer.from(data).subarray(0, got));
+      for (const file of files) fs.renameSync(file, file + '.away');
+      throw Object.assign(new Error('gone'), { code: 'EIO', syscall: 'write' });
+    });
+    call.read = () => info;
+    turns(call, { between: { [tries]: () => { for (const file of files) fs.renameSync(file + '.away', file); } } });
+    write.mock.restore();
+    assert.deepEqual(whole(call), waiting, `${got} bytes were in, back before try ${tries + 1}`);
+  }
+});
+
 test('A write that breaks off anywhere, also right before a newline: every line is there once, and the log ends with a newline', t => {
   const text = waiting.join('\n') + '\n';
   for (const piece of [1, Buffer.byteLength(waiting[0]), Buffer.byteLength(waiting[0]) + 1, Buffer.byteLength(text) - 1]) {

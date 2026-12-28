@@ -15,6 +15,7 @@ const path = require('path');
 const MIX = require('../lib/mix');
 const { fileClock, clipOf, playShown } = require('../lib/play-time');
 const { recordingStart } = require('../lib/recording-file');
+const T = require('../lib/transcript');
 const { buildReview } = require('../lib/review');
 
 const [OUTSIDE, UNKNOWN] = ['outside', 'unknown'];
@@ -52,6 +53,23 @@ test('a pause and a mute stay in the file: a line plays, and a clip is cut, wher
   both(call(105.277, measured, { length_sec: 110.08 }), real); // an earlier version didn't save the start: the length proves it
   const { model } = places(call(105.277, measured, { length_sec: 110.08 }));
   assert.deepEqual(model.segments.map((l) => Math.round(l.start)), [13, 36, 73], 'the shown times still leave the pause out');
+});
+
+test('opening lines filled in from the recording play where they are in it, and so does a clip of them', () => {
+  const word = (text, at) => ({ word: text, start: at + 4.803, end: at + 5.103 }); // as VideoDB indexes the file
+  const live = [...measured.slice(0, 2), says(13.089), says(55.955)];
+  const filled = T.headLines([word('Good', 3), word('morning.', 4.2), word('hello', 13.1), word('there', 13.4)], live, t0);
+  assert.deepEqual(filled.map((l) => l.text), ['Good morning.']);
+  for (const saved of [{ began_at: iso(-4.803) }, {}]) { // an earlier call too
+    const raw = call(105.277, [...live, ...filled], { length_sec: 110.08, ...saved });
+    raw.info.transcript_head = { at: iso(200), lines: 1 };
+    both(raw, [7.8, 17.9, 60.8]);
+    const clock = fileClock(raw);
+    assert.deepEqual(clipOf(clock, 7.803, 15).from, 7.803);
+    assert.ok(Math.abs(clipOf(clock, 7.803, 15).to - 19.803) < 0.01, 'the end is a live line');
+    raw.info.transcript_head = { at: iso(200), lines: 0 }; // nothing was filled in: every time is the call's
+    assert.ok(Math.abs(playShown({ clock: { ...fileClock(raw), skips: [] } }, 5).at - 9.803) < 0.01);
+  }
 });
 
 test('a length that does not show the pauses, and a recording that is no file: as before', () => {

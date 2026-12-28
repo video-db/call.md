@@ -35,8 +35,11 @@ test('line numbers a model repeats at the end of an item go, and every other bra
     ['The team emphasized using the email version of the loading plan. [22,24,18,53,55]', 22, 'The team emphasized using the email version of the loading plan.'],
     ['Book the van [ 33, 34 ].', 33, 'Book the van.'],
     ['Book the van. [33].', 33, 'Book the van.'],
-    ['Book the van[33]', 33, 'Book the van'],
+    ['Book the van[33,34]', 33, 'Book the van'],
     ['Is the van booked? [33].', 33, 'Is the van booked?'],
+    ['Book it today! [33]', 33, 'Book it today!'],
+    ['शुक्रवार को वैन बुक करें। [33]', 33, 'शुक्रवार को वैन बुक करें।'],
+    ['शुक्रवार को वैन बुक करें [33,34]।', 33, 'शुक्रवार को वैन बुक करें।'],
   ]) assert.equal(text(words, source), kept, words);
   for (const [words, source] of [
     ['Agreed the plan for [2024]', 33], // no such line
@@ -47,6 +50,10 @@ test('line numbers a model repeats at the end of an item go, and every other bra
     ['Order the parts []', 33],
     ['Room [33] is booked', 33],
     ['Order the parts (33)', 33],
+    ['Go with option [3]', 3], // one number and no sentence end before it: it can be the text's
+    ['Go with option [3].', 3],
+    ['विकल्प चुनें [3]', 3],
+    ['विकल्प चुनें [3]।', 3],
     ['The range is [-33]', 33],
   ]) assert.equal(text(words, source), words);
   assert.equal(text('[33,34]', 33), undefined, 'nothing else in it: no item');

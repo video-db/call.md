@@ -373,7 +373,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
   };
   const questions = new Q.Questions();
   const ctx = vm.createContext({
-    recorder: rec, updater, Q, questions, path, DATA: dataDir, NAME: 'Call.md', log, report(error) { throw error; }, track: noop, store: { writeJson: noop },
+    recorder: rec, updater, Q, questions, path, DATA: dataDir, NAME: 'Call.md', log, report(error) { throw error; }, track: noop, isBlocked: require('../lib/credits').isBlocked, store: { writeJson: noop },
     auth: { pending: false, shutdown: async () => {}, status: () => ({ signedIn: account.signedIn }) }, analytics: { shutdown: async () => {} }, getSettings: () => loadSettings(settingsFile),
     app: { relaunch: () => seen.did.push('reopen') }, notify: noop, setPill: (slot, card) => questions.set(slot, card), setWidgetVisible: noop,
     ask: async (kind, { card }) => questions.set(kind, card), stopAgentRuns: noop, removeRecorderJson: noop,

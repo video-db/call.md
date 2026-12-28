@@ -122,14 +122,17 @@
   }
   // What a paid account gets, from the comparison of both models. app.css has the widths these words need.
   const UPGRADE_LABEL = { long: 'Get speaker names and fuller summaries of long calls', short: 'Get speaker names' };
-  const upgradeInfo = (minTopup) => `A free account becomes paid with its first top-up${Number(minTopup) > 0 ? `, from $${Number(minTopup)}` : ''}. New calls then name speakers when their names come up, and long calls get fuller summaries.`;
+  const UPGRADE_LABEL_NO_NAMES = { long: 'Get fuller summaries of long calls', short: 'Fuller long-call summaries' }; // Speaker names is off in Settings
+  const upgradeInfo = (minTopup, names = true) => `A free account becomes paid with its first top-up${Number(minTopup) > 0 ? `, from $${Number(minTopup)}` : ''}. ${names ? 'New calls then name speakers when their names come up, and long calls get fuller summaries.' : 'Long calls then get fuller summaries.'}`;
   /** The strip shows on a summary the Free plan's smaller model wrote, while main says the account is free (state.upgrade). */
   const upgradeShows = (model, state) => Boolean(state && state.upgrade === true && model && model.summaryData && model.summaryData.plan === 'free' && summaryState(model).kind === 'ready');
   /** On the page only: never in summaryData, so no copy, file, shared page or assistant has it. */
   function upgradeStrip(ctx) {
     const { el, button, S } = ctx, box = el('div', 'upgrade'), row = el('div', 'allow-row upgrade-row'), label = el('span', 'allow-text'), acts = el('span', 'upgrade-acts');
+    const names = S.state.speakerNames !== false, words = names ? UPGRADE_LABEL : UPGRADE_LABEL_NO_NAMES;
+    if (!names) box.classList.add('no-names');
     box.id = 'upgrade'; row.setAttribute('role', 'note'); row.setAttribute('aria-label', 'Summary model');
-    label.append(el('span', 'long', UPGRADE_LABEL.long), el('span', 'short', UPGRADE_LABEL.short), ctx.infoMark(upgradeInfo(S.model.summaryData.min_topup)));
+    label.append(el('span', 'long', words.long), el('span', 'short', words.short), ctx.infoMark(upgradeInfo(S.model.summaryData.min_topup, names)));
     const go = button('Upgrade', 'button tonal small', () => ctx.action({ type: 'upgrade' })); go.id = 'upgrade-go'; go.setAttribute('aria-label', 'Upgrade, opens billing in your browser');
     const hide = button('', 'icon-button tipped upgrade-hide', () => {
       S.state.upgrade = false; takeAway(ctx, box); // at once; main keeps it for 30 days
@@ -162,6 +165,11 @@
     if (S.view !== 'call' || S.tab !== 'Summary' || !read || !S.model) return;
     const strip = doc.getElementById('upgrade'), shows = upgradeShows(S.model, S.state);
     if (strip && !shows) takeAway(ctx, strip);
+    if (strip && shows && strip.classList.contains('no-names') !== (S.state.speakerNames === false)) { // the setting changed under it: its words too
+      const at = strip.contains(doc.activeElement) ? doc.activeElement : null, box = upgradeStrip(ctx);
+      strip.after(box); strip.remove();
+      if (at) (at.id ? doc.getElementById(at.id) : box.querySelector('.info')).focus({ preventScroll: true });
+    }
     if (!strip && shows) { const box = upgradeStrip(ctx); box.classList.add('arrives'); read.after(box); }
     if (summaryState(S.model).kind === 'ready') sayShown(ctx, shows);
   }
@@ -182,7 +190,7 @@
     }
   }
 
-  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render, updateUpgrade, upgradeShows, upgradeInfo, UPGRADE_LABEL };
+  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render, updateUpgrade, upgradeShows, upgradeInfo, UPGRADE_LABEL, UPGRADE_LABEL_NO_NAMES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).summary = api;
 })(typeof window !== 'undefined' ? window : null);

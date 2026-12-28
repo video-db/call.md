@@ -70,7 +70,8 @@ function summaryPrompt(sources, userPrompt = '', { title = '', language = 'auto'
 
 /**
  * An item's text without the ids of its lines, which a model sometimes repeats at the end ("Book the van. [33,34]"). Only a
- * list of lines that were sent, its own source among them: any other bracket is the text's.
+ * list of lines that were sent, its own source among them: any other bracket is the text's. One number alone goes only
+ * after the end of a sentence: in "Go with option [3]" it can be the text's too.
  */
 function itemText({ text, source }, byId) {
   const whole = clean(text, Infinity);
@@ -78,6 +79,7 @@ function itemText({ text, source }, byId) {
   const cited = ids ? ids.split(',').map(Number) : [];
   if (!cited.includes(source) || !cited.every(id => byId.has(id))) return clean(whole);
   const kept = whole.slice(0, -list.length);
+  if (cited.length === 1 && kept && !/[.。।?!]$/.test(kept)) return clean(whole);
   return clean(kept && !/[.!?…。।]$/.test(kept) ? kept + stop : kept);
 }
 

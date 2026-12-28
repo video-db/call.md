@@ -102,11 +102,11 @@ test('each event once per call, also after a restart and after Upgrade without p
 const summary = { overview: [{ text: 'The team agreed on Friday.', at: 3, quote: 'We agreed to ship Friday.' }], decisions: [], actionItems: [], keyPoints: [] };
 
 /** Just enough of a page for the summary: elements with children, classes, attributes and clicks. */
-function page(model, upgrade) {
+function page(model, upgrade, more = {}) {
   const all = [];
   const el = (tag, cls = '', text = '') => {
     const n = { tag, kids: [], attrs: {}, dataset: {}, style: {}, className: cls, text, parent: null, on: {}, id: '',
-      classList: { add: (x) => { n.className += ` ${x}`; }, toggle() {} },
+      classList: { add: (x) => { n.className += ` ${x}`; }, contains: (x) => n.className.split(' ').includes(x), toggle() {} },
       append: (...k) => { for (const x of k) { x.parent = n; n.kids.push(x); } },
       after: (x) => { x.parent = n.parent; n.parent.kids.splice(n.parent.kids.indexOf(n) + 1, 0, x); },
       remove: () => { n.parent.kids.splice(n.parent.kids.indexOf(n), 1); n.parent = null; },
@@ -123,7 +123,7 @@ function page(model, upgrade) {
   const doc = { hidden: false, activeElement: null, getElementById: (id) => [...flat(pane), tab].find((n) => n.id === id) || null, addEventListener: (_, fn) => { doc.shown = fn; } };
   const sent = [];
   const ctx = {
-    doc, el, S: { view: 'call', tab: 'Summary', selected: 'one', model, state: { upgrade } },
+    doc, el, S: { view: 'call', tab: 'Summary', selected: 'one', model, state: { upgrade, ...more } },
     button: (label, cls, fn) => { const b = el('button', cls, label); b.on.click = fn; return b; },
     icon: () => el('svg'), chip: () => null, infoMark: (tip) => { const b = el('button', 'info'); b.dataset.tip = tip; return b; },
     action: (m) => sent.push(m), invoke: async (m) => { sent.push(m); },
@@ -151,6 +151,47 @@ test('the strip sits between the read line and the summary, with its three contr
   assert.equal(p.strip(), null);
   assert.equal(p.doc.activeElement, p.tab, 'focus is not lost');
   assert.deepEqual(p.sent.at(-1), { type: 'upgrade-hide' });
+});
+
+test('with Speaker names off, the strip promises only fuller summaries, and follows the setting while it shows', () => {
+  const words = (p) => { const [long, short, info] = p.strip().kids[0].kids[0].kids; return [long.text, short.text, info.dataset.tip]; };
+  const off = ['Get fuller summaries of long calls', 'Fuller long-call summaries', 'A free account becomes paid with its first top-up, from $5. Long calls then get fuller summaries.'];
+  const on = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, Page.upgradeInfo(5)];
+  const p = page(freeModel(), true, { speakerNames: false });
+  assert.deepEqual(words(p), off);
+  assert.match(p.strip().className, /no-names/, 'its own widths');
+  assert.deepEqual(words(page(freeModel(), true, { speakerNames: true })), on);
+  const summary = p.pane.kids[2];
+  for (const [speakerNames, want] of [[true, on], [false, off]]) {
+    for (const held of [() => p.find('upgrade-hide'), () => p.strip().querySelector('.info')]) {
+      p.doc.activeElement = held();
+      p.ctx.S.state = { upgrade: true, speakerNames };
+      Page.updateUpgrade(p.ctx);
+      assert.deepEqual(words(p), want);
+      assert.deepEqual(p.order().map((k) => k.split(' ')[0]), ['read', 'upgrade', 'outcome'], 'one strip, in its place');
+      assert.equal(p.strip().contains(p.doc.activeElement), true, 'focus stays in it');
+      p.ctx.S.state = { upgrade: true, speakerNames: !speakerNames }; Page.updateUpgrade(p.ctx);
+    }
+    p.ctx.S.state = { upgrade: true, speakerNames }; Page.updateUpgrade(p.ctx);
+  }
+  const strip = p.strip();
+  Page.updateUpgrade(p.ctx);
+  assert.equal(p.strip(), strip, 'nothing changed: the same strip');
+  assert.equal(p.pane.kids[2], summary);
+  assert.equal(p.sent.length, 1, 'counted once');
+});
+
+test('Speaker names switched in Settings reaches the open window at once', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  let kept = { speaker_names: true, widget: {} }, asked = 0;
+  const save = require('node:vm').runInNewContext(`${main.match(/^function saveFromSettings[(][^]*?^}/m)[0]}\nsaveFromSettings`, {
+    getSettings: () => kept, sanitize: (patch) => patch, trySettings: (rest) => { kept = { ...kept, ...rest }; return true; }, appWindow: { refresh: () => { asked++; } },
+    dndActive: () => false, pushState() {}, refreshTray() {}, log() {}, track() {}, Analytics: { settingChanges: () => [] },
+  });
+  for (const [speaker_names, times] of [[true, 0], [false, 1], [false, 1], [true, 2]]) {
+    assert.equal(save({ speaker_names }).ok, true);
+    assert.equal(asked, times);
+  }
 });
 
 test('no amount is made up when VideoDB named none', () => {
@@ -215,7 +256,7 @@ test('nothing of the strip reaches Copy summary, the saved file, the shared page
     'an assistant': JSON.stringify(callContext(id, { fields: ['title', 'time', 'summary', 'transcript'] })),
     'the page’s model': JSON.stringify(model.summaryData.summary),
   };
-  const words = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, Page.upgradeInfo(5), 'Upgrade', 'Hide for 30 days', 'top-up', 'min_topup', '"plan"', 'fuller summaries'];
+  const words = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, ...Object.values(Page.UPGRADE_LABEL_NO_NAMES), Page.upgradeInfo(5), Page.upgradeInfo(5, false), 'Upgrade', 'Hide for 30 days', 'top-up', 'min_topup', '"plan"', 'fuller summaries'];
   for (const [where, text] of Object.entries(outputs)) {
     assert.match(text, /The team agreed on Friday/, where);
     for (const w of words) assert.equal(text.toLowerCase().includes(w.toLowerCase()), false, `${where}: ${w}`);

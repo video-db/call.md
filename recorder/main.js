@@ -2419,7 +2419,7 @@ async function creditsBack(source) {
     return true;
   }
   if (source === 'call-detected') {
-    log('info', 'a detected call was not recorded automatically: the account has to be upgraded or topped up');
+    log('info', 'a detected call was not recorded automatically: it needs an upgrade or credit');
     if (recorder.account && !recorder.m && recorder.status === 'idle') recorder.blockAccount(recorder.account); // else a start began meanwhile: it is that one's to say
     return false;
   }
@@ -4506,6 +4506,7 @@ async function appState() {
     // The sidebar foot's balance: the last one read, never waited for (lib/recorder.js creditBalance); null hides it.
     credit: signed.signedIn && recorder ? creditFoot(recorder.creditBalance(() => appWindow && appWindow.refresh())) : null,
     upgrade: Boolean(recorder) && upgrade.state(() => appWindow && appWindow.refresh()), // whether that strip may show
+    speakerNames: getSettings().speaker_names !== false, // off: the strip promises none
     updates: updateView(),
     tip: windowTip, // the tip at the foot of the sidebar ({ id, title, line, actions }), or null
   };
@@ -5234,6 +5235,7 @@ function saveFromSettings(patch, { fromThemeToggle = false } = {}) {
   if (hotkeys && Object.keys(hotkeys).some(name => hotkeys[name] !== before.hotkeys[name])) warning = changeHotkeys(hotkeys, before.hotkeys);
   if ('controls_in_screen_share' in rest) applyContentProtection();
   if ('appearance' in rest) applyAppearance();
+  if ('speaker_names' in rest && rest.speaker_names !== before.speaker_names) appWindow?.refresh(); // the Upgrade strip's words
   if ('dnd_until' in rest && dndActive()) dropCard(() => true); // paused: the cards showing go too
   if (rest.show_tips === false || ('dnd_until' in rest && dndActive())) tipsOff(); // and the tips
   if ((rest.show_tips === true || ('dnd_until' in rest && !dndActive())) && recorder && recorder.status === 'idle') whatsNewSoon(800);

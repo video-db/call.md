@@ -576,6 +576,17 @@ test('a pause: before the gap the lines are still placed; inside it nothing is p
   assert.deepEqual(T.gapLines(indexOf(TURNS.slice(3, 6)), alone, START), { lines: [], unplaced: 1, why: ['no live line near it was found in the index'] });
 });
 
+test('after a sleep the recording is behind the call: no voice is taken for the wrong side from words said then', () => {
+  // I talk nearly all the time. The computer sleeps from 60 to 66 s, so later words stand 6 s earlier in the recording.
+  const mine = [];
+  for (let t = 3; t < 300; t += 10) if ((t < 50 || t > 66) && t !== 253) mine.push(['me', t, t + 6, `Point ${t} is about the plan that we have for the coming spring and summer`]);
+  const answer = ['them', 209.2, 212.8, 'That is fine with me and I will tell all the others'];
+  const lost = ['them', 253, 257, 'We should ask the office in Berlin about the travel first'];
+  const events = [...[...mine, answer].map((x) => line(...x)), { t: 'slept', ts: at(66), from: at(60), to: at(66) }, gap('them', 250, 262)].sort((a, b) => a.ts - b.ts);
+  const index = [...mine, answer, lost].flatMap(([src, a, b, text]) => spoken(a - (a > 66 ? 6 : 0), b - (a > 66 ? 6 : 0), text, VOICE[src])).sort((a, b) => a.start - b.start);
+  assert.deepEqual(placed(T.gapLines(index, events, START)), [['them', 253, lost[3]]]);
+});
+
 test('a muted side missed nothing while it was muted', () => {
   const events = [...missing(['me', 20, 50]), { t: 'muted', ts: at(19.5), src: 'me', muted: true }, { t: 'muted', ts: at(40), src: 'me', muted: false }].sort((a, b) => a.ts - b.ts);
   assert.deepEqual(T.missedSpans(events, START).me, [[17, 19.5], [40, 50]]);

@@ -35,10 +35,11 @@ async function ready({ info } = {}) {
 const bytes = dir => Object.fromEntries(fs.readdirSync(dir).filter(name => name !== Gate.MARKER).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
 /**
  * What a Delete puts beside the calls. A lock that a crash cut short is an empty folder of the locks' own, and so is a
- * save of the list that was cut short before it had any words (meeting-guard.js replace).
+ * save of the list that was cut short before it had any words, or after they were gone (meeting-guard.js replace, retire).
  */
 const ours = (name, i, all, root = process.env.CALL_MD_MEETINGS_DIR) => name.startsWith('.callmd-') && !/^\.callmd-(lock-|index\.lock)/.test(name) &&
-  !(name.startsWith('.callmd-init-') && (fs.statSync(path.join(root, name, 'payload'), { throwIfNoEntry: false })?.size ?? 0) === 0);
+  !(/^\.callmd-(init|retired)-/.test(name) && fs.readdirSync(path.join(root, name)).every(inside => ['payload', 'control'].includes(inside)) &&
+    (fs.statSync(path.join(root, name, 'payload'), { throwIfNoEntry: false })?.size ?? 0) === 0);
 /** Nothing of a Delete is left, and the call is what it was. */
 function untouched(at, was) {
   assert.deepEqual(bytes(at.call.dir), was);
@@ -275,13 +276,15 @@ test('only the call\'s own row goes', () => {
 });
 
 // Every place where the process can end, one after the other: before and after each write, flush, move and removal.
-for (const kind of ['aside', 'files']) test(`a crash at any point ends in "untouched" or "deleted": ${kind}`, { timeout: 600_000 }, async () => {
+// Every second point in each half, so they can run beside each other.
+for (const kind of ['aside', 'files']) for (const first of [1, 2]) test(`a crash at any point ends in "untouched" or "deleted": ${kind} ${first}`, { timeout: 600_000 }, async () => {
   const run = (at, n, work) => spawnSync(process.execPath, ['-e', `
     const fs = require('node:fs'), at = ${n};
     const { disk } = require(${JSON.stringify(path.join(__dirname, 'delete-fixture.cjs'))});
     const { DeleteJournal } = require('./delete-journal'), Steps = require('./delete-steps'), Checks = require('./delete-checks'), F = require('./call-files');
     require(${JSON.stringify(path.join(__dirname, 'call-fixture.cjs'))}).tryNow(process.env.CALL_MD_MEETINGS_DIR);
     F.useData(${JSON.stringify(at.data)});
+    require('./meeting-lock').useProfile(${JSON.stringify(at.data)});
     const d = disk(), tools = { dataDir: ${JSON.stringify(at.data)}, disk: d, journal: new DeleteJournal(${JSON.stringify(at.data)}, d) };
     let n = 0;
     const cut = run => (...args) => {
@@ -296,7 +299,7 @@ for (const kind of ['aside', 'files']) test(`a crash at any point ends in "untou
       ${work}
     }).catch(error => { console.error(error); process.exit(1); });`],
   { cwd: path.join(__dirname, '../lib'), env: { ...process.env, CALL_MD_DEV: '1' }, encoding: 'utf8', timeout: 30000 });
-  let n = 1, status;
+  let n = first, status;
   do {
     const at = await ready(), was = bytes(at.call.dir);
     if (kind === 'files') online(at, at.aside());
@@ -316,7 +319,7 @@ for (const kind of ['aside', 'files']) test(`a crash at any point ends in "untou
       Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
       deleted(at);
     }
-    n++;
+    n += 2;
   } while (status === 42);
   assert.ok(n > 15, `${kind}: ${n}`);
 });

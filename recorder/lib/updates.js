@@ -92,12 +92,27 @@ done
 code=$?
 case "$code" in
   0) echo "installed" > "$RESULT" ;;
-  126|127) echo "cancelled" > "$RESULT" ;;
+  126) echo "cancelled" > "$RESULT" ;; # the person closed the password question
+  127) echo "not-authorized" > "$RESULT" ;; # it could not be asked, or the password was wrong
   *) echo "failed-$code" > "$RESULT" ;;
 esac
 if [ "$RELAUNCH" = "1" ]; then nohup "$APP" >/dev/null 2>&1 & fi
 exit 0
 `;
+
+// fetch's own errors when a request, or the rest of its answer, never arrives: most likely offline, not a bad feed.
+const noConnection = (error) =>
+  ['TimeoutError', 'AbortError'].includes(error.name) || (error.name === 'TypeError' && ['fetch failed', 'terminated'].includes(error.message));
+
+// A network's sign-in page (a hotel, a train) in place of the feed: also no connection yet. The feed's own errors are no 200.
+const webPage = (response) =>
+  response.status === 511 || (response.ok && /^text\/html\b/i.test(response.headers?.get?.('content-type') || ''));
+
+// A program that cannot start says so a moment later, with 'error': by then Call.md would have quit.
+const started = (child) => new Promise((resolve, reject) => {
+  child.on('error', reject);
+  child.on('spawn', resolve);
+});
 
 // "2.3.10" is newer than "2.3.9".
 function newer(candidate, current) {
@@ -239,6 +254,7 @@ const run = (file, args, timeout = 5 * 60 * 1000) =>
 function createUpdater({
   enabled = true,
   onState = () => {},
+  onFailed = (_stage) => {}, // 'check': the feed or its download was no good, at every check; 'apply': an update did not go in
   now = () => performance.now(),
   version,
   appPath, // the installed Call.md.app
@@ -270,6 +286,9 @@ function createUpdater({
     status = next;
     // A closing window must not break the download stream.
     try { onState(next); } catch (error) { log(`update status: ${error.message}`); }
+  }
+  function failed(stage) {
+    try { onFailed(stage); } catch (error) { log(`update failure: ${error.message}`); }
   }
   const failuresFile = path.join(updatesDir, 'failures.json');
   const failures = () => {
@@ -350,6 +369,7 @@ function createUpdater({
         }
         log(`update ${name} did not go in: ${result}`);
         fs.rmSync(userPath(path.join(dir, 'result')), { force: true });
+        if (result !== 'cancelled') failed('apply');
       }
       // Discard a repeatedly failed install, but keep a fresh retry staged across restarts.
       if (
@@ -519,6 +539,7 @@ function createUpdater({
       const response = await fetchImpl(feedUrl, {
         signal: AbortSignal.timeout(30 * 1000),
       });
+      if (webPage(response)) throw Object.assign(new Error('a web page answered instead of the feed'), { webPage: true });
       if (!response.ok) throw new Error(`feed answered ${response.status}`);
       let payload = verifiedPayload(await response.json(), publicKey);
       if (!payload || payload.platform !== (WIN ? 'win32' : LINUX ? 'linux' : 'darwin')) throw new Error('the feed is not signed by Call.md');
@@ -544,6 +565,7 @@ function createUpdater({
       return { state: 'ready', version: payload.version };
     } catch (error) {
       log(`update check: ${error.message}`); // tried again at the next check
+      if (!noConnection(error) && !error.webPage) failed('check');
       return { state: 'failed' };
     }
   }
@@ -554,6 +576,7 @@ function createUpdater({
   async function install({ relaunch, held }) {
     if (!ready || installing) return false;
     installing = true;
+    let tried = false; // Windows: the next launch sees that it did not go in (tidy), so it is not reported twice
     try {
       const app = await unpack(ready.dir, ready.payload, ready.file);
       // The last look before anything starts. The checked download stays for the next time.
@@ -566,6 +589,7 @@ function createUpdater({
       if (WIN) {
         // The installer waits for Call.md to close and runs silently; --force-run opens Call.md after it.
         fs.writeFileSync(userPath(path.join(ready.dir, 'tried')), String(Date.now()));
+        tried = true;
         const child = spawnImpl(app, ['--updated', '/S', ...(relaunch ? ['--force-run'] : [])], { detached: true, stdio: 'ignore', windowsHide: true });
         child.on('error', (error) => log(`installer: ${error.message}`));
         child.unref();
@@ -583,12 +607,12 @@ function createUpdater({
           [script, String(pid), pkexecPath, path.join(appPath, LINUX_HELPER), app, ready.payload.version, debSha, execPath, relaunch ? '1' : '0', path.join(ready.dir, 'result')],
           { detached: true, stdio: 'ignore' },
         );
-        child.on('error', (error) => log(`install script: ${error.message}`));
+        await started(child); // else: not installed, and Call.md opens again when that was asked
         child.unref();
         log(`installing update ${ready.payload.version}`);
         return true;
       }
-      const child = spawn(
+      const child = spawnImpl(
         '/bin/sh',
         [
           script,
@@ -601,12 +625,13 @@ function createUpdater({
         ],
         { detached: true, stdio: 'ignore' },
       );
-      child.on('error', (error) => log(`install script: ${error.message}`));
+      await started(child); // else: not installed, and Call.md opens again when that was asked
       child.unref();
       log(`installing update ${ready.payload.version}`);
       return true;
     } catch (error) {
       log(`update not installed: ${error.message}`);
+      if (!tried) failed('apply');
       ready = null; // checked again from scratch at the next check
       installing = false;
       return false;

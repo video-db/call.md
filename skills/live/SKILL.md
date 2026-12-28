@@ -15,7 +15,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" live --last 60 --data "${CLAUDE_
 - `--meeting <id or words from the title>` reads another meeting, for example `--meeting "pricing call"`; `meetings` lists them. If nothing matches, the reply lists the most recent meetings.
 - The header shows the meeting's title, whether it is still recording, its length, and the full `transcript.md` path. For questions about the whole of a long meeting, read that file in parts rather than all at once.
 
-Lines look like `[12:03] Them: ...`. "You" is the user's microphone; "Them" is everyone else on the call, mixed together, so do not guess who on the other side said what unless the transcript makes it clear (a name, a reply).
+Lines look like `[12:03] Them: ...`. "You" is the user's microphone; "Them" is everyone else on the call, mixed together, so do not guess who on the other side said what unless the transcript makes it clear (a name, a reply). "Unknown speaker", in a call that has ended, is a line filled in later that could be from either side: never say whose it is.
 
 Answer the question directly and briefly, quoting the few words that matter with their timestamp. During a live call, keep it to one or two lines so the user can read it at a glance.
 

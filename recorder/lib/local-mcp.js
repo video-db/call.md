@@ -363,7 +363,7 @@ function callContext(meetingId, { fields, cursor } = {}, { now = Date.now } = {}
   }
   if (want.includes('summary')) out.summary = cleanSummary(readOwn(dir, 'summary.md', (f) => store.readText(f)), scrub) || null;
   if (want.includes('transcript')) {
-    const lines = T.renderPlainLines(T.segmentsFrom(Array.isArray(events) ? events : [], startedAt || now())).map(scrub);
+    const lines = T.renderPlainLines(T.linesFrom(Array.isArray(events) ? events : [], startedAt || now())).map(scrub);
     const page = [];
     let size = 0;
     let i = Math.min(from, lines.length);

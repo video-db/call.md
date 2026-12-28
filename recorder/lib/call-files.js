@@ -86,7 +86,7 @@ function put(c, name, text, { log, was } = {}) {
   if (FROM_LOG.has(name)) {
     if (!log) refuse(name + ' is only written from the log');
     if (log.text === null) wait('The log is missing');
-    const had = spokenIn(textOf(c, 'transcript.md')).lines, has = log.segments.length;
+    const had = spokenIn(textOf(c, 'transcript.md')).lines, has = log.lines.length;
     if (has < had) {
       note('a call\'s files were kept: its log has fewer lines than its transcript', { log: has, transcript: had });
       return false;
@@ -115,7 +115,9 @@ function logOf(c, info, more = []) {
     try { if (line.trim()) events.push(JSON.parse(line)); } catch { /* cut short by a crash */ }
   }
   events.push(...more);
-  return { text, events, segments: T.segmentsFrom(events, Date.parse(info.started_at)) };
+  const startedAt = Date.parse(info.started_at);
+  // lines: with the ones nobody can say who spoke. They are read, and never counted for a side.
+  return { text, events, segments: T.segmentsFrom(events, startedAt), lines: T.linesFrom(events, startedAt) };
 }
 /** For a change to a call that has ended: its log has to be there, and a new one is never started. */
 function wholeLog(c, info, more) {
@@ -160,8 +162,8 @@ function addEvents(c, text, events) {
   if (held === store.UNREAD) note('an event was written but could not be read back');
 }
 
-function transcript(info, segments, durationSec = Number(info.duration_sec) || 0) {
-  return T.renderTranscriptMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec, live: false }, segments);
+function transcript(info, lines, durationSec = Number(info.duration_sec) || 0) {
+  return T.renderTranscriptMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec, live: false }, lines);
 }
 
 // ------------------------------------------------------------------ the list
@@ -217,7 +219,7 @@ function finishLocked(c, info, { ended, exported, page, log, endedAt }) {
   const durationSec = ended.duration_sec;
   const { events, segments } = log;
   const meta = { title: info.title, startedAt, durationSec, attendees: info.attendees || [], recordingPending: true };
-  if (log.text !== null && put(c, 'transcript.md', transcript(info, segments, durationSec), { log })) {
+  if (log.text !== null && put(c, 'transcript.md', transcript(info, log.lines, durationSec), { log })) {
     const metrics = computeMetrics(segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(events, startedAt, endedAt) });
     put(c, 'metrics.md', md.renderMetricsMarkdown(meta, metrics), { log });
   }
@@ -304,18 +306,20 @@ function event(job) {
     if (job.onlyIf && info.export?.status !== job.onlyIf) return true;
     const log = wholeLog(c, info, [job.event]);
     if (job.once && log.text.includes(`"t":"${job.event.t}"`)) return true;
-    if (job.event.t === 'transcript' && info.status !== 'recording') put(c, 'transcript.md', transcript(info, log.segments), { log });
+    if (job.event.t === 'transcript' && info.status !== 'recording') put(c, 'transcript.md', transcript(info, log.lines), { log });
     addEvents(c, log.text, [job.event]); // last: until the line is in the log, all of this is done again
     return true;
   });
 }
 
-/** The first words of a call, read back from its recording. Lines that are there already are not added again. */
+/** The first words of a call, and the lines its live transcript missed, read back from its recording. Lines that are there already are not added again. */
 function fill(job) {
   return onCall(job, (c, info) => {
     const startedAt = Date.parse(info.started_at);
     const { text, events } = wholeLog(c, info);
-    const lines = job.words ? T.headLines(job.words, events, startedAt) : [];
+    const gaps = T.missedLines(events, info, startedAt);
+    const missed = gaps ? T.gapLines(job.words, events, startedAt) : { lines: [] };
+    const lines = [...T.headLines(job.words, events, startedAt), ...missed.lines];
     const keyOf = e => `${e.start}|${e.end}|${e.text}`;
     const had = new Set(events.filter(e => e?.filled).map(keyOf));
     const add = lines.filter(line => !had.has(keyOf(line)));
@@ -327,9 +331,49 @@ function fill(job) {
       const now = wholeLog(c, info);
       const saved = new Set(now.events.filter(e => e?.filled).map(keyOf));
       if (!lines.every(line => saved.has(keyOf(line)))) refuse('The filled lines were not all saved');
-      put(c, 'transcript.md', transcript(info, now.segments), { log: now });
+      put(c, 'transcript.md', transcript(info, now.lines), { log: now });
     }
-    return { info: commit(c, info, { ...info, transcript_head: { at: new Date().toISOString(), lines: lines.length } }), lines: lines.length };
+    return { info: commit(c, info, { ...info, transcript_head: { at: new Date().toISOString(), lines: lines.length } }), lines: lines.length,
+      missed: gaps ? { lines: missed.lines.length, unplaced: missed.unplaced, why: missed.why } : null };
+  });
+}
+
+/**
+ * The lines VideoDB stored for one side and the app never got. status: what the record says about them from now on, 'read'
+ * after the last side or 'failed'. Once it says so nothing is added any more: the recording's own words may be there by then.
+ * whole: everything VideoDB has. none: it has nothing, though it sent lines during the call.
+ */
+function stored(job) {
+  return onCall(job, (c, info) => {
+    if (info.stored_lines?.status !== 'pending') return { added: 0 };
+    const { side, status, before = 0 } = job;
+    const add = [];
+    let leftOut = 0, none = false;
+    if (side) {
+      const { text, events, segments } = wholeLog(c, info);
+      const startedAt = Date.parse(info.started_at);
+      const known = new T.LineSet();
+      for (const line of segments) known.add(line.src, line.text, line.start);
+      const muted = T.saidWhileMuted(events, side, job.edgeMs);
+      for (const line of job.lines) {
+        const start = Math.max(0, (line.start - startedAt) / 1000);
+        if (known.has(side, line.text, start)) continue;
+        if (muted(line)) {
+          leftOut += 1;
+          continue;
+        }
+        known.add(side, line.text, start);
+        add.push({ t: 'transcript', ts: Date.now(), src: side, text: line.text, start: line.start, end: line.end, backfill: true });
+      }
+      none = job.whole && !job.lines.length && events.some(e => e?.t === 'transcript' && e.src === side);
+      if (add.length) {
+        const log = wholeLog(c, info, add);
+        put(c, 'transcript.md', transcript(info, log.lines), { log });
+        addEvents(c, text, add); // last: until the lines are in the log, all of this is done again
+      }
+    }
+    if (status && !none) commit(c, info, { ...info, stored_lines: { status, ...(status === 'read' ? { lines: before + add.length } : {}), at: new Date().toISOString() } });
+    return { added: add.length, leftOut, none };
   });
 }
 
@@ -366,7 +410,7 @@ function rename(job) {
 function autoTitle(job) {
   return onCall(job, (c, info) => {
     const log = wholeLog(c, info);
-    const titled = title => put(c, 'transcript.md', transcript({ ...info, title }, log.segments), { log });
+    const titled = title => put(c, 'transcript.md', transcript({ ...info, title }, log.lines), { log });
     if (job.titleRevision && info.title_revision === job.titleRevision) return { info }; // saved by an earlier try
     if (info.title !== job.was || info.title_source !== job.wasSource) {
       // The person named it between two tries: the transcript goes back to their name.
@@ -460,7 +504,7 @@ function sweep(job) {
   return onCall(job, c => { sweepUp(c); return true; });
 }
 
-const STEPS = { finish, recover, row, waitingRow, event, fill, change, rename, autoTitle, state, link, summary, review, sweep };
+const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, link, summary, review, sweep };
 
 /** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
 async function prepare(job) {

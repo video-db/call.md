@@ -4900,3 +4900,56 @@ for (const theme of ['light', 'dark']) for (const dpr of [1, 2]) {
     await shot(page, `saved-close-${theme}-${dpr}x`);
   });
 }
+
+test('the live transcript: a line that comes late moves nothing that is being read', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 560, height: 420 });
+  const state = extra => show(page, 'recording', { captions: true, transcript: true, ...extra });
+  await state();
+  await page.evaluate(() => {
+    const words = 'words enough for a line that takes two rows in the panel above the bar, or nearly so';
+    window.line = n => emit({ type: 'caption', caption: { src: Math.floor(n / 3) % 2 ? 'me' : 'them', text: `Line ${n}: ${words}`, final: true, uid: n, at: n * 1000, said: n * 1000 } });
+    window.late = (uid, second) => emit({ type: 'late-lines', lines: [{ src: 'me', text: `Late ${uid}: ${words}`, uid, said: second * 1000, at: second * 1000, until: second * 1000 + 900 }] });
+    for (let n = 1; n <= 40; n += 1) line(n);
+  });
+  await page.waitForFunction(() => document.querySelectorAll('.ut').length === 40);
+  const look = uid => page.evaluate(id => {
+    const body = document.getElementById('txb');
+    const row = document.querySelector(`.ut[data-uid="${id}"]`);
+    return { top: row && row.getBoundingClientRect().top, end: body.scrollHeight - body.scrollTop - body.clientHeight, n: document.querySelector('.live-chip .n')?.textContent || '' };
+  }, uid);
+  const order = () => page.evaluate(() => [...document.querySelectorAll('.ut')].map(e => Number(e.dataset.uid)));
+  const drawn = uid => page.waitForFunction(id => document.querySelector(`.ut[data-uid="${id}"]`), uid);
+
+  // Following: it stays at the newest line.
+  await page.evaluate(() => late(41, 38.5));
+  await drawn(41);
+  assert.ok((await look(40)).end < 1);
+  assert.deepEqual((await order()).slice(-4), [38, 41, 39, 40]);
+
+  // Scrolled back: the first line in view stays where it is, for a line above it and for one further down.
+  const first = await page.evaluate(() => {
+    const body = document.getElementById('txb');
+    body.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+    body.scrollTop = body.scrollHeight / 2;
+    const top = body.getBoundingClientRect().top;
+    return Number([...document.querySelectorAll('.ut')].find(e => e.getBoundingClientRect().bottom > top + 1).dataset.uid);
+  });
+  await page.waitForFunction(() => document.querySelector('.behind'));
+  const was = await look(first);
+  for (const [uid, second] of [[42, 2.5], [43, first - 0.5], [44, first + 0.5]]) {
+    await page.evaluate(([a, b]) => late(a, b), [uid, second]);
+    await drawn(uid);
+    const now = await look(first);
+    assert.ok(Math.abs(now.top - was.top) < 1, `line ${first} moved by ${now.top - was.top} for ${uid}`);
+    assert.ok(now.end > 8, 'still reading back');
+    assert.equal(now.n, was.n, 'not counted as a line that came meanwhile');
+  }
+  const seen = await order();
+  assert.deepEqual([seen.indexOf(43) + 1, seen.indexOf(44) - 1], [seen.indexOf(first), seen.indexOf(first)]);
+
+  // Live lines still count, and move nothing either.
+  await page.evaluate(() => line(45));
+  await drawn(45);
+  assert.ok(Math.abs((await look(first)).top - was.top) < 1);
+});

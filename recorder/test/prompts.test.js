@@ -86,6 +86,10 @@ test('out of credits: a question with the way to add them', () => {
     { id: 'switch-account', label: 'Switch account', quiet: true },
   ]);
   assert.deepEqual(P.creditsPill({ recording: true }).actions.map((a) => a.id), ['billing']);
+  // The Free plan's recordings are used up: its own words, whatever the credit.
+  const used = P.creditsPill({ plan: { action: 'capture_session', limit: 2 } });
+  assert.equal(used.text, 'Free accounts include 2 recordings. Upgrade to record more. No subscription needed.');
+  assert.deepEqual(used.actions.map((a) => [a.id, a.label]), [['billing', 'Upgrade'], ['switch-account', 'Switch account']]);
 });
 
 test('controls hidden: alerts become notifications, hints and the recording notice wait, coach and shortcut tips are skipped', () => {

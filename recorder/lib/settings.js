@@ -75,6 +75,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   // First use and What's new (lib/education.js): the checklist's progress and each version's highlights. null until
   // 2.3.0 first runs, which is how an install set up before then is told apart from a new one.
   education: null,
+  upgrade_prompt: { hidden_until: 0, plan: null, counted: { basic: [], prompt: [] } }, // the strip above a free account's summary (lib/upgrade.js)
   auth: {},
   collection_id: null,
   signin_prompted: false,

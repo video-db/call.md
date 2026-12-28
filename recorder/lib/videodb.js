@@ -31,6 +31,8 @@ const WS_CONNECT_MS = 15_000; // a live connection that is not up by then is not
 const WS_CLOSE_MS = 3_000; // a polite close that takes longer is cut
 const PING_EVERY_MS = 15_000;
 const SILENT_AFTER_MS = 45_000; // no pong (or message) this long after pongs came: the connection is dead
+const STORED_PAGE = 200; // transcript lines asked for at once: well below 500, where VideoDB's store may cap an answer
+const STORED_ANSWERS = 500; // this many answers at most for one read
 const LANGUAGE_START_MS = 15_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -72,7 +74,7 @@ async function closeSocket(ws, ms = WS_CLOSE_MS) {
 }
 
 /**
- * Pings a connection and calls onDead when it stops answering, so a socket
+ * Pings a connection and calls onDead (with its last sign of life) when it stops answering, so a socket
  * left half-open by a wifi or VPN switch is noticed. It only judges once a
  * pong has come back, so a server that never answers pings is never cut.
  * Returns null when the SDK gives no way to ping.
@@ -96,7 +98,7 @@ function watchSocket(ws, { everyMs = PING_EVERY_MS, deadAfterMs = SILENT_AFTER_M
     if (pongs > 0 && Date.now() - lastSeen > deadAfterMs) {
       watcher.stop();
       terminate(ws);
-      onDead();
+      onDead(lastSeen);
       return;
     }
     try {
@@ -116,6 +118,9 @@ function watchSocket(ws, { everyMs = PING_EVERY_MS, deadAfterMs = SILENT_AFTER_M
     },
     get pongs() {
       return pongs;
+    },
+    get lastSeen() {
+      return lastSeen;
     },
   };
   return watcher;
@@ -149,6 +154,26 @@ function isGoneError(error) {
  * skips anything else.
  */
 function transcriptLines(response) {
+  const epochMs = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 1e9) return null;
+    return n > 1e12 ? Math.round(n) : Math.round(n * 1000);
+  };
+  const out = [];
+  for (const item of transcriptItems(response)) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.is_final === false || item.isFinal === false) continue;
+    const text = String(item.text ?? item.transcript ?? '').replace(/\s+/g, ' ').trim();
+    const start = epochMs(item.start ?? item.startTime ?? item.start_time ?? item.timestamp);
+    const end = epochMs(item.end ?? item.endTime ?? item.end_time) ?? start;
+    if (!text || start === null) continue;
+    out.push({ text, start, end: Math.max(start, end) });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/** The list of lines in an answer of the transcription endpoint, as it came. */
+function transcriptItems(response) {
   const lists = [];
   const visit = (value, depth) => {
     if (depth > 4 || !value || typeof value !== 'object') return;
@@ -159,22 +184,7 @@ function transcriptLines(response) {
     for (const v of Object.values(value)) visit(v, depth + 1);
   };
   visit(response, 0);
-  const epochMs = (v) => {
-    const n = Number(v);
-    if (!Number.isFinite(n) || n <= 1e9) return null;
-    return n > 1e12 ? Math.round(n) : Math.round(n * 1000);
-  };
-  const out = [];
-  for (const item of lists[0] || []) {
-    if (!item || typeof item !== 'object') continue;
-    if (item.is_final === false || item.isFinal === false) continue;
-    const text = String(item.text ?? item.transcript ?? '').replace(/\s+/g, ' ').trim();
-    const start = epochMs(item.start ?? item.startTime ?? item.start_time ?? item.timestamp);
-    const end = epochMs(item.end ?? item.endTime ?? item.end_time) ?? start;
-    if (!text || start === null) continue;
-    out.push({ text, start, end: Math.max(start, end) });
-  }
-  return out.sort((a, b) => a.start - b.start);
+  return lists[0] || [];
 }
 
 /**
@@ -306,6 +316,14 @@ class VideoDB {
     return this.conn.checkUsage();
   }
 
+  /** The account's plan: { limited, recordings }, limited true on Free, recordings { limit, remaining } there or null. */
+  async plan() {
+    const { data } = await this.conn.vhttp.get(['billing', 'usage_limits']);
+    const used = (data?.actions?.captureSession ?? data?.actions?.capture_session)?.total;
+    const recordings = Number.isInteger(used?.limit) && Number.isInteger(used?.remaining) ? { limit: used.limit, remaining: used.remaining } : null;
+    return { limited: typeof data?.limited === 'boolean' ? data.limited : null, recordings };
+  }
+
   /** The recordings collection's id; create: false looks only, and gives null when there is none yet. */
   async collectionId(cachedId, { create = true } = {}) {
     if (cachedId) {
@@ -393,16 +411,24 @@ class VideoDB {
 
   /** The session's mic and system audio streams found so far: { me, them } (the newest of each, after a capture restart). */
   async sessionStreams(sessionId, collectionId) {
-    const session = await this.conn.getCaptureSession(sessionId, collectionId);
-    await session.refresh();
+    const all = await this.everyStream(sessionId, collectionId);
     const found = {};
-    for (const s of session.rtstreams || []) {
-      const kind = streamKind(s);
-      if (!kind) continue;
-      const newer = found[kind] && Number(s.createdAt) > Number(found[kind].createdAt);
-      if (!found[kind] || newer) found[kind] = s;
+    for (const kind of ['me', 'them']) {
+      for (const s of all[kind]) if (!found[kind] || Number(s.createdAt) > Number(found[kind].createdAt)) found[kind] = s;
     }
     return found;
+  }
+
+  /** All of the session's audio streams: { me: [], them: [] }. A capture that began again has more than one for a side. */
+  async everyStream(sessionId, collectionId) {
+    const session = await this.conn.getCaptureSession(sessionId, collectionId);
+    await session.refresh();
+    const all = { me: [], them: [] };
+    for (const s of session.rtstreams || []) {
+      const kind = streamKind(s);
+      if (kind) all[kind].push(s);
+    }
+    return all;
   }
 
   /**
@@ -482,13 +508,55 @@ class VideoDB {
   }
 
   /**
-   * Final lines VideoDB transcribed between two times (epoch ms), for the
-   * stretches the live connection missed. Empty when the SDK cannot fetch them.
+   * Final lines VideoDB transcribed between two times (epoch ms; all of them without the times), for what the live
+   * connection missed. Empty when the SDK cannot fetch them.
+   *
+   * VideoDB answers with the first lines from a time on. It ignores the page asked for, counts only the lines in the answer
+   * (totalCount), and may cap an answer below what was asked for without saying so. So the next lines are asked for by
+   * time, from a second before the last one: that line comes again and counts once, and an answer with nothing new is the
+   * end. An empty answer there is none: VideoDB's store failed, as it then answers with an empty list too. That throws,
+   * with the lines so far in error.lines. What stays unknown is an empty first answer: nobody spoke, or the store failed.
+   *
+   * quick: VideoDB's word that there are no more lines is enough. For a side read again and again, where the next read
+   * goes on from the last line anyway.
    */
-  async transcriptBetween(stream, fromMs, toMs) {
+  async transcriptBetween(stream, fromMs = 0, toMs = Infinity, { quick = false } = {}) {
     if (!stream || typeof stream.getTranscript !== 'function') return [];
-    const res = await stream.getTranscript({ start: Math.floor(fromMs / 1000), end: Math.ceil(toMs / 1000), page: 1, pageSize: 1000 });
-    return transcriptLines(res).filter((l) => l.end >= fromMs - 1000 && l.start <= toMs + 1000);
+    const lines = new Map();
+    const found = () => [...lines.values()].filter((l) => l.end >= fromMs - 1000 && l.start <= toMs + 1000).sort((a, b) => a.start - b.start);
+    const cut = (why) => Object.assign(new Error(`VideoDB did not give all the stored lines: ${why}`), { answered: true, lines: found() });
+    let start = Math.max(0, Math.floor(fromMs / 1000));
+    let floor = 0; // never asked for from before this again
+    let last = null; // the start of the last line that came (ms)
+    for (let n = 0; ; n += 1) {
+      if (n >= STORED_ANSWERS) throw cut('too many answers');
+      const res = (await stream.getTranscript({ ...(start > 0 ? { start } : {}), ...(toMs < Infinity ? { end: Math.ceil(toMs / 1000) } : {}), page: 1, pageSize: STORED_PAGE })) || {};
+      const part = transcriptLines(res);
+      const more = res.nextPage ?? res.next_page;
+      if (!part.length) {
+        if (more === true || (last !== null && last >= start * 1000)) throw cut('an empty answer');
+        return found();
+      }
+      const before = lines.size;
+      for (const l of part) lines.set(`${l.start}|${l.end}|${l.text}`, l);
+      if (quick && more === false) return found();
+      last = part[part.length - 1].start;
+      if (lines.size > before) start = Math.max((last - 1000) / 1000, floor);
+      else if (more === true && (last + 1) / 1000 > floor) start = floor = (last + 1) / 1000; // a whole answer of lines begun in one second: on after them
+      else return found();
+    }
+  }
+
+  /**
+   * Whether VideoDB transcribes a stream now: { status: 'running' | 'stopped' | 'not_configured', at: when it stopped
+   * (epoch ms) or null, reason }. Null when the answer says nothing.
+   */
+  async transcriptStatus(stream) {
+    const res = await this.conn.vhttp.get(['rtstream', stream.id, 'transcription', 'status']);
+    const d = (res && res.data) || {};
+    if (typeof d.status !== 'string') return null;
+    const at = Date.parse(d.end || d.stoppedAt || d.stopped_at || '');
+    return { status: d.status, at: Number.isFinite(at) ? at : null, reason: String(d.stoppedReason || d.stopped_reason || '') };
   }
 
   /**

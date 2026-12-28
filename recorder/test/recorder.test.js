@@ -10,6 +10,7 @@ const path = require('path');
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
 const { CallWrites } = require('../lib/call-writes');
+const { InvalidRequestError } = require('videodb');
 const { BILLING_URL } = require('../lib/credits');
 const { CAPTURE_UP_NOTICE } = require('../lib/mix');
 const P = require('../lib/paths');
@@ -23,6 +24,7 @@ const { holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, ti
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
   transcriptSettleMs: 5,
+  storedTriesMs: [1, 5, 5, 5],
   finalLinesMs: 150,
   finalMinMs: 20,
   socketCloseMs: 100,
@@ -174,8 +176,8 @@ test('a recording writes the transcript, then the Call.md files when it stops', 
   assert.equal(current.meeting_id, m.id);
   assert.equal(current.source, 'cli');
   assert.deepEqual(ctx.ui.captions, [
-    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true },
-    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true },
+    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true, said: m.startedAt + 1000 },
+    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true, said: m.startedAt + 6000 },
     { src: 'me', text: 'partial', final: false },
   ]);
 
@@ -241,6 +243,54 @@ test('no credits: nothing starts and the Add credits link is shown', async () =>
   assert.deepEqual(ctx.opened, [BILLING_URL]);
   const state = store.readJson(path.join(ctx.dataDir, 'state.json'));
   assert.equal(state.account.action_required, 'add_credits');
+  await ctx.rec.shutdown();
+});
+
+/** VideoDB's answer to a free account whose recordings are used up, as the SDK gives it. */
+const recordingsUsed = (limit = 4) => new InvalidRequestError({ status: 429, statusText: 'TOO MANY REQUESTS', data: {
+  success: false, error_code: 'usage_limit_reached', min_topup: 5,
+  message: `Your free plan includes ${limit} recordings, and they are used up. Add credits (from $5) to keep going: https://console.example/billing`,
+  data: { action: 'capture_session', window: 'total', limit, resets_at: null, billing_url: 'https://console.example/billing' },
+} });
+
+test('a free account with its recordings used up: the reason is the plan, never the credit', async () => {
+  const sent = [];
+  const ctx = setup({ sdkOverrides: { createError: recordingsUsed() } });
+  ctx.rec.d.track = (...e) => sent.push(e);
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  const { status, plan, action_required, console_url } = ctx.rec.account;
+  assert.deepEqual({ status, plan, action_required, console_url }, { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 }, action_required: 'upgrade', console_url: BILLING_URL });
+  assert.deepEqual(ctx.notes.map((n) => n.body), ['Free accounts include 4 recordings. Upgrade to record more.']);
+  assert.doesNotMatch(JSON.stringify(ctx.rec.account.message), /out of|credit/i);
+  assert.deepEqual(sent.filter(([e]) => /upgrade|start_failed/.test(e)), [['callmd_recording_start_failed', { error_code: 'free_limit' }], ['callmd_upgrade_prompt_shown', { place: 'recordings' }]]);
+  let clicks = 0;
+  ctx.rec.d.upgradeClicked = () => { clicks++; };
+  ctx.notes[0].onClick();
+  assert.deepEqual([clicks, ctx.opened], [1, [BILLING_URL]]);
+
+  // Pressed again: still on the free plan opens billing, though there is credit; upgraded, or a plan that can't be read, records.
+  const plan2 = async () => ctx.rec.recheckCredits();
+  const answers = [
+    [{ limited: true, actions: { captureSession: { total: { limit: 4, remaining: 0 } } } }, false],
+    [{ limited: false, actions: {} }, true],
+  ];
+  const real = ctx.rec.client.bind(ctx.rec);
+  let answer = null;
+  ctx.rec.client = async () => {
+    const vdb = await real();
+    vdb.conn.vhttp = { get: async (parts) => { assert.deepEqual(parts, ['billing', 'usage_limits']); if (!answer) throw new Error('offline'); return { data: answer }; } };
+    return vdb;
+  };
+  for (const [data, ok] of answers) {
+    answer = data;
+    const r = await plan2();
+    assert.equal(r.ok, ok);
+    assert.equal(Boolean(ctx.rec.account), !ok);
+    if (ok) ctx.rec.account = { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 } };
+  }
+  answer = null;
+  assert.equal((await plan2()).ok, true, 'the start asks VideoDB itself');
   await ctx.rec.shutdown();
 });
 
@@ -1451,13 +1501,45 @@ test('measured in the fake: with VideoDB as slow as in real logs (scaled down 10
   assert.ok(warm < cold - 120, `${warm} ms warm, ${cold} ms cold`);
 });
 
-test('a transcript connection that never opens does not hold the recording: it records, and the controls say the live transcript is not available', async () => {
-  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'hang', 'ok'] } });
+test('a transcript connection that does not open does not hold the recording: it is tried again, and the transcript starts without a word', async () => {
+  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'hang', 'ok', 'fail'] } });
+  ctx.state.rtstreams = [ctx.state.stream('rts-mic', 'mic:default'), ctx.state.stream('rts-sys', 'system_audio:default')];
   const m = await started(ctx);
   assert.equal(ctx.rec.status, 'recording');
-  await until(() => flashed(ctx, /Live transcript not available for this call/).length === 1, 3000, 'the message');
+  await until(() => m.transcribing.me && m.transcribing.them, 5000, 'both transcripts');
+  assert.ok(m.sockets.me && m.sockets.them);
   assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
-  assert.equal(Boolean(m.transcribing.me), false);
+  assert.equal(flashed(ctx, /^Live transcript/).length, 0);
+  // Looking for the streams a second time (a later recording-live) leaves the connections that came back alone.
+  await ctx.rec.startTranscripts(m);
+  assert.deepEqual([m.socketDown.me, m.socketDown.them], [null, null]);
+  await ctx.rec.shutdown();
+});
+
+test('a live connection that never opens is tried again one try at a time, also when the streams are looked for again, and no more after Stop', async () => {
+  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'ok', ...Array(500).fill('fail')] } });
+  const { connectWebsocket } = ctx.conn;
+  let tries = 0, open = 0, most = 0;
+  ctx.conn.connectWebsocket = async (...args) => {
+    tries += 1;
+    open += 1;
+    most = Math.max(most, open);
+    await tick(3);
+    open -= 1;
+    return connectWebsocket(...args);
+  };
+  const m = await started(ctx);
+  await until(() => m.reconnecting.them, 3000, 'the first try after the start');
+  most = 0;
+  const first = tries;
+  for (let i = 0; i < 3; i += 1) ctx.rec.startTranscripts(m).catch(() => {});
+  await until(() => tries >= first + 4, 5000, 'more tries');
+  assert.equal(most, 1, 'never two at once');
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.stop();
+  const atStop = tries;
+  await tick(200); // four times the longest wait between tries
+  assert.equal(tries, atStop, 'none after Stop');
   await ctx.rec.shutdown();
 });
 
@@ -2509,12 +2591,17 @@ test('a second audio stream that opens late is picked up (REC-25), and one missi
   await ctx.rec.shutdown();
 });
 
-test('when the audio streams never open, the controls say the live transcript is not available (REC-23)', async () => {
-  const ctx = setup({ sdkOverrides: { rtstreams: [] } });
+test('when the audio streams never open, the controls say once that the live transcript is late (REC-23)', async () => {
+  const ctx = setup({ sdkOverrides: { rtstreams: [] }, timing: { lateLiveMs: 300 } });
   const m = await started(ctx);
-  await until(() => flashed(ctx, /Live transcript not available for this call/).length === 1, 2000, 'the message');
+  await until(() => ctx.logs.some((l) => l.msg === 'the audio streams did not open'), 3000, 'the end of the search');
+  await until(() => m.clock.elapsedMs() >= 300, 3000, 'the time');
+  await ctx.rec.tick();
+  await ctx.rec.tick();
+  assert.equal(flashed(ctx, /^Live transcript is starting late\. Still recording\.$/).length, 1);
+  assert.equal(flashed(ctx, /not available/).length, 0);
   assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
-  assert.ok(eventsOf(m).some((e) => e.t === 'notice' && /not available/.test(e.message)));
+  assert.ok(eventsOf(m).some((e) => e.t === 'notice' && /starting late/.test(e.message)));
   await ctx.rec.shutdown();
 });
 
@@ -2541,18 +2628,19 @@ test('capture 0.3.6 starts at once: Recording at the start, and the transcript w
   await ctx.rec.shutdown();
 });
 
-test('capture 0.3.6, LIVE_UNAVAILABLE: the controls say the live transcript is not available, the recording carries on, and a later recording-live starts the transcript', async () => {
+test('capture 0.3.6, LIVE_UNAVAILABLE at the start: nothing is said at once, the recording carries on, and a later recording-live starts the transcript', async () => {
   const ctx = setup();
   FakeCaptureClient.instant = true;
   FakeCaptureClient.liveMode = 'unavailable';
   FakeCaptureClient.liveAfterMs = 30;
   const m = await started(ctx);
-  await until(() => flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length === 1, 2000, 'the message');
+  await until(() => m.liveGaveUp, 2000, 'the notice');
+  await ctx.rec.tick();
   assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
   assert.equal(Boolean(m.transcribing.me), false);
   FakeCaptureClient.instances[0].emit('recording-live', { sessionId: 'cap-1', recordingId: 'rec-1', streams: [] });
   await until(() => m.transcribing.me, 2000, 'the transcript once live comes back');
-  assert.equal(flashed(ctx, /not available/).length, 1, 'said once');
+  assert.equal(flashed(ctx, /^Live transcript|not available/).length, 0, 'it came in time');
   await ctx.rec.shutdown();
 });
 
@@ -4007,7 +4095,7 @@ test('metrics.md leaves a muted stretch out of talk share and says how long it w
   await ctx.rec.shutdown();
 });
 
-test('the AI coach counts Japanese and Chinese words too, and asks with its token limits', async () => {
+test('the AI coach counts Japanese and Chinese words too, and only a live tip has a token limit', async () => {
   const ctx = setup();
   ctx.state.generateReply = JSON.stringify({ tip: '予算について聞いてみましょう。' });
   const m = await started(ctx, { title: '価格の打ち合わせ' });
@@ -4025,7 +4113,11 @@ test('the AI coach counts Japanese and Chinese words too, and asks with its toke
   const m2 = await talkedMeeting(ctx2);
   await ctx2.rec.stop();
   await ctx2.rec.reviewJobs.get(m2.id);
-  assert.ok(ctx2.state.generated.some((g) => g.options.maxTokens === AI.REVIEW_MAX_TOKENS), 'the call review asks with its own limit');
+  await ctx2.rec.summaryJobs.get(m2.id);
+  const written = ctx2.state.generated.filter((g) => g.model === 'pro');
+  assert.ok(written.length >= 2, 'the summary and the coach review');
+  // The larger model thinks before it writes, and a limit counts both: used up by the thinking, it leaves no answer.
+  assert.deepEqual(written.map((g) => g.options.maxTokens), written.map(() => undefined));
   await ctx2.rec.shutdown();
 });
 
@@ -4220,7 +4312,7 @@ test('capture 0.3.10 battery: a start refused for the battery says so, once, and
   await ctx.rec.shutdown();
 });
 
-test('capture 0.3.10 system notices: an overloaded computer is a log line at its edges, nothing on screen; losing the live streams mid-recording says the existing line once', async () => {
+test('capture 0.3.10 system notices: an overloaded computer is a log line at its edges, nothing on screen; losing the live streams mid-recording never says the call has no live transcript', async () => {
   const ctx = setup();
   const m = await started(ctx, { title: 'Weekly sync' });
   const client = m.capture.client;
@@ -4251,9 +4343,8 @@ test('capture 0.3.10 system notices: an overloaded computer is a log line at its
 
   assert.ok(m.streams.me || m.streams.them, 'the live streams had come');
   notice('LIVE_UNAVAILABLE');
-  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length, 1);
   notice('LIVE_UNAVAILABLE');
-  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\./).length, 1, 'once');
+  assert.equal(flashed(ctx, /^Live transcript not available for this call/).length, 0, 'it had begun, so it is only away (live-gap.test.js)');
   assert.equal(ctx.rec.status, 'recording', 'the recording goes on');
   await ctx.rec.stop();
   await ctx.rec.shutdown();

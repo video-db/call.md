@@ -274,11 +274,13 @@ class RecordingClock {
   constructor() {
     this.accumulatedMs = 0;
     this.segmentStart = null;
+    this.segments = []; // each stretch that ran: when it began, and the recording's time then
   }
 
   start(now = Date.now()) {
     this.accumulatedMs = 0;
     this.segmentStart = now;
+    this.segments = [{ from: now, base: 0 }];
   }
 
   pause(now = Date.now()) {
@@ -288,7 +290,9 @@ class RecordingClock {
   }
 
   resume(now = Date.now()) {
-    if (this.segmentStart === null) this.segmentStart = now;
+    if (this.segmentStart !== null) return;
+    this.segmentStart = now;
+    this.segments.push({ from: now, base: this.accumulatedMs });
   }
 
   // A duration on the recording clock has no wall-clock deadline until capture resumes.
@@ -298,6 +302,16 @@ class RecordingClock {
 
   elapsedMs(now = Date.now()) {
     return this.accumulatedMs + (this.segmentStart === null ? 0 : Math.max(0, now - this.segmentStart));
+  }
+
+  /** The recording's time at a moment that may lie before a pause (elapsedMs knows only the stretch that runs). */
+  atMs(when) {
+    let i = this.segments.length - 1;
+    while (i > 0 && this.segments[i].from > when) i -= 1;
+    if (i < 0) return 0;
+    const { from, base } = this.segments[i];
+    const end = i + 1 < this.segments.length ? this.segments[i + 1].base : this.elapsedMs(Math.max(when, from));
+    return Math.min(end, base + Math.max(0, when - from));
   }
 }
 

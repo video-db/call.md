@@ -14,7 +14,7 @@
 .txh { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 6px 8px 0 12px; }
 .txl { font: 800 10.5px/14px var(--font); letter-spacing: 0.07em; text-transform: uppercase; color: rgb(var(--fg) / 0.5); }
 .txgap { flex: 1 1 auto; }
-.txb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 12px 8px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.18) transparent; }
+.txb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 0 12px 8px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.18) transparent; }
 .txb::-webkit-scrollbar { width: 6px; }
 .txb::-webkit-scrollbar-track { background: transparent; }
 .txb::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(var(--fg) / 0.18); }

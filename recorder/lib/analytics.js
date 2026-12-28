@@ -47,11 +47,14 @@ const TIP_IDS = (() => {
 const COACH_KINDS = ['unanswered', 'monologue', 'talk_ratio_hard', 'talk_ratio_soft', 'next_steps', 'questions', 'pace', 'ai'];
 const ASSISTANTS = ['claude', 'chatgpt', 'codex', 'claude_code'];
 const SECTIONS = ['controls', 'setup', 'settings', 'app', 'call_page', 'assistants', 'transcript', 'menu', 'shortcut'];
-const SETTINGS_PAGES = ['settings_general', 'settings_coach', 'settings_assistants', 'settings_recording', 'settings_account', 'settings_about'];
+// The tabs of ui/settings.js (TABS), in its order.
+const SETTINGS_PAGES = ['settings_general', 'settings_appearance', 'settings_recording', 'settings_transcript', 'settings_ai', 'settings_calendar', 'settings_shortcuts', 'settings_account'];
 const SETUP_PAGES = ['setup_welcome', 'setup_connect', 'setup_permissions', 'setup_reopen', 'setup_ai', 'setup_ready', 'setup_almost_ready'];
 const APP_PAGES = ['calls', 'call', 'connect', 'settings', 'home', 'whats-new'];
 const START_SOURCES = ['widget', 'hotkey', 'app', 'menu', 'tray', 'dock', 'call_card', 'call_detected', 'reminder', 'coming_up', 'setup', 'cli', 'codex', 'other'];
-const START_ERRORS = ['permission_needed', 'insufficient_credit', 'disk', 'auth', 'network', 'microphone', 'system_audio', 'session_restart', 'videodb_refused', 'not_installed', 'other'];
+const START_ERRORS = ['permission_needed', 'insufficient_credit', 'free_limit', 'disk', 'auth', 'network', 'microphone', 'system_audio', 'session_restart', 'videodb_refused', 'not_installed', 'other'];
+// 'recordings' is clicked where the button says Upgrade; Record pressed again opens billing too, without a click.
+const UPGRADE_PLACES = ['summary', 'recordings']; // above a summary, or where a free account's recordings are used up
 const STOP_REASONS = ['user', 'ended', 'call_ended', 'quit', 'limit', 'idle', 'slept', 'failed', 'other'];
 const FAIL_REASONS = ['capture_stopped', 'timeout', 'failed', 'no_audio', 'mix_failed', 'file_failed', 'file_missing', 'delivery_failed', 'interrupted', 'other'];
 const SETUP_ACTIONS = ['welcome_sign_in', 'sign_in', 'open_again', 'cancel', 'allow_mic', 'allow_screen', 'open_mic_settings', 'open_screen_settings', 'reopen', 'record', 'ai_connect', 'ai_skip', 'ai_done', 'done', 'close'];
@@ -74,10 +77,11 @@ const SETTING_VALUES = ['on', 'off', 'custom', 'default', 'ask', 'record', 'syst
 const EVENTS = Object.freeze({
   callmd_app_installed: { install_kind: oneOf('standalone', 'plugin') },
   callmd_app_opened: { source: oneOf('manual', 'update'), signed_in: bool, setup_done: bool },
+  callmd_app_active: {}, // once each UTC day while Call.md runs (trackActive in main.js)
   callmd_app_quit: { via: oneOf('menu', 'system', 'session_end', 'update', 'other'), recording: bool, waited_for_processing: bool },
   callmd_update_ready: { to_version: version },
   callmd_update_installed: { from_version: version },
-  callmd_update_failed: { stage: oneOf('check', 'apply') },
+  callmd_update_failed: { stage: oneOf('check', 'apply') }, // check: at every failed check, so count installs, not events
   callmd_page_viewed: { section: oneOf(...SECTIONS), page_name: oneOf(...SETTINGS_PAGES, ...SETUP_PAGES, ...APP_PAGES) },
   callmd_ui_interaction: {
     section: oneOf(...SECTIONS),
@@ -105,9 +109,15 @@ const EVENTS = Object.freeze({
   callmd_recording_start_failed: { error_code: oneOf(...START_ERRORS) },
   callmd_recording_start_cancelled: { reason: oneOf('user', 'signin', 'quit', 'count_in') },
   callmd_recording_stopped: { reason: oneOf(...STOP_REASONS), auto: bool, seconds: count, saved: bool },
-  callmd_recording_ready: { first: bool, delivery: oneOf('file', 'mix', 'export'), minutes_to_ready: count },
+  callmd_recording_ready: { first: bool, delivery: oneOf('file', 'mix', 'export'), minutes_to_ready: count, seconds: count }, // seconds: the recording's length
   callmd_recording_failed: { stage: oneOf('capture', 'save', 'delivery', 'export'), error_code: oneOf(...FAIL_REASONS) },
-  callmd_summary_finished: { status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'disabled', 'existing', 'credits', 'signin', 'interrupted', 'error'), custom_prompt: bool },
+  // engine: what wrote it, or was asked last (none: nothing was asked). fell_back: only that the person's own Claude or
+  // Codex could not write it, so VideoDB was asked. smaller_model: a free account got a summary from the
+  // smaller model. Both can be true. requires_pro: the smaller model was refused too, so there is no summary.
+  callmd_summary_finished: { status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'disabled', 'existing', 'credits', 'signin', 'interrupted', 'requires_pro', 'error'), custom_prompt: bool, engine: oneOf('videodb', 'claude', 'codex'), fell_back: bool, smaller_model: bool },
+  callmd_summary_basic_shown: {},
+  callmd_upgrade_prompt_shown: { place: oneOf(...UPGRADE_PLACES) },
+  callmd_upgrade_clicked: { place: oneOf(...UPGRADE_PLACES) },
   callmd_tip_shown: { tip_id: oneOf(...TIP_IDS), surface: oneOf('idle', 'call', 'after', 'window', 'bar') },
   callmd_tip_used: { tip_id: oneOf(...TIP_IDS) },
   callmd_tip_closed: { tip_id: oneOf(...TIP_IDS) },
@@ -751,6 +761,20 @@ function createAnalytics({
     return s;
   }
 
+  /** Whether this is the first look on a UTC day: true once a day, kept between launches. */
+  function newDay() {
+    if (!on()) return false;
+    const day = new Date(now()).toISOString().slice(0, 10);
+    if (loadState().active_day === day) return false;
+    remember({ active_day: day });
+    return true;
+  }
+
+  /** After shutdown(): an event queued since then (an update that could not start) is written before Call.md exits. */
+  function saveWaiting() {
+    return saveTimer && on() ? saveQueueNow() : writes;
+  }
+
   /** Every method guarded: a failure inside analytics is logged and answered with `fallback`, never thrown. */
   const guard = (name, fn, fallback) => (...args) => {
     try {
@@ -771,6 +795,8 @@ function createAnalytics({
     flush: guard('flush', flush, false),
     shutdown: guard('shutdown', shutdown, undefined),
     remember: guard('remember', remember, {}),
+    newDay: guard('newDay', newDay, false),
+    saveWaiting: guard('saveWaiting', saveWaiting, undefined),
     pending: guard('pending', () => (queue ? queue.length : on() ? loadQueue().length : 0), 0),
     settled: () => writes.then(() => {}),
     why: () => (config && config.why) || 'off',
@@ -829,6 +855,7 @@ function createConsent({ share = false, generation = null, analytics = null, uui
 module.exports = {
   ASSISTANTS,
   EVENTS,
+  SETTINGS_PAGES,
   KEY_PATTERN,
   MAX_QUEUE,
   USER_PROPERTIES,

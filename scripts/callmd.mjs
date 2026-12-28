@@ -286,10 +286,16 @@ function loadMeeting(id) {
   const info = store.readJson(path.join(dir, 'info.json'), {}) || {};
   const events = store.readJsonLines(path.join(dir, 'events.jsonl'));
   const startedAt = Date.parse(info.started_at) || (events[0] && events[0].ts) || Date.now();
-  return { id, dir, info, events, startedAt, segments: T.segmentsFrom(events, startedAt) };
+  return { id, dir, info, events, startedAt, segments: T.segmentsFrom(events, startedAt), lines: T.linesFrom(events, startedAt) }; // lines: with the ones whose speaker isn't known
 }
 
+/** The recorder waits for the person to add credit: none is left, or the Free plan's share is used up. */
+const blocked = (r) => ['insufficient_credit', 'free_limit_reached'].includes(r?.status);
+
 function creditMessage(r) {
+  if (r.status === 'free_limit_reached') {
+    return `${r.message} Upgrade: ${r.console_url} (no subscription needed). Wait until the user says they have upgraded before trying again.`;
+  }
   return `There are not enough VideoDB credits to continue. Add credits: ${r.console_url} (no subscription needed). Nothing was charged. Wait until the user says they have added credits before trying again.`;
 }
 
@@ -350,7 +356,7 @@ async function setMute(muted) {
 }
 
 function result(r, okText) {
-  if (r && r.status === 'insufficient_credit') return fail(creditMessage(r), r);
+  if (blocked(r)) return fail(creditMessage(r), r);
   if (r && r.ok === false) return fail(r.message || 'That did not work.', r);
   return print(okText, r);
 }
@@ -477,7 +483,7 @@ const commands = {
     else if (quitByUser(dataDir)) lines.push('Recorder: not running, because it was quit from its menu. Starting a recording opens it again.');
     else lines.push('Recorder: not running. Starting a recording opens it.');
     lines.push(`Account: ${saved.signed_in ? `signed in${saved.account_email ? ` as ${saved.account_email}` : ''}` : 'not signed in'}.`);
-    if (saved.account && saved.account.status === 'insufficient_credit') lines.push(creditMessage(saved.account));
+    if (blocked(saved.account)) lines.push(creditMessage(saved.account));
     const m = endpoint ? saved.meeting : null;
     if (m && !m.dir && (saved.status === 'starting' || saved.status === 'signin')) {
       // Not recording yet (sign-in, a permission prompt, the window picker): no folder, nothing live.
@@ -550,7 +556,7 @@ const commands = {
     }
     if (r.ok === false) {
       undo();
-      if (r.status === 'insufficient_credit') return fail(creditMessage(r), r);
+      if (blocked(r)) return fail(creditMessage(r), r);
       return fail(r.message || 'Could not start.', r);
     }
     let s = {};
@@ -567,7 +573,7 @@ const commands = {
       choosing = s.status === 'starting' && s.choosing_window ? choosing + 1 : 0;
       if (choosing >= 16) break;
     }
-    if (s.account && s.account.status === 'insufficient_credit') {
+    if (blocked(s.account)) {
       undo();
       return fail(creditMessage(s.account), s.account);
     }
@@ -638,10 +644,10 @@ const commands = {
     const cur = currentMeeting();
     const live = Boolean(cur && cur.meeting_id === id);
     const ended = m.events.find((e) => e.t === 'ended');
-    const lastEnd = m.segments.reduce((t, s) => Math.max(t, s.end), 0);
+    const lastEnd = m.lines.reduce((t, s) => Math.max(t, s.end), 0);
     // "The last ten minutes" of an ended meeting are its last ten minutes, not the ten minutes before now.
     const endSec = live ? (Date.now() - m.startedAt) / 1000 : ended && Number.isFinite(ended.ts) ? Math.max(lastEnd, (ended.ts - m.startedAt) / 1000) : lastEnd;
-    let segs = m.segments;
+    let segs = m.lines;
     let since = null;
     if (opts.since !== undefined) {
       since = parseSince(opts.since);
@@ -657,12 +663,12 @@ const commands = {
     const durationSec = live ? (Date.now() - m.startedAt) / 1000 : ended ? ended.duration_sec : m.info.duration_sec || endSec;
     const showing =
       since !== null ? `, showing the last ${T.formatDuration(since)}${shown.length < segs.length ? ` (its last ${shown.length})` : ''}` : shown.length < segs.length ? `, showing the last ${shown.length}` : '';
-    const header = `${q(m.info.title || id)} (${live ? 'recording now' : 'ended'}, ${T.formatDuration(durationSec || 0)}, ${m.segments.length} lines${showing})`;
+    const header = `${q(m.info.title || id)} (${live ? 'recording now' : 'ended'}, ${T.formatDuration(durationSec || 0)}, ${m.lines.length} lines${showing})`;
     let body;
     if (shown.length) body = T.renderPlainLines(shown).join('\n');
-    else if (m.segments.length) body = `Nothing was said in the last ${T.formatDuration(since || 0)}${live ? '' : ' of the meeting'}.`;
+    else if (m.lines.length) body = `Nothing was said in the last ${T.formatDuration(since || 0)}${live ? '' : ' of the meeting'}.`;
     else body = live ? 'No transcript lines yet. They appear a few seconds after people speak.' : 'No transcript was recorded for this meeting.';
-    print(`${header}\nFull transcript: ${path.join(m.dir, 'transcript.md')}\n\n${body}`, { meeting_id: id, title: m.info.title, live, lines: shown, total: m.segments.length, dir: m.dir });
+    print(`${header}\nFull transcript: ${path.join(m.dir, 'transcript.md')}\n\n${body}`, { meeting_id: id, title: m.info.title, live, lines: shown, total: m.lines.length, dir: m.dir });
   },
 
   coach() {
@@ -749,7 +755,7 @@ const commands = {
     const prompt = typeof opts.prompt === 'string' ? opts.prompt : words.join(' ');
     if (!prompt.trim()) return fail('Say what to watch for, for example: watch "flag every competitor mention".');
     const r = await call('POST', '/watch', { prompt, label: typeof opts.label === 'string' ? opts.label : undefined }, 60_000, RECORDING_ONLY);
-    if (r.ok === false) return r.status === 'insufficient_credit' ? fail(creditMessage(r), r) : fail(r.message, r);
+    if (r.ok === false) return blocked(r) ? fail(creditMessage(r), r) : fail(r.message, r);
     return print(`Live agent ${r.watcher.id} ${q(r.watcher.label)} is watching both sides of the call. Alerts show on the floating controls and in this session.`, r);
   },
 
@@ -778,7 +784,7 @@ const commands = {
       return print(`Transcript of ${q(info.title || meeting)}: ${files.transcript_file}\nSummary: ${files.summary_file}`, { ok: true, meeting_id: meeting, title: info.title, ...files });
     }
     const r = await call('POST', '/share', { meeting, what }, 60_000);
-    if (r.status === 'insufficient_credit') return fail(creditMessage(r), r);
+    if (blocked(r)) return fail(creditMessage(r), r);
     if (r.ok === false) return fail(r.message, r);
     if (what === 'page') return print(`Page of ${q(r.title)}: ${r.page.url}\n${r.access}`, r);
     return print(`Recording of ${q(r.title)}: ${r.recording.player_url}\n${r.access}\nTranscript file: ${r.transcript_file}`, r);
@@ -801,7 +807,7 @@ const commands = {
     // A clip of a mixed recording is rendered by VideoDB, and the recorder waits up to two minutes for it.
     const r = await call('POST', '/clip', { meeting, start: String(opts.start), end: String(opts.end), title: typeof opts.title === 'string' ? opts.title : undefined, makeAgain: opts['make-again'] }, 180_000);
     if (r.status === 'confirmation_required') return fail(`${r.message}\nTo confirm, add --make-again ${r.confirmation} to the same command.`, r);
-    if (r.status === 'insufficient_credit') return fail(creditMessage(r), r);
+    if (blocked(r)) return fail(creditMessage(r), r);
     if (r.ok === false) return fail(r.message, r);
     return print(`Clip ${r.start} to ${r.end}${r.title ? ` (${q(r.title)})` : ''}: ${r.player_url}\n${r.access}`, r);
   },

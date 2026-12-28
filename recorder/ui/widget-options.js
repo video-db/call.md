@@ -221,7 +221,7 @@ function endRenaming(save) {
 /** Who speaks now: 'me', a person's key, or null. Lines still being said have no speaker, so it trails a line. */
 function speakingNow(now = Date.now()) {
   if (CAP.speaking(caps, state, 'me', now) && caps.interim.me) return 'me';
-  const last = caps.lines[caps.lines.length - 1];
+  const last = CAP.newestLive(caps);
   if (last && last.src === 'them' && last.who && now - caps.lastCaptionAt < SPEAKING_MS) return last.who;
   if (last && last.src === 'me' && now - caps.lastCaptionAt < SPEAKING_MS) return 'me';
   return null;

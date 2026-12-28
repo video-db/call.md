@@ -43,6 +43,7 @@ test('a sentence with no shortcut is shown as it is, colons and all', () => {
     'Microphone on. Click to mute.',
     'Microphone is silent: check your sound input. Click to mute.',
     'Out of VideoDB credits: check again, or add credits',
+    'Free recordings used: upgrade to record more',
     '3 people on this call',
     'Records display 1 when you start',
   ]) {

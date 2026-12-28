@@ -30,7 +30,7 @@ const { holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = req
 const MIN = 60_000;
 const SLOW_MS = 10_000; // for a step that must come, however busy the computer is
 const FAST = {
-  transcriptSettleMs: 5,
+  transcriptSettleMs: 5, storedTriesMs: [1, 5, 5, 5],
   finalLinesMs: 150,
   finalMinMs: 20,
   socketCloseMs: 100,

@@ -92,16 +92,16 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
   };
 }
 
-/** Consecutive lines from one speaker, gaps under gapSec, no one else in between. */
+/** Consecutive lines from one speaker, gaps under gapSec, no one else in between. A line whose speaker isn't known stays by itself. */
 function mergeTurns(segments, gapSec = 2) {
   const turns = [];
   for (const s of segments) {
     const cur = turns[turns.length - 1];
-    if (cur && cur.src === s.src && (cur.person || null) === (s.person || null) && s.start - cur.end < gapSec) {
+    if (cur && !s.unnamed && cur.src === s.src && (cur.person || null) === (s.person || null) && s.start - cur.end < gapSec) {
       cur.end = Math.max(cur.end, s.end);
       cur.texts.push(s.text);
     } else {
-      turns.push({ src: s.src, start: s.start, end: s.end, texts: [s.text], ...(s.person ? { person: s.person, name: s.name, shade: s.shade } : {}) });
+      turns.push({ src: s.src, start: s.start, end: s.end, texts: [s.text], ...(s.unnamed ? { unnamed: true } : {}), ...(s.person ? { person: s.person, name: s.name, shade: s.shade } : {}) });
     }
   }
   return turns.map(({ texts, ...t }) => ({ ...t, text: texts.join(' ') }));
@@ -409,7 +409,9 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     return Math.max(0, wallSec - cut);
   };
   const recordedSec = rec(Math.max(0, (endedAt - startedAt) / 1000));
-  const segments = T.segmentsFrom(events, startedAt).map((s) => ({ ...s, start: rec(s.start), end: rec(s.end) }));
+  // lines: all there is to read. segments: the ones with a speaker, which every number is made from.
+  const lines = T.linesFrom(events, startedAt).map((s) => ({ ...s, start: rec(s.start), end: rec(s.end) }));
+  const segments = lines.filter((s) => !s.unnamed);
   const lastEnd = segments.reduce((n, s) => Math.max(n, s.end), 0);
   const spanSec = Math.max(1, recordedSec, lastEnd);
   const durationSec = Number(info.duration_sec) || (ended && Number(ended.duration_sec)) || recordedSec || spanSec;
@@ -494,6 +496,7 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     durationSec,
     attendees: (Array.isArray(info.attendees) ? info.attendees : []).map((a) => clean(typeof a === 'string' ? a : a && (a.name || a.email), 80)).filter(Boolean),
     segments,
+    lines,
     turns,
     people, // the other side's people, when their speakers were labelled: [{ person, label, shade, sec }]
     metrics,

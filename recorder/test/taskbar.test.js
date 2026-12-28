@@ -102,18 +102,57 @@ test('installed task links use the packaged executable and exit after handoff ev
   }
 });
 
+test('a refused jump list is logged once and offered again rarely, or at once when the recording changes', () => {
+  let clock = 0, answer = () => false;
+  const tried = [], logs = [];
+  const bar = Taskbar.createTaskbar({
+    win: { setOverlayIcon() {} }, program: 'Call.md.exe', args: [], now: () => clock,
+    app: { setUserTasks(tasks) { tried.push([clock / 1000, tasks[0].title]); return answer(); } },
+    log: (level, message, data) => logs.push([level, message, data?.error]),
+  });
+  // Half an hour of updates, one a second.
+  const run = (status, seconds) => { for (let i = 0; i < seconds; i++) { bar.update(status); clock += 1000; } };
+  run('idle', 1800);
+  assert.deepEqual(tried.map(([at]) => at), [0, 10, 70, 670, 1270]);
+  assert.deepEqual(logs, [['warn', 'Windows did not accept the taskbar tasks', 'refused']]);
+
+  run('recording', 5);
+  run('paused', 5);
+  run('idle', 5);
+  assert.deepEqual(tried.slice(5), [[1800, 'Stop Recording'], [1810, 'New Recording']]);
+  assert.equal(logs.length, 1, 'the answer has not changed');
+
+  // Another answer is logged once too, and a list Windows takes is not offered again.
+  answer = () => { throw new Error('no shell'); };
+  run('recording', 30);
+  answer = () => true;
+  run('idle', 60);
+  assert.deepEqual(logs.slice(1), [['warn', 'Windows did not accept the taskbar tasks', 'no shell'], ['info', 'Windows accepted the taskbar tasks again', undefined]]);
+  assert.deepEqual(tried.slice(7), [[1815, 'Stop Recording'], [1825, 'Stop Recording'], [1845, 'New Recording']]);
+
+  // The list Windows still shows is right again: nothing to offer. The next change is offered at once.
+  answer = () => false;
+  run('recording', 2);
+  run('idle', 2);
+  run('recording', 2);
+  assert.deepEqual(tried.slice(10).map(([at]) => at), [1905, 1909]);
+});
+
 test('a rejected jump list retries on an unchanged tray refresh until published', () => {
   const source = fs.readFileSync(require.resolve('../main.js'), 'utf8');
-  let attempts = 0;
+  let attempts = 0, clock = 0;
   const overlays = [];
   const taskbar = Taskbar.createTaskbar({
     win: { setOverlayIcon: (...args) => overlays.push(args) }, app: { setUserTasks() { return ++attempts > 1; } },
-    program: 'Call.md.exe', args: [], log() {},
+    program: 'Call.md.exe', args: [], log() {}, now: () => clock,
   });
   const context = { taskbar, tray: {}, recorder: {}, auth: {}, trayKey: '{"status":"idle"}',
     menuState: () => ({ status: 'idle' }), report: assert.fail };
   vm.runInNewContext(source.slice(source.indexOf('function refreshTray('), source.indexOf('function dockMenuItems(')), context);
   context.refreshTray();
+  context.refreshTray();
+  assert.equal(attempts, 1, 'not again at once');
+  clock = 10_000;
   context.refreshTray();
   context.refreshTray();
   assert.equal(attempts, 2);

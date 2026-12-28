@@ -65,7 +65,7 @@ When the recording is ready, Call.md publishes the call's page on VideoDB. New p
 
 The coach's review comes from the AI coach, which follows the coach prompt the user can edit in Settings and runs on VideoDB's text generation in the user's account. Until it lands, and if it fails, the page shows a quick take from the call's numbers. The AI coach writes only when the call had 45 seconds of speech, 20 of them the user's; otherwise the page says they spoke too little for one.
 
-When a window was recorded at some point, the page's tape marks where the window was minimized, hidden or off, and where the recording moved to another window. Times on the call page and `coach-review.md` are positions in the recording, so paused time is left out of them. Times in `transcript.md` and in the `live` command count from the meeting's start. To cut a clip, use the transcript's times.
+When a window was recorded at some point, the page's tape marks where the window was minimized, hidden or off, and where the recording moved to another window. Times on the call page and `coach-review.md` leave paused time out. Times in `transcript.md` and in the `live` command count from the meeting's start. To cut a clip, use the transcript's times.
 
 The Ask button on the floating controls opens a new session named "Ask anything: <meeting>" with the meeting's folder attached and a short brief. In that session, read the newest transcript lines before every answer.
 

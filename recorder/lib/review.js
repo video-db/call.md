@@ -6,10 +6,11 @@
  * coach-review.md, and a console page with that take, charts, the
  * recording link, moments to revisit and the transcript.
  *
- * Every time on the page is a position in the recording: paused time is left
- * out, so the times match the VideoDB player (Call.md's mixed recording runs
- * on the same clock, mix.js). Talk share counts only the time both sides
- * could be heard.
+ * Every time on the page leaves paused time out, so the times match the
+ * player of VideoDB's own export and of Call.md's mixed recording (mix.js).
+ * The capture program's file keeps pauses as silence and begins at a time of
+ * its own: play-time.js finds a moment in it. Talk share counts only the time
+ * both sides could be heard.
  *
  * A meeting that recorded a window at some point (info.screen.recorded)
  * offers to watch the recording when the link is VideoDB's own export;
@@ -34,6 +35,7 @@ const SUMMARY = require('./summary-ai');
 const ProgressDisplay = require('./progress-display');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const MIX = require('./mix');
+const { fileClock } = require('./play-time');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
 const { SERVERS } = require('./release');
 const { safeUrl, playerHosts, playerLink, pageStream } = require('./player');
@@ -498,6 +500,10 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
       if (missing) recording.missingSound = missing;
     }
   }
+  // The shown times leave pauses out, and the file keeps them: the player needs its own time for a moment (play-time.js).
+  const clock = recording.status === 'ready' ? fileClock({ info, events }) : null;
+  if (clock) recording.clock = { ...clock, skips: notCaptured.map((p) => ({ at: rec(p.from), sec: p.to - p.from })) };
+  const fromFile = exp?.source === 'file' || (recording.status !== 'ready' && info.capture_local === true);
   // The link opens a video of the window only in VideoDB's own export; Call.md's mixed recording (mix.js) is the audio over a card, so it is Listen.
   const video = windowRecorded && !(exp && exp.source === 'mix');
 
@@ -532,7 +538,9 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     muted,
     pauses,
     pausedNote: pauses.length
-      ? `${pauses.length === 1 ? `Paused once, for ${dur(pausedSec)}` : `Paused ${pauses.length} times, ${dur(pausedSec)} in all`}. Times match the recording, so paused time is left out.`
+      ? `${pauses.length === 1 ? `Paused once, for ${dur(pausedSec)}` : `Paused ${pauses.length} times, ${dur(pausedSec)} in all`}. ${
+        !fromFile ? 'Times match the recording, so paused time is left out.'
+          : pauses.length === 1 ? 'Times skip the pause, and the recording keeps it as silence.' : 'Times skip the pauses, and the recording keeps them as silence.'}`
       : null,
     nudges,
     alerts,

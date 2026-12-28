@@ -56,7 +56,8 @@ const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
 const { playerPlaceholder } = require('../ui/call-rail');
-const { recordingsRoot, recordingBegan } = require('./recording-file');
+const { recordingsRoot, recordingBegan, recordingStart } = require('./recording-file');
+const PlayTime = require('./play-time');
 const consent = require('./consent');
 const { nonCallApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
@@ -6088,6 +6089,8 @@ class Recorder {
     if (m?.captureSessionId === sessionId && !m.infoSaved) return false; // Stop is still saving the meeting
     const meetingId = this.folderOfSession(sessionId);
     if (!meetingId) return null;
+    // Looked up once, also when the save below is tried again. Without it the recording is saved all the same.
+    if (record.began_at === undefined) record.began_at = recordingStart(this.recordingsRoot, record.recording_id);
     const ready = this.recordingReady(meetingId, {
       status: 'ready',
       source: 'file',
@@ -6097,6 +6100,7 @@ class Recorder {
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
       ...(record.recording_id ? { recording_id: record.recording_id } : {}), // which of the call's files it is (lib/review.js partMissing)
+      ...(Number(record.length_sec) ? { began_at: record.began_at } : {}), // when that file began, null: not known (lib/play-time.js)
     }, { sessionId });
     if (record.partial) this.log('warn', record.partial === 'missing_audio_sources' ? "a side's sound is not in the delivered recording" : 'the delivered recording stopped early', { meetingId, reason: record.partial });
     return ready;
@@ -8960,7 +8964,12 @@ class Recorder {
     const startedAt = Date.parse(info.started_at);
     let rs = T.recordingOffset(events, startedAt, s);
     let re = T.recordingOffset(events, startedAt, e);
-    if (rec.length_sec) {
+    const clock = PlayTime.fileClock({ info: { ...info, export: rec }, events });
+    if (clock) {
+      const cut = PlayTime.clipOf(clock, s, e);
+      if (cut.none) return { ok: false, message: cut.none === 'unknown' ? "Can't find that moment in the recording." : 'That moment is outside the recording.' };
+      [rs, re] = [cut.from, cut.to];
+    } else if (rec.length_sec) {
       rs = Math.min(rs, Math.max(0, rec.length_sec - 1));
       re = Math.min(re, rec.length_sec);
     }

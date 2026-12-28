@@ -154,7 +154,7 @@ Your meetings are in a folder named Call.md in your home folder: `~/Call.md` on 
     info.json       VideoDB ids, recording link, clips, shared page id and link
 ```
 
-Times in `transcript.md` count from the start of the meeting. Times on the call's page, in summary references and in `coach-review.md` are positions in the recording, so paused time is left out of them.
+Times in `transcript.md` count from the start of the meeting. Times on the call's page, in summary references and in `coach-review.md` leave paused time out.
 
 On a Mac, the app from the disk image is `/Applications/Call.md.app`, with its settings, sign-in and logs in `~/Library/Application Support/Call.md`. The plugin's own app is `~/Applications/Call.md.app`; everything else of the plugin's, such as your settings, your sign-in, the recorder's runtime, its logs and the `ask/` folder, is in the plugin's data folder, under `~/.claude/plugins/data/`.
 

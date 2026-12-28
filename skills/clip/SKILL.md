@@ -18,7 +18,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" live --meeting "pricing call" --
 node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" clip --meeting "pricing call" --start 12:30 --end 14:10 --title "Pricing agreed" --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
-Times are the transcript's `MM:SS` or `H:MM:SS`, as `transcript.md` and the `live` command show them (they count from the meeting's start). Do not take times from the call page or `coach-review.md`: those are positions in the recording, with paused time left out, so they point elsewhere once a meeting was paused. Find the same words in the transcript instead. The reply gives a player link for the clip.
+Times are the transcript's `MM:SS` or `H:MM:SS`, as `transcript.md` and the `live` command show them (they count from the meeting's start). Do not take times from the call page or `coach-review.md`: those leave paused time out, so they point elsewhere once a meeting was paused. Find the same words in the transcript instead. The reply gives a player link for the clip.
 
 3. **Reply** with the link, the title, and one line saying what is in it. Anyone with the link can play it. If the meeting recorded the screen (`info.json` then has `screen` with `recorded: true`), the clip shows the display or window recorded at that time as well as the audio.
 

@@ -113,7 +113,8 @@ async function once(name, watcher) {
   for (let i = 0; i < 100; i++) try { Gate.withIndex(A, () => {}, call.job); break; } catch { await new Promise(resolve => setTimeout(resolve, 2)); }
   const text = JSON.stringify({ answer, files: files(at.root), kept: files(at.data).filter(([file]) => !NOTES.has(file) && !file.startsWith('call-marks')) }, null, 1);
   fs.rmSync(at.root, { recursive: true, force: true });
-  return text.replaceAll(at.root, 'ROOT').replaceAll(L.token().split('.').slice(0, -1).join('.'), 'HOLDER')
+  const inJson = (value) => JSON.stringify(value).slice(1, -1); // on Windows a path's backslashes are doubled there
+  return text.replaceAll(inJson(inJson(at.root)), 'ROOT').replaceAll(inJson(at.root), 'ROOT').replaceAll(L.token().split('.').slice(0, -1).join('.'), 'HOLDER')
     .replace(/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}/g, 'UUID').replace(/\d+:\d+:\d+/g, 'ID');
 }
 

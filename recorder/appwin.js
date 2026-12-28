@@ -109,6 +109,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
   let paneReady = false;
   let paneBounds = null;
   let paneQueue = [];
+  let keysWithCard = false; // Get started points at a setting: its card, in the window's own page, keeps the keyboard
   const vibrant = process.platform === 'darwin';
   const windowColour = () => (vibrant ? '#00000000' : background());
   const sender = event => Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame);
@@ -143,6 +144,11 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
       onClosed();
     }
   }
+  // Settings takes the keyboard when it shows, except when Get started opened it: then it stays with the guide's card
+  // until the person goes into Settings or the step ends.
+  function focusMainArea() {
+    (keysWithCard ? win.webContents : paneContents).focus();
+  }
   function createSettings() {
     pane = new WebContentsView({ webPreferences: windows.webPreferences({ additionalArguments: ['--settings-pane'] }) });
     pane.setBackgroundColor(background());
@@ -156,8 +162,9 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
       paneReady = true;
       for (const message of paneQueue.splice(0)) contents.send('settings', message);
       placeSettings();
-      if (paneOpen && win && !win.isDestroyed() && win.isFocused()) contents.focus();
+      if (paneOpen && win && !win.isDestroyed() && win.isFocused()) focusMainArea();
     });
+    contents.on('focus', () => { if (paneReady && paneContents === contents) keysWithCard = false; });
     // A renderer crash or a page closing itself must not leave a dead view over Calls.
     contents.once('render-process-gone', () => { if (!contents.isDestroyed()) contents.close(); });
     contents.once('destroyed', () => dropSettings(contents));
@@ -241,7 +248,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
       onShown();
     });
     win.on('focus', () => {
-      if (paneAlive() && paneReady && view === 'settings') paneContents.focus();
+      if (paneAlive() && paneReady && view === 'settings') focusMainArea();
       onShown();
     });
     win.on('close', event => {
@@ -288,6 +295,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
   /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }, { point, pulse, note }. */
   function openSettings({ tab = null, focus = null, point = false, pulse = null, note = null } = {}) {
     openingRows = settings.rows?.();
+    keysWithCard = point;
     openingTab = SETTINGS_FIELD_TABS[focus] || SETTINGS_TAB_ALIASES[tab] || tab || null;
     open(null, { view: 'settings' });
     if (!pane) createSettings();
@@ -299,7 +307,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
     if (tab) settingsMessage({ type: 'focus', tab });
     if (focus) settingsMessage({ type: 'focus', field: focus, ...(point ? { point: true } : {}) });
     if (pulse || note) settingsMessage({ type: 'see-it', ...(openingTab && { tab: openingTab }), ...(pulse && { pulse }), ...(note && { note }) });
-    if (paneReady && paneAlive() && win.isFocused()) paneContents.focus();
+    if (paneReady && paneAlive() && win.isFocused()) focusMainArea();
   }
   function bounds(rect) {
     const n = key => (rect && typeof rect[key] === 'number' && Number.isFinite(rect[key]) ? Math.max(0, Math.round(rect[key])) : null);
@@ -370,7 +378,10 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
     readySummary: () => readySummary,
     open, reveal, refresh, openSettings, settingsVisible: () => paneOpen,
     /** A message for the Settings pane (the Get started pointer's ring: lib/education.js). */
-    settingsPost: (message) => settingsMessage(message),
+    settingsPost: (message) => {
+      if (message.type === 'unpoint') keysWithCard = false; // the guide's step is over: Settings is an ordinary page again
+      settingsMessage(message);
+    },
     /** A message for the page (the streamed answer of Answer in Call.md: lib/answer-here.js). */
     post: (message) => send(message),
     /** The window, for dialogs that belong to it (updates, diagnostics), or null. */

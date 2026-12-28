@@ -69,7 +69,7 @@ for (const [what, name, args] of [
   ['a late line', 'event', { event: line(55, 'me', 'A late line.') }],
   ['another late event', 'event', { event: { t: 'exported', ts: T0 } }],
   ['the first words, read back', 'fill', { words: [{ word: 'Hello', start: 0.2, end: 0.5 }] }],
-  ['the lines VideoDB stored', 'stored', { side: 'them', lines: [line(56, 'them', 'Line number 56.')], whole: true, edgeMs: 1500, status: 'read' }],
+  ['the lines VideoDB stored', 'stored', { side: 'them', lines: [line(20, 'them', 'Said early, and never sent.')], whole: true, edgeMs: 1500, status: 'read' }],
   ['a new title', 'autoTitle', { title: 'Price talk', was: 'alpha', wasSource: 'time', titleRevision: 'r' }],
   ['the coach review', 'review', { options: { now: T0 + 2 * HOUR } }],
 ]) test(`Without its log a finished call keeps its files byte for byte: ${what}`, () => {
@@ -133,7 +133,7 @@ const FEWER = "a call's files were kept: its log has fewer lines than its transc
 
 for (const [what, name, args] of [
   ['rename', 'rename', { title: 'Mine', titleRevision: 'r', pageEdit: 'p' }],
-  ['the lines VideoDB stored', 'stored', { side: 'them', lines: [line(56, 'them', 'Line number 56.')], whole: true, edgeMs: 1500, status: 'read' }],
+  ['the lines VideoDB stored', 'stored', { side: 'them', lines: [line(20, 'them', 'Said early, and never sent.')], whole: true, edgeMs: 1500, status: 'read' }],
   ['a new title', 'autoTitle', { title: 'Price talk', was: 'alpha', wasSource: 'time', titleRevision: 'r' }],
   ['a late line', 'event', { event: line(55, 'me', 'Line number 55.') }],
   ['the coach review', 'review', { options: { now: T0 + 2 * HOUR } }],

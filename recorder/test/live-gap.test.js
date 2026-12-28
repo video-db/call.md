@@ -245,11 +245,57 @@ test('one side away: its lines are filled in at their place, and the other side\
   assert.deepEqual(T.segmentsFrom([...events, ...r.lines], START).map((s) => s.text), TURNS.map((x) => x[3]));
 });
 
-test('both sides away at once: nothing is added there, however clear the voices look; where only one was away its lines are', () => {
-  const both = missing(['me', 20, 36], ['them', 20, 50]);
-  assert.deepEqual(T.missedSpans(both, START), { me: [], them: [[36, 50]] });
-  assert.deepEqual(placed(T.gapLines(indexOf(TURNS), both, START)), [['them', 37, TURNS[5][3]]]);
-  assert.deepEqual(T.gapLines(indexOf(TURNS), missing(['me', 20, 50], ['them', 20, 50]), START), { lines: [], unplaced: 0 });
+test('both sides away at once: the words come back without a speaker, however clear the voices look, and a new line begins at another voice', () => {
+  const r = T.gapLines(indexOf(TURNS), missing(['me', 20, 50], ['them', 20, 50]), START);
+  assert.deepEqual(r.lines.map((l) => [l.t, l.src, l.text, l.filled]), [3, 4, 5].map((i) => ['unnamed', undefined, TURNS[i][3], true]));
+  assert.deepEqual(r.lines.map((l) => Math.round((l.start - START) / 1000)), [24, 31, 37]);
+  // The index's voices saying nothing changes only where a line breaks.
+  assert.deepEqual(T.gapLines(indexOf(TURNS, { voices: false }), missing(['me', 20, 50], ['them', 20, 50]), START).lines.map((l) => l.t), ['unnamed', 'unnamed', 'unnamed']);
+  // Where only one was away its lines have their side.
+  const one = missing(['me', 20, 36], ['them', 20, 50]);
+  assert.deepEqual(T.missedSpans(one, START), { me: [], them: [[36, 50]], both: [[17, 36]] });
+  assert.deepEqual(T.gapLines(indexOf(TURNS), one, START).lines.map((l) => [l.src, l.text]), [[undefined, TURNS[3][3]], [undefined, TURNS[4][3]], ['them', TURNS[5][3]]]);
+});
+
+test('an unnamed line is in what is read, and in nothing that counts or names the sides', () => {
+  const events = missing(['me', 20, 50], ['them', 20, 50]);
+  const all = [...events, ...T.gapLines(indexOf(TURNS), events, START).lines];
+  const lines = T.linesFrom(all, START);
+  assert.deepEqual(lines.map((s) => s.text), TURNS.map((x) => x[3]), 'in the order it was said');
+  assert.deepEqual(lines.filter((s) => s.unnamed).map((s) => s.src), [null, null, null]);
+  assert.deepEqual(T.segmentsFrom(all, START), T.segmentsFrom(events, START), 'who asks for the sides\' lines gets the same as before');
+  const page = T.renderTranscriptMarkdown({ title: 'Budget', startedAt: START, durationSec: 65 }, lines);
+  assert.match(page, /\*\*\[00:24\] Unknown speaker:\*\* Travel went up/);
+  assert.equal((page.match(/Unknown speaker/g) || []).length, 3);
+  assert.equal(T.renderPlainLines(lines)[3], `[00:24] Unknown speaker: ${TURNS[3][3]}`);
+  // The model of the call: every number is the same as without them.
+  const R = require('../lib/review');
+  const info = { title: 'Budget', started_at: new Date(START).toISOString(), ended_at: new Date(START + 65_000).toISOString(), duration_sec: 65, status: 'complete' };
+  const { lines: read, ...numbers } = R.buildReview({ info, events: all }, { now: START + 100_000 });
+  const { lines: before, ...same } = R.buildReview({ info, events }, { now: START + 100_000 });
+  assert.equal(read.length, before.length + 3);
+  assert.deepEqual(numbers, same);
+});
+
+test('the summary and the coach read an unnamed line as one, and nobody is given what it says', () => {
+  const S = require('../lib/summary-ai');
+  const AI = require('../lib/coach-ai');
+  const R = require('../lib/review');
+  const events = missing(['me', 20, 50], ['them', 20, 50]);
+  const all = [...events, ...T.gapLines(indexOf(TURNS), events, START).lines];
+  const model = (list) => R.buildReview({ info: { title: 'Budget', started_at: new Date(START).toISOString(), duration_sec: 65, status: 'complete' }, events: list }, { now: START + 100_000 });
+  const sources = S.summarySources(model(all).lines);
+  assert.deepEqual(sources.slice(2, 7).map((x) => x.speaker), ['You', 'Unknown speaker', 'Unknown speaker', 'Unknown speaker', 'You']);
+  assert.match(S.summaryPrompt(sources), /never give an owner to a task or a promise that comes from one/);
+  assert.doesNotMatch(S.summaryPrompt(S.summarySources(model(events).lines)), /Unknown speaker/, 'any other call\'s prompt is as it was');
+  const prompt = AI.reviewPrompt(model(all));
+  assert.match(prompt, /\[00:24\] Unknown speaker: Travel went up/);
+  assert.match(prompt, /never coach the person on them/);
+  assert.doesNotMatch(AI.reviewPrompt(model(events)), /Unknown speaker/);
+  // An earlier Call.md names a quote by its time, so an unnamed one has its time under another name.
+  const summary = S.parseSummary({ overview: [{ text: 'Travel went up.', source: 3 }, { text: 'Twelve laptops.', source: 7 }] }, sources);
+  assert.deepEqual(summary.overview.map((x) => [x.at, x.unnamed_at === undefined ? null : Math.round(x.unnamed_at)]), [[undefined, 24], [58, null]]);
+  assert.match(S.summaryMarkdown({ title: 'Budget', startedAt: START, durationSec: 65 }, { ...summary, keyPoints: [], decisions: [], actionItems: [] }), /Travel went up\. \(00:24\)/);
 });
 
 test('a line cut by the loss is not said twice at the edges', () => {
@@ -323,7 +369,7 @@ test('two gaps are both filled in', () => {
 
 test('without a noted gap nothing is missed, however long nobody spoke', () => {
   const events = liveOf(TURNS, [['them', 20, 50]]);
-  assert.deepEqual(T.missedSpans(events, START), { me: [], them: [] });
+  assert.deepEqual(T.missedSpans(events, START), { me: [], them: [], both: [] });
   assert.deepEqual(T.gapLines(indexOf(TURNS), events, START), { lines: [], unplaced: 0 });
 });
 
@@ -390,7 +436,6 @@ test('no gap, a recording made from the live streams, or a capture that began ag
   const { CAPTURE_DOWN_NOTICE } = require('../lib/mix');
   for (const [label, options] of [
     ['no gap', { events: liveOf(TURNS, [['them', 20, 50]]) }],
-    ['both sides at once', { events: missing(['me', 11, 50], ['them', 11, 50]) }],
     ['from the live streams', { info: { export: { status: 'ready', source: 'mix' } } }],
     ['the capture began again', { events: [...missing(['them', 20, 50]), { t: 'notice', ts: at(30), message: CAPTURE_DOWN_NOTICE }] }],
   ]) {
@@ -401,6 +446,22 @@ test('no gap, a recording made from the live streams, or a capture that began ag
     assert.equal(c.reads.length, 0, label);
     assert.equal(c.transcript(), before, label);
   }
+});
+
+test('both sides lost: the summary waits too, the lines are saved without a side, and the transcript names nobody', async (t) => {
+  const c = ended(t, { wait: 5000, events: missing(['me', 20, 50], ['them', 20, 50]) });
+  const job = c.rec.summarizeMeeting(c.id);
+  await until(() => c.state()?.status === 'pending', 1000, 'the summary on its way');
+  await tick(100);
+  assert.equal(c.prompts.length, 0);
+  c.indexed();
+  assert.equal(await c.rec.fillTranscriptHead(c.id), 3);
+  await job;
+  assert.equal(c.prompts.length, 1);
+  assert.ok(c.prompts[0].includes(`"speaker":"Unknown speaker"`));
+  assert.equal((c.transcript().match(/Unknown speaker:/g) || []).length, 3);
+  assert.equal(await c.rec.fillTranscriptHead(c.id), null, 'once');
+  assert.deepEqual(c.reads, [['c-1', 'v-1']]);
 });
 
 test('a summary waits for the missed lines and is written once, with them', async (t) => {
@@ -433,7 +494,6 @@ test('after the longest wait the summary is written with what is there; lines th
 test('no wait: a call without a gap, a recording that failed, and a call that ended long ago', async (t) => {
   for (const [label, options] of [
     ['no gap', { events: liveOf(TURNS, []) }],
-    ['both sides at once: nothing will come', { events: missing(['me', 11, 50], ['them', 11, 50]) }],
     ['failed', { info: { export: { status: 'failed', source: 'file' } } }],
     ['long ago', { endedAgo: 3600_000 }],
   ]) {

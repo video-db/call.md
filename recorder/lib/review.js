@@ -408,7 +408,9 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     return Math.max(0, wallSec - cut);
   };
   const recordedSec = rec(Math.max(0, (endedAt - startedAt) / 1000));
-  const segments = T.segmentsFrom(events, startedAt).map((s) => ({ ...s, start: rec(s.start), end: rec(s.end) }));
+  // lines: all there is to read. segments: the ones with a speaker, which every number is made from.
+  const lines = T.linesFrom(events, startedAt).map((s) => ({ ...s, start: rec(s.start), end: rec(s.end) }));
+  const segments = lines.filter((s) => !s.unnamed);
   const lastEnd = segments.reduce((n, s) => Math.max(n, s.end), 0);
   const spanSec = Math.max(1, recordedSec, lastEnd);
   const durationSec = Number(info.duration_sec) || (ended && Number(ended.duration_sec)) || recordedSec || spanSec;
@@ -493,6 +495,7 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     durationSec,
     attendees: (Array.isArray(info.attendees) ? info.attendees : []).map((a) => clean(typeof a === 'string' ? a : a && (a.name || a.email), 80)).filter(Boolean),
     segments,
+    lines,
     turns,
     people, // the other side's people, when their speakers were labelled: [{ person, label, shade, sec }]
     metrics,

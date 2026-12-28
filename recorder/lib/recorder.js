@@ -232,7 +232,7 @@ const missedLines = (events, info, startedAtMs) => {
   const file = info?.export?.source ? info.export.source === 'file' : info?.capture_local === true;
   if (!file || !events.some((e) => e && e.t === 'live_gap') || T.restarted(events)) return false;
   const spans = T.missedSpans(events, startedAtMs);
-  return spans.me.length + spans.them.length > 0;
+  return spans.me.length + spans.them.length + spans.both.length > 0;
 };
 /** A call whose file failed, after the reason it stopped or its name. Only a call with a line has a transcript to keep. */
 const failedText = (hasLines) => `Couldn't process the recording.${hasLines ? ' The transcript is kept.' : ''}`;
@@ -5900,8 +5900,8 @@ class Recorder {
    * Once the recording is a video whose spoken words VideoDB has indexed (labelVideo), those words are read back,
    * the ones before the first live line are added to events.jsonl as filled in (filled: true, as backfill's lines
    * are) and transcript.md and the call page follow. So are the lines a side missed during the call while its live
-   * transcript was away (live_gap) and the other side's was not, when the recording is the file from this computer,
-   * which has what the live streams lost. Nothing is asked of VideoDB to be made, so it costs nothing: only a video whose label says indexed === true is read, with getTranscript and no force, index or generate.
+   * transcript was away (live_gap), without a speaker where both sides were missing, when the recording is the file from
+   * this computer, which has what the live streams lost. Nothing is asked of VideoDB to be made, so it costs nothing: only a video whose label says indexed === true is read, with getTranscript and no force, index or generate.
    * It runs once per call, one at a time per call, in the background; a summary already written is not written again.
    * A step that fails leaves the call as it was and is tried at the next launch; a half-written fill is finished
    * without adding its lines twice. this.headFills holds the run, so a summary or review that was cut short can wait for it.
@@ -5973,7 +5973,7 @@ class Recorder {
       const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
       if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
       if (lines.length) {
-        const segments = T.segmentsFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
+        const segments = T.linesFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
         if (segments.length) {
           own(store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: now.title, startedAt, durationSec: Number(now.duration_sec) || 0, live: false }, segments), undefined, { capture: origin.read }));
           this.renderReview(meetingId, true, undefined, origin);
@@ -7441,7 +7441,7 @@ class Recorder {
         return saveState({ status: 'failed', reason: 'error', message: 'The summary could not be written.' });
       }
       if (!model) return null;
-      const sources = SUMMARY.summarySources(model.segments);
+      const sources = SUMMARY.summarySources(model.lines);
       if (!sources.length) return saveState({ status: 'skipped', reason: 'no_speech', message: 'No speech was transcribed to summarize.' });
       const pending = await saveState({ status: 'pending' });
       if (pending?.status !== 'pending') return pending;
@@ -7675,7 +7675,7 @@ class Recorder {
     if (!info || !['time', 'card'].includes(info.title_source) || !info.collection_id) return null;
     const events = store.readJsonLines(path.join(dir, 'events.jsonl'));
     const startedAt = Date.parse(info.started_at);
-    const segments = T.segmentsFrom(events, startedAt);
+    const segments = T.linesFrom(events, startedAt);
     const words = segments.reduce((n, x) => n + String(x.text || '').split(/\s+/).filter(Boolean).length, 0);
     if (segments.length < 4 || words < 40) return null; // too little said to name it
     const current = await this.recordingGuard(meetingId, info);
@@ -7710,7 +7710,7 @@ class Recorder {
     this.log('info', 'meeting named from its transcript', { meetingId }); // never the name: the log goes into Export Diagnostics
     const durationSec = Number(now.duration_sec) || 0;
     // Lines can have been filled in from the recording while the name was asked for.
-    const latest = T.segmentsFrom(store.readJsonLines(path.join(dir, 'events.jsonl')), startedAt);
+    const latest = T.linesFrom(store.readJsonLines(path.join(dir, 'events.jsonl')), startedAt);
     store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: name, startedAt, durationSec, live: false }, latest.length > segments.length ? latest : segments));
     if (this.lastMeeting && this.lastMeeting.id === meetingId) this.lastMeeting = { ...this.lastMeeting, title: name };
     this.renderReview(meetingId);

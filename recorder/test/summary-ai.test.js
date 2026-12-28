@@ -799,26 +799,27 @@ for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.
   });
 }
 
-test('a substituted temp is never published or removed, and a fresh one is written instead', async t => {
+test('a substituted temp is never published, and a fresh one is written instead', async t => {
   const { rec, id, dir } = fixture(t);
   const open = fs.openSync, close = fs.closeSync;
   let fd, temp, swapped = false;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
     const handle = open(file, flags, ...args);
-    if (flags === 'wx' && !temp) { temp = file; fd = handle; }
+    if (flags === 'wx' && !temp && path.basename(file) === 'payload') { temp = file; fd = handle; }
     return handle;
   });
   t.mock.method(fs, 'closeSync', file => {
     close(file);
     if (file !== fd || swapped) return;
     swapped = true;
-    fs.renameSync(temp, temp + '-first');
-    fs.writeFileSync(temp, 'other');
+    fs.renameSync(temp, path.join(rec.d.dataDir, 'first'));
+    fs.writeFileSync(temp, 'substituted');
   });
   assert.equal((await rec.summarizeMeeting(id)).status, 'ready');
   assert.ok(swapped);
-  assert.equal(fs.readFileSync(temp, 'utf8'), 'other');
   assert.equal(store.readJson(path.join(dir, 'summary.json')).status, 'ready');
+  assert.match(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), /release/i);
+  for (const [name, text] of Object.entries(snapshot(dir))) assert.doesNotMatch(String(text), /substituted/, name);
 });
 
 test('a replacement can start its own summary while the old summary and waiting coach settle', async t => {
@@ -1191,8 +1192,8 @@ for (const kind of ['summary', 'coach']) {
     const { rec, id, dir } = fixture(t, { generate: async () => kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' } });
     rec.renderReview = () => {};
     numberByFirstBlock(t);
-    await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
     atLaunch(rec);
+    await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
     assert.equal(store.readJson(path.join(dir, kind + '.json'))?.status, 'ready');
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
   });

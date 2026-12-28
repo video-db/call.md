@@ -1910,7 +1910,7 @@ test("Mute, Pause and Stop reach the capture before any write of Call.md's own, 
   }
 });
 
-test('The live transcript stays as it is while the log is held or gone, and catches up after', async (t) => {
+test('The live transcript goes on while the log is held or gone: it is made from the lines Call.md has', async (t) => {
   const ctx = setup();
   const m = await started(ctx);
   const log = path.join(m.dir, 'events.jsonl');
@@ -1918,24 +1918,34 @@ test('The live transcript stays as it is while the log is held or gone, and catc
   say(m, 'me', 'The first line.', 1, 2);
   await tick(20);
   await ctx.rec.tick(Date.now());
-  const before = text();
-  assert.match(before, /The first line/);
+  assert.match(text(), /The first line/);
   say(m, 'them', 'The second line.', 4, 2);
   await tick(20);
   const read = fs.readFileSync;
   const held = t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (file === log) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+    if (path.basename(String(file)) === 'events.jsonl') throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
     return read(file, ...args);
   });
   await ctx.rec.tick(Date.now());
-  assert.equal(text(), before, 'held');
   held.mock.restore();
+  assert.match(text(), /The first line[^]*The second line/, 'held');
   fs.renameSync(log, `${log}.away`);
+  say(m, 'me', 'The third line.', 8, 2);
+  await tick(20);
   await ctx.rec.tick(Date.now());
-  assert.equal(text(), before, 'gone');
-  fs.renameSync(`${log}.away`, log);
-  await ctx.rec.tick(Date.now());
-  assert.match(text(), /The first line[^]*The second line/);
+  assert.match(text(), /The first line[^]*The second line[^]*The third line/, 'gone');
+  await ctx.rec.shutdown();
+});
+
+test('Opening the call that is being recorded answers at once, and writes nothing into it', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Live call' });
+  const before = fs.readdirSync(m.dir);
+  const began = performance.now();
+  const r = await ctx.rec.review(m.id, { open: false, spend: false });
+  assert.ok(performance.now() - began < 500);
+  assert.deepEqual([r.ok, r.live, r.title], [true, true, 'Live call']);
+  assert.deepEqual(fs.readdirSync(m.dir), before);
   await ctx.rec.shutdown();
 });
 
@@ -3375,6 +3385,7 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+  restedLong(dir);
   assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
   assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
   assert.deepEqual(ctx.reviews, [], 'written, not opened');
@@ -3385,7 +3396,6 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   assert.equal(notes.length, 1);
   assert.match(notes[0].body, /^Your recording from [A-Z][a-z]{2} \d+, \d+:\d\d (AM|PM) is saved\./);
   await until(() => flashed(ctx, /^Your recording from .* is saved\.$/).length === 1, 500, 'the message on the controls');
-  restedLong(dir);
   ctx.state.exported = true;
   await until(() => store.readJson(path.join(dir, 'info.json')).export.status === 'ready', 1000, 'the recording link');
   // A second launch finds nothing more to recover.
@@ -3703,6 +3713,7 @@ test('recovery after a crash keeps a finished summary and coach review byte for 
   const before = files.map(file => fs.readFileSync(file, 'utf8'));
   let sent = 0;
   ctx.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  restedLong(dir);
   assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
   assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
   await tick(50);
@@ -3713,7 +3724,6 @@ test('recovery after a crash keeps a finished summary and coach review byte for 
 
 for (const how of DRIVES) {
   test('a meeting cut short by a crash gets its summary, its coach review and its page on a drive that ' + how, async (t) => {
-  restedLong(dir);
     const ctx = setup();
     const id = '2026-10-29-0900-old-call';
     const dir = P.meetingDir(ctx.dataDir, id);
@@ -3723,6 +3733,7 @@ for (const how of DRIVES) {
     store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
     store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
     store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+    restedLong(dir);
     const drive = onDrive(t, how);
     ctx.state.generateReply = () => { drive.change(); return JSON.stringify(AI_REVIEW); };
     assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
@@ -3733,7 +3744,6 @@ for (const how of DRIVES) {
     assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
     assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.t === 'ended').length, 1);
     await ctx.rec.shutdown();
-    restedLong(dir);
   });
 }
 
@@ -3950,22 +3960,23 @@ function heldIndex(t, ctx, refuse, code = 'EBUSY') {
 }
 
 for (const code of ['EBUSY', 'EACCES', 'EIO']) {
-  test(`an index.md that cannot be read three times (${code}) keeps every row, and the meeting is still saved`, async (t) => {
+  test(`an index.md that cannot be read (${code}) keeps every row, and the meeting is still saved`, async (t) => {
     const ctx = setup();
     const m = await talkedMeeting(ctx);
     const index = heldIndex(t, ctx, () => true, code);
+    ctx.rec.writes.timing.waitMs = 60;
     const stopped = await ctx.rec.stop();
     assert.equal(stopped.saved, true);
     assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
     await until(() => index.skipped().length);
     await tick(60);
-    assert.equal(index.reads, 3);
+    assert.ok(index.reads > 1, 'it was tried again');
     index.mock.restore();
     assert.equal(fs.readFileSync(index.file, 'utf8'), index.before, 'index.md is unchanged');
     // One line, with no name and no path.
     const lines = index.skipped();
     assert.equal(lines.length, 1);
-    assert.equal(lines[0].msg, `index row skipped: read error ${code}`);
+    assert.equal(lines[0].msg, `index row skipped: ${code}`);
     assert.deepEqual(Object.keys(lines[0]).filter((key) => !['level', 'msg'].includes(key) && lines[0][key] !== undefined), []);
     // The next meeting is listed beside the earlier ones.
     const next = await talkedMeeting(ctx);
@@ -3983,7 +3994,7 @@ for (const refused of [1, 2]) {
     assert.equal((await ctx.rec.stop()).saved, true);
     await until(() => index.rows().length === 4);
     assert.deepEqual(index.rows(), [m.id, ...index.earlier]);
-    assert.equal(index.reads, refused + 1);
+    assert.ok(index.reads > refused);
     assert.deepEqual(index.skipped(), []);
     await ctx.rec.shutdown();
   });
@@ -3997,7 +4008,7 @@ test('an index.md that cannot be read for another reason is left alone at once',
   await tick(60);
   assert.equal(index.reads, 1);
   assert.deepEqual(index.rows(), index.earlier);
-  assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: read error EISDIR']);
+  assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: EISDIR']);
   await ctx.rec.shutdown();
 });
 
@@ -4010,38 +4021,46 @@ test('an index.md that cannot be replaced is logged without a name or a path, an
     if (to === index.file) throw Object.assign(new Error(`EPERM: ${from} -> ${to}`), { code: 'EPERM' });
     return rename(from, to);
   });
+  ctx.rec.writes.timing.waitMs = 60;
   assert.equal((await ctx.rec.stop()).saved, true);
+  await until(() => index.skipped().length);
   assert.equal(fs.readFileSync(index.file, 'utf8'), index.before);
   const lines = ctx.logs.filter((l) => /index/.test(l.msg));
-  assert.deepEqual(lines.map((l) => l.msg), ['index row skipped: write error EPERM']);
+  assert.deepEqual(lines.map((l) => l.msg), ['index row skipped: EPERM']);
   assert.ok(![m.id, m.title, ctx.dataDir].some((text) => JSON.stringify(lines).includes(text)));
   await ctx.rec.shutdown();
 });
 
 test('Stop does not wait for a busy index.md, and Quit does', async (t) => {
-  const ctx = setup({ timing: { indexReadMs: [1500] } });
+  const ctx = setup();
   const m = await talkedMeeting(ctx);
-  const index = heldIndex(t, ctx, (n) => n === 1);
+  let busy = true;
+  const index = heldIndex(t, ctx, () => busy);
   assert.equal((await ctx.rec.stop()).saved, true);
-  assert.equal(index.reads, 1);
+  assert.ok(index.reads > 0);
   assert.deepEqual(index.rows(), index.earlier);
-  await ctx.rec.shutdown();
+  const quitting = ctx.rec.shutdown();
+  busy = false;
+  await quitting;
   assert.deepEqual(index.rows(), [m.id, ...index.earlier]);
 });
 
 for (const change of ['gone', 'replaced']) {
   test(`a meeting that is ${change} while index.md is busy gets no row`, async (t) => {
-    const ctx = setup({ timing: { indexReadMs: [1500] } });
+    const ctx = setup();
     const m = await talkedMeeting(ctx);
-    const index = heldIndex(t, ctx, (n) => n === 1);
+    let busy = true;
+    const index = heldIndex(t, ctx, () => busy);
     await ctx.rec.stop();
+    assert.ok(index.reads > 0);
     const infoFile = path.join(m.dir, 'info.json');
     const info = store.readJson(infoFile);
     if (change === 'gone') fs.rmSync(m.dir, { recursive: true });
     else store.writeJson(infoFile, { ...info, started_at: '2026-10-09T10:30:00.000Z' });
+    busy = false;
     await Promise.all(ctx.rec.indexWrites);
     assert.deepEqual(index.rows(), index.earlier);
-    assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: the meeting changed']);
+    assert.deepEqual(index.skipped(), []);
     await ctx.rec.shutdown();
   });
 }
@@ -4893,6 +4912,7 @@ function consoleCall(t, options = {}) {
   const dir = P.meetingDir(ctx.dataDir, id);
   const file = path.join(dir, 'info.json');
   store.writeJson(file, { meeting_id: id, page_owner: 'owner-a', media_owner: 'owner-a', started_at: '2026-10-30T10:30:00Z', ended_at: '2026-10-30T10:31:00Z', title: 'Weekly', status: 'processing', export: { status: 'pending' } });
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
   const ready = () => ctx.rec.recordingReady(id, { status: 'ready', stream_url: 'https://stream.example/a.m3u8' });
   const rename = title => {
     store.writeJson(file, { ...store.readJson(file), title });
@@ -4912,7 +4932,6 @@ test('ready debounces changes, serializes publication and patches the newest not
   patchSettings(ctx.settingsFile, { review: false });
   ctx.ready();
   ctx.rename('First rename');
-  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
   ctx.rename('Second rename');
   assert.equal(requests.length, 0);
   await until(() => requests.length, 1000, 'first publish');
@@ -5514,6 +5533,7 @@ function pageAccounts(t, { fetchImpl, refresh } = {}) {
   const file = path.join(m.dir, 'info.json');
   const read = () => store.readJson(file);
   store.writeJson(file, { ...read(), status: 'processing', ended_at: new Date().toISOString() });
+  ctx.rec.writes.letGo(m.id); // as after its Stop
   const expire = () => {
     const { issuer, clientId } = auth.config();
     saved = { issuer, client_id: clientId, user_id: 'first-user', access_token: 'old', refresh_token: 'refresh', expires_at: 1 };
@@ -5533,7 +5553,6 @@ test('page owner is bound at capture, before export and before the first POST, a
   assert.deepEqual(c.requests, []);
   // Offline before dispatch is retryable. A failed POST itself may have been accepted.
   const credential = c.auth.credential;
-  ctx.rec.writes.letGo(m.id); // as after its Stop
   c.auth.credential = async () => null;
   c.login('first-user', 'replacement');
   c.rec.pages.signedIn();

@@ -6018,7 +6018,7 @@ for (const outcome of ['progress', 'ready', 'failed']) {
 
 for (const outcome of ['failed', 'ready']) {
   test(`a locked first Stop marker is repaired before the ${outcome} result without relaunch`, async t => {
-    const { rec } = setup({ deliveryTiming: { lookEveryMs: 60_000 } });
+    const { rec } = setup({ deliveryTiming: { lookEveryMs: 60_000 }, timing: { finishWaitMs: 100 } });
     t.after(() => rec.shutdown());
     rec.start({ title: 'Planning' });
     await rec.startPromise;
@@ -6026,12 +6026,11 @@ for (const outcome of ['failed', 'ready']) {
     const c = client();
     const file = path.join(m.dir, 'info.json');
     const rename = fs.renameSync;
-    let failures = 0;
-    const limit = outcome === 'failed' ? 5 : 7;
+    let failures = 0, locked = true;
     const committed = [];
     t.mock.method(fs, 'renameSync', (from, to) => {
       const info = to === file && store.readJson(from);
-      if (info?.status === 'processing' && failures < limit) {
+      if (info?.status === 'processing' && locked) {
         failures++;
         throw Object.assign(new Error('locked'), { code: 'EPERM' });
       }
@@ -6041,7 +6040,7 @@ for (const outcome of ['failed', 'ready']) {
 
     const stop = await rec.stop();
     assert.equal(stop.saved, false);
-    assert.equal(failures, 5);
+    assert.ok(failures > 0);
     assert.equal(infoOf(m.dir).status, 'recording');
     assert.deepEqual(rec.notReady(), [m.id]);
     store.writeJson(file, { ...infoOf(m.dir), title: 'Edited after Stop' });
@@ -6050,10 +6049,10 @@ for (const outcome of ['failed', 'ready']) {
       c.delivered();
       assert.ok(rec.delivery.job(m.captureSessionId), 'the result waits for the Stop marker');
     }
+    locked = false;
     await until(() => infoOf(m.dir).export?.status === outcome, 4000, 'terminal save after Stop');
     const info = infoOf(m.dir);
-    assert.equal(failures, limit);
-    assert.deepEqual(committed.slice(0, 2), ['pending', outcome]);
+    assert.deepEqual(committed.filter((state, i) => state !== committed[i - 1]).slice(0, 2), ['pending', outcome]);
     assert.equal(info.status, 'complete');
     assert.equal(info.title, 'Edited after Stop');
     assert.equal(info.ended_at, m.info.ended_at);

@@ -56,8 +56,12 @@ test('the line under an answer, for each way it ends, naming the next step, and 
   assert.equal(A.metaLine({ ok: false, reason: 'limit' }, 'claude'), "Claude's usage limit is reached. Try again later.");
   assert.equal(A.metaLine({ ok: false, reason: 'recording' }), 'Available after the call.');
   assert.equal(A.metaLine({ ok: false, reason: 'failed' }), "Codex couldn't answer this time. Try again.");
-  assert.equal(A.consentText('codex'), "Codex works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can't change anything.");
-  assert.equal(A.consentText('claude'), "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. It can't change anything.", 'only Claude Code is kept to the folder');
+  assert.equal(A.consentText('codex', { platform: 'darwin' }), "Codex can read this call's folder and your instructions for Codex (AGENTS.md), but none of your other files. What it reads goes to OpenAI under your Codex account. It can't change anything.");
+  for (const platform of ['win32', 'linux']) assert.equal(A.consentText('codex', { platform }), "Codex works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can't change anything.", 'the limit is promised only where Codex starts with it');
+  for (const platform of ['darwin', 'win32', 'linux']) assert.equal(/none of your other files/.test(A.consentText('codex', { platform })), Boolean(acp.adapterFor('codex', { platform, find: () => '/u/codex', env: {}, readConfig: () => '' }).mode), `${platform}: the text and the limit go together`);
+  assert.deepEqual(A.ending({ ok: false, reason: 'no limit' }, 'codex'), { text: "Codex couldn't start limited to this call's folder, so nothing was sent. Update Codex, then ask again.", fix: 'update' });
+  assert.deepEqual(A.ending({ ok: false, reason: 'settings unread' }), { text: "Codex's settings file (config.toml) couldn't be read, so nothing was sent. Fix it, then ask again.", fix: null });
+  assert.equal(A.consentText('claude'), "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. It can't change anything.");
   assert.equal(A.consentText('claude', { ownSettings: true }), "Claude Code can read only this call's folder on your computer. Your Claude Code settings for a provider, proxy or key helper aren't used here, so what it reads goes to Anthropic under your Claude account. It can't change anything.");
   assert.equal(A.consentText('codex', { ownSettings: true }), A.consentText('codex'));
 });

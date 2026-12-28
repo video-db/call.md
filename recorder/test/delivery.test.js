@@ -649,11 +649,14 @@ test('another capture process is about to start: the kept one ends first, and th
   const second = new FakeCaptureClient({ sessionToken: 'st' });
   d.recordingIn(second, 'cap-2');
   await second.ensureInitialized();
-  await until(() => relays(second).length === 1, 500, 'a token from the new process');
+  // Two hand-overs can meet here, when it asks and when a look finds the file waiting: the second is then refused ("already
+  // running"), and only one token is taken.
+  await until(() => relays(second).length > 0, 500, 'a token from the new process');
   assert.equal(relays(second)[0].recordingId, FakeCaptureClient.files[0].recordingId);
   assert.notEqual(relays(second)[0].uploadToken, relays(first)[0].uploadToken, 'a fresh token each time');
   second.delivered({ sessionId: 'cap-1', videoId: 'm-1' });
   assert.equal(seen.ready.length, 1);
+  assert.equal(FakeCaptureClient.files[0].tokens.length, 2, 'one token taken by each process');
   assert.ok(!second.calls.some((c) => c[0] === 'shutdown'), 'the process that records is never ended by the delivery');
   await d.shutdown();
 });

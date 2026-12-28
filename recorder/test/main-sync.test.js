@@ -535,6 +535,8 @@ function reminderHarness(t) {
   h.context.callCards = [];
   h.context.showCards = () => {};
   h.context.live = (s) => s === 'recording' || s === 'paused';
+  let mono = 0;
+  h.context.reminderMemory = require('../lib/reminder-memory').createReminderMemory({ now: () => mono, log: h.context.log });
   for (const fn of ['loadReminders', 'markHandled', 'putCard', 'dropCard', 'syncCalendarCard']) {
     vm.runInContext(main.match(new RegExp('(async )?function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], h.context);
   }
@@ -588,6 +590,7 @@ function reminderHarness(t) {
     baseNow,
     make,
     setClockOffset: (ms) => { clockOffset = ms; },
+    later: (ms) => { mono += ms; },
     pendingCheckTimers,
     runNextCheckTimer,
     drainCheckTimers,
@@ -802,6 +805,44 @@ test('while another program holds reminders.json, handled reminders are kept and
   assert.equal(h.context.questions.get('reminder'), undefined, 'still handled');
   h.context.markHandled('other', true);
   assert.deepEqual([...doc().skipped].sort(), ['other', 'r1']);
+});
+
+test('reminders.json refused for good: after minutes reminders show again, each once, and the file wins when it can be read', (t) => {
+  const { h, make, later, drainCheckTimers } = reminderHarness(t);
+  const { fake } = h;
+  const file = path.join(h.context.DATA, 'reminders.json');
+  const doc = () => h.context.store.readJson(file, null);
+  const shown = () => h.context.questions.get('reminder')?.eventId;
+  const memoryLogs = () => h.logs.filter((l) => /reminders\.json/.test(l.message)).map((l) => l.message);
+  h.context.saveMeetings([make('r1', 'Standup', 60e3)], 'claude');
+  drainCheckTimers();
+  h.context.setPill('reminder', null);
+  h.context.markHandled('r1', true);
+  const before = doc();
+
+  fake.held = file;
+  fake.saveFails = true; // not even a write goes through
+  const r2 = make('r2', 'Review', 60e3);
+  h.files[h.context.L.upcoming] = JSON.stringify(h.context.S.upcomingDoc([r2], { source: 'claude', now: Date.now() }));
+  const look = (ms) => { later(ms); h.context.checkReminders(); };
+  for (let i = 0; i < 12; i++) look(15_000);
+  assert.equal(shown(), undefined, 'nothing on a guess before 3 minutes');
+  look(15_000);
+  assert.equal(shown(), 'r2', 'then as if the file were missing');
+  h.context.setPill('reminder', null);
+  for (let i = 0; i < 5; i++) look(15_000);
+  assert.equal(shown(), undefined, 'handled, though it could not be saved: not shown again');
+  assert.deepEqual(memoryLogs(), ['reminders.json has been refused for minutes: reminders go on without it', 'reminders.json could not be saved: what is handled is kept until the app quits'], 'each logged once');
+
+  fake.held = null;
+  fake.saveFails = false;
+  look(15_000);
+  assert.equal(shown(), undefined, 'readable again: still not shown again');
+  assert.deepEqual(doc(), before, 'and nothing was written over it');
+  h.context.markHandled('r3', true);
+  const after = doc();
+  assert.deepEqual([...after.skipped].sort(), ['r1', 'r3'], 'the next write keeps what the file said');
+  assert.deepEqual(Object.keys(after.handled).sort(), [...Object.keys(before.handled), h.context.S.reminderKey(r2)].sort(), 'and adds what was handled meanwhile');
 });
 
 test('legacy id-only reminders.json migrates handled entries to the meeting current start only and preserves explicit skips', (t) => {

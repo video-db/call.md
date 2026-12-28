@@ -5315,7 +5315,8 @@ class Recorder {
     m.wokeAt = now;
     this.resetEndSignals(m);
     // Nothing is captured while the computer sleeps: clip times leave the stretch out, as they do a pause.
-    if (slept !== null && !m.paused) this.append(m, { t: 'slept', from: m.sleptAt, to: now });
+    // In a pause it is left out already. The recording's file may lack it all the same, so it has a kind of its own (play-time.js).
+    if (slept !== null) this.append(m, { t: m.paused ? 'slept_in_pause' : 'slept', from: m.sleptAt, to: now });
     m.sleptAt = null;
     m.fileAgain();
     m.lastTickAt = now;

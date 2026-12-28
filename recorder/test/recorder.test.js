@@ -3253,6 +3253,23 @@ test('paused, or both sides muted, for 20 minutes: "Still need this recording?";
   await ctx2.rec.shutdown();
 });
 
+test('a sleep during a pause is in the log under a name of its own, so its time is not left out twice', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  const t0 = Date.now();
+  await ctx.rec.pause();
+  ctx.rec.onSleep(t0);
+  await ctx.rec.onWake(t0 + 5 * MIN);
+  await ctx.rec.onWake(t0 + 5 * MIN + 1000); // told twice
+  assert.equal(ctx.rec.status, 'paused');
+  await ctx.rec.resume();
+  ctx.rec.onSleep(t0 + 6 * MIN);
+  await ctx.rec.onWake(t0 + 7 * MIN);
+  const slept = eventsOf(m).filter((e) => /^slept/.test(e.t));
+  assert.deepEqual(slept.map((e) => [e.t, e.from - t0, e.to - t0]), [['slept_in_pause', 0, 5 * MIN], ['slept', 6 * MIN, 7 * MIN]]);
+  await ctx.rec.shutdown();
+});
+
 test('asleep for 15 minutes or more: the recording stops on waking and says why; a shorter sleep only pauses the clock', async () => {
   const ctx = setup(STILL);
   const m = await started(ctx, { title: 'Late call' });

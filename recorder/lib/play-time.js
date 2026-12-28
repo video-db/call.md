@@ -54,7 +54,7 @@ function clockOf(raw) {
   const cut = events.unsure !== undefined ||
     (events.some((e) => e?.t === 'ended' && (e.reason === 'interrupted' || e.kept)) && !(sent < runs.length - 1));
   const asleep = (from) => events
-    .filter((e) => e?.t === 'slept' && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from)
+    .filter((e) => (e?.t === 'slept' || e?.t === 'slept_in_pause') && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from)
     .map((e) => ({ from: Math.max(from, (e.from - startedAt) / 1000), to: Math.min(end, (e.to - startedAt) / 1000) }))
     .filter((s) => s.to > s.from);
   const total = (spans) => spans.reduce((n, s) => n + s.to - s.from, 0);

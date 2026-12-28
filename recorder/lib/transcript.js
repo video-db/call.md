@@ -12,6 +12,8 @@
  *   transcript src ("me" | "them"), text, start, end (epoch ms)
  *   paused / resumed
  *   muted      src, muted
+ *   slept      from, to: the computer slept. slept_in_pause: the same during a pause, only for a place in the recording's file
+ *              (play-time.js). Everything else goes by the pause
  *   quiet      nothing happened for a while: it proves that no mute or pause before it was lost (unsureFrom). Shown nowhere
  *   nudge      kind, message
  *   alert      label, text, src

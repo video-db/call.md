@@ -214,6 +214,22 @@ test('a lost line can be a sleep: what was said after the last certain one has n
   assert.equal(fileClock(call(100, lines, file)).lostFrom, undefined, 'a log that lost nothing');
 });
 
+test('a sleep during a pause: a later line plays where it is, whether the file has the time of the sleep or not', () => {
+  // Paused from 20 to 340 s, asleep from 30 to 330 s of it.
+  const pause = [{ t: 'paused', ts: ms(20) }, { t: 'resumed', ts: ms(340) }];
+  const slept = { t: 'slept_in_pause', ts: ms(330), from: ms(30), to: ms(330) };
+  const made = (length, events = [slept]) => call(400, [says(13), ...pause, ...events, says(350)], { length_sec: length, began_at: iso(-4.8) });
+  both(made(104.8), [17.8, 54.8]); // without it
+  both(made(404.8), [17.8, 354.8]); // with it
+  both(made(250), [17.8, UNKNOWN]); // neither: nobody can say
+  // The page, its times, the talk share and the notes are the same as without that line in the log.
+  const shown = ({ recording: { clock, ...recording }, ...model }) => JSON.parse(JSON.stringify({ ...model, recording }, (key, value) => (key === 'index' || key === 'generatedAt' ? undefined : value))); // index: the line's place in the log
+  for (const length of [104.8, 404.8]) assert.deepEqual(shown(places(made(length)).model), shown(places(made(length, [])).model));
+  const { startedAt, endedAt, events } = MIX.clockFor(made(104.8));
+  for (const sec of [13, 25, 200, 350]) assert.equal(T.recordingOffset(events, startedAt, sec), T.recordingOffset(made(104.8, []).events, startedAt, sec));
+  assert.deepEqual(MIX.soundByRun(events, startedAt, endedAt), MIX.soundByRun(made(104.8, []).events, startedAt, endedAt));
+});
+
 test('a log that lost a line: its file\'s length proves nothing, as a sleep or a restart can be what is missing', () => {
   for (const [how, lost] of [['unsure', unsure], ['kept', kept]]) {
     // Asleep for 5 s, not in the file and not in the log. It began at -4.8 s, and its length would say 0.2 s.

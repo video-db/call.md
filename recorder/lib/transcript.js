@@ -311,6 +311,9 @@ function silentSpans(events, endMs = Infinity) {
   return merged;
 }
 
+/** The same stretches in seconds of the call: [[from, to]]. */
+const silentSeconds = (events, startedAtMs) => silentSpans(events).map((x) => [(x.from - startedAtMs) / 1000, (x.to - startedAtMs) / 1000]);
+
 /**
  * Seconds of recording that fall before a wall-clock offset, leaving out
  * paused stretches and stretches with both sides muted (no audio is captured
@@ -428,7 +431,7 @@ function* headSteps(words, events, startedAtMs) {
   const only = lonelySide(events, startedAtMs, head[0].start, first);
   if (only) return filledLines(head, only, startedAtMs);
   yield;
-  const voices = yield* voiceSides(words.filter((w) => w && w.speaker && w.end - w.start <= WORD_MAX_SEC), live, missedSpans(events, startedAtMs));
+  const voices = yield* voiceSides(words.filter((w) => w && w.speaker && w.end - w.start <= WORD_MAX_SEC), live, missedSpans(events, startedAtMs), silentSeconds(events, startedAtMs));
   // A word the index gave no voice belongs to the voice it stands in the middle of.
   const voiceAt = (i) => {
     if (head[i].speaker) return head[i].speaker;
@@ -586,7 +589,7 @@ function missedSpans(events, startedAtMs) {
   const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
   if (!live.length) return spans;
   const first = Math.min(...live.map((x) => x.start));
-  const silent = silentSpans(events).map((x) => [sec(x.from), sec(x.to)]);
+  const silent = silentSeconds(events, startedAtMs);
   const lines = { me: [], them: [] };
   for (const x of live) lines[x.src].push([x.start, x.end]);
   const muted = { me: [], them: [] };
@@ -694,8 +697,13 @@ function clockAt([from, to], live, words, silent) {
   return { why: 'none' };
 }
 
-/** Which side each voice of the index is, from the words only one side's live line covers: { A: 'me' }. An unclear one is left out. In steps, see gapSteps. */
-function* voiceSides(words, live, spans) {
+/**
+ * Which side each voice of the index is, from the words only one side's live line covers: { A: 'me' }. An unclear one is left out.
+ * Only words from before the first stretch without sound count: after a sleep the recording is behind the call, so a word would be
+ * compared with a line said at another time. A pause counts too, since a sleep during one is not noted. In steps, see gapSteps.
+ */
+function* voiceSides(words, live, spans, silent) {
+  const until = Math.min(...silent.map(([from]) => from), Infinity);
   const lines = { me: [], them: [] };
   for (const x of live) lines[x.src].push([x.start, x.end]);
   const count = {};
@@ -706,6 +714,7 @@ function* voiceSides(words, live, spans) {
     if (i % STEP_WORDS === 0) yield;
     const w = words[i];
     const t = (w.start + w.end) / 2;
+    if (t >= until) continue;
     if (!w.speaker || missing(t) || !/[\p{L}\p{N}]/u.test(w.word)) continue;
     const [me, them] = [mine(t), theirs(t)];
     if (me === them) continue;
@@ -754,10 +763,10 @@ function* gapSteps(words, events, startedAtMs) {
   said.sort((a, b) => a.start - b.start);
   yield;
   const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
-  const silent = silentSpans(events).map((x) => [(x.from - startedAtMs) / 1000, (x.to - startedAtMs) / 1000]);
+  const silent = silentSeconds(events, startedAtMs);
   yield;
   // Whose voice is whose matters only where a line gets a side.
-  const voices = spans.me.length || spans.them.length ? yield* voiceSides(said, live, spans) : {};
+  const voices = spans.me.length || spans.them.length ? yield* voiceSides(said, live, spans, silent) : {};
   const covered = { me: [], them: [] };
   for (const x of live) covered[x.src].push([x.start, x.end]);
   const sides = { both: null, me: 'them', them: 'me' };

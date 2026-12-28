@@ -1499,13 +1499,45 @@ test('measured in the fake: with VideoDB as slow as in real logs (scaled down 10
   assert.ok(warm < cold - 120, `${warm} ms warm, ${cold} ms cold`);
 });
 
-test('a transcript connection that never opens does not hold the recording: it records, and the controls say the live transcript is not available', async () => {
-  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'hang', 'ok'] } });
+test('a transcript connection that does not open does not hold the recording: it is tried again, and the transcript starts without a word', async () => {
+  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'hang', 'ok', 'fail'] } });
+  ctx.state.rtstreams = [ctx.state.stream('rts-mic', 'mic:default'), ctx.state.stream('rts-sys', 'system_audio:default')];
   const m = await started(ctx);
   assert.equal(ctx.rec.status, 'recording');
-  await until(() => flashed(ctx, /Live transcript not available for this call/).length === 1, 3000, 'the message');
+  await until(() => m.transcribing.me && m.transcribing.them, 5000, 'both transcripts');
+  assert.ok(m.sockets.me && m.sockets.them);
   assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
-  assert.equal(Boolean(m.transcribing.me), false);
+  assert.equal(flashed(ctx, /^Live transcript/).length, 0);
+  // Looking for the streams a second time (a later recording-live) leaves the connections that came back alone.
+  await ctx.rec.startTranscripts(m);
+  assert.deepEqual([m.socketDown.me, m.socketDown.them], [null, null]);
+  await ctx.rec.shutdown();
+});
+
+test('a live connection that never opens is tried again one try at a time, also when the streams are looked for again, and no more after Stop', async () => {
+  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'ok', ...Array(500).fill('fail')] } });
+  const { connectWebsocket } = ctx.conn;
+  let tries = 0, open = 0, most = 0;
+  ctx.conn.connectWebsocket = async (...args) => {
+    tries += 1;
+    open += 1;
+    most = Math.max(most, open);
+    await tick(3);
+    open -= 1;
+    return connectWebsocket(...args);
+  };
+  const m = await started(ctx);
+  await until(() => m.reconnecting.them, 3000, 'the first try after the start');
+  most = 0;
+  const first = tries;
+  for (let i = 0; i < 3; i += 1) ctx.rec.startTranscripts(m).catch(() => {});
+  await until(() => tries >= first + 4, 5000, 'more tries');
+  assert.equal(most, 1, 'never two at once');
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.stop();
+  const atStop = tries;
+  await tick(200); // four times the longest wait between tries
+  assert.equal(tries, atStop, 'none after Stop');
   await ctx.rec.shutdown();
 });
 
@@ -2476,12 +2508,17 @@ test('a second audio stream that opens late is picked up (REC-25), and one missi
   await ctx.rec.shutdown();
 });
 
-test('when the audio streams never open, the controls say the live transcript is not available (REC-23)', async () => {
-  const ctx = setup({ sdkOverrides: { rtstreams: [] } });
+test('when the audio streams never open, the controls say once that the live transcript is late (REC-23)', async () => {
+  const ctx = setup({ sdkOverrides: { rtstreams: [] }, timing: { lateLiveMs: 300 } });
   const m = await started(ctx);
-  await until(() => flashed(ctx, /Live transcript not available for this call/).length === 1, 2000, 'the message');
+  await until(() => ctx.logs.some((l) => l.msg === 'the audio streams did not open'), 3000, 'the end of the search');
+  await until(() => m.clock.elapsedMs() >= 300, 3000, 'the time');
+  await ctx.rec.tick();
+  await ctx.rec.tick();
+  assert.equal(flashed(ctx, /^Live transcript is starting late\. Still recording\.$/).length, 1);
+  assert.equal(flashed(ctx, /not available/).length, 0);
   assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
-  assert.ok(eventsOf(m).some((e) => e.t === 'notice' && /not available/.test(e.message)));
+  assert.ok(eventsOf(m).some((e) => e.t === 'notice' && /starting late/.test(e.message)));
   await ctx.rec.shutdown();
 });
 
@@ -2508,18 +2545,19 @@ test('capture 0.3.6 starts at once: Recording at the start, and the transcript w
   await ctx.rec.shutdown();
 });
 
-test('capture 0.3.6, LIVE_UNAVAILABLE: the controls say the live transcript is not available, the recording carries on, and a later recording-live starts the transcript', async () => {
+test('capture 0.3.6, LIVE_UNAVAILABLE at the start: nothing is said at once, the recording carries on, and a later recording-live starts the transcript', async () => {
   const ctx = setup();
   FakeCaptureClient.instant = true;
   FakeCaptureClient.liveMode = 'unavailable';
   FakeCaptureClient.liveAfterMs = 30;
   const m = await started(ctx);
-  await until(() => flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length === 1, 2000, 'the message');
+  await until(() => m.liveGaveUp, 2000, 'the notice');
+  await ctx.rec.tick();
   assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
   assert.equal(Boolean(m.transcribing.me), false);
   FakeCaptureClient.instances[0].emit('recording-live', { sessionId: 'cap-1', recordingId: 'rec-1', streams: [] });
   await until(() => m.transcribing.me, 2000, 'the transcript once live comes back');
-  assert.equal(flashed(ctx, /not available/).length, 1, 'said once');
+  assert.equal(flashed(ctx, /^Live transcript|not available/).length, 0, 'it came in time');
   await ctx.rec.shutdown();
 });
 
@@ -3974,7 +4012,7 @@ test('metrics.md leaves a muted stretch out of talk share and says how long it w
   await ctx.rec.shutdown();
 });
 
-test('the AI coach counts Japanese and Chinese words too, and asks with its token limits', async () => {
+test('the AI coach counts Japanese and Chinese words too, and only a live tip has a token limit', async () => {
   const ctx = setup();
   ctx.state.generateReply = JSON.stringify({ tip: '予算について聞いてみましょう。' });
   const m = await started(ctx, { title: '価格の打ち合わせ' });
@@ -3992,7 +4030,11 @@ test('the AI coach counts Japanese and Chinese words too, and asks with its toke
   const m2 = await talkedMeeting(ctx2);
   await ctx2.rec.stop();
   await ctx2.rec.reviewJobs.get(m2.id);
-  assert.ok(ctx2.state.generated.some((g) => g.options.maxTokens === AI.REVIEW_MAX_TOKENS), 'the call review asks with its own limit');
+  await ctx2.rec.summaryJobs.get(m2.id);
+  const written = ctx2.state.generated.filter((g) => g.model === 'pro');
+  assert.ok(written.length >= 2, 'the summary and the coach review');
+  // The larger model thinks before it writes, and a limit counts both: used up by the thinking, it leaves no answer.
+  assert.deepEqual(written.map((g) => g.options.maxTokens), written.map(() => undefined));
   await ctx2.rec.shutdown();
 });
 

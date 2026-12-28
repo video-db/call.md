@@ -151,6 +151,9 @@ run('a check that failed is reported, once each; no connection, and nothing newe
   assert.deepEqual(await failures(stage()), [], 'an update is ready');
   assert.deepEqual(await failures(stage(), {}, '2.0.9'), [], 'up to date');
   assert.deepEqual(await failures(stage(), { fetchImpl: async () => { throw new TypeError('fetch failed'); } }), [], 'offline');
+  const page = (status) => answer('<html>Sign in to the Wi-Fi</html>', { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
+  for (const status of [200, 511]) assert.deepEqual(await failures(stage(), { fetchImpl: page(status) }), [], `a hotel's sign-in page, ${status}`);
+  assert.deepEqual(await failures(stage(), { fetchImpl: page(404) }), ['check'], 'the feed is missing');
   assert.deepEqual(await failures(stage({ uninstaller: false })), [], 'a copy that cannot update itself');
   const cut = stage();
   const lost = async (url) => (url === WIN_FEED_URL ? new Response(JSON.stringify(cut.feed)) : new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')); } })));

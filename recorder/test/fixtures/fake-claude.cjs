@@ -1,6 +1,6 @@
 'use strict';
 // A stand-in `claude -p --output-format stream-json` for claude-direct.test.js, driven by FAKE_CLAUDE:
-// ok (progress, a tool, then the answer), read (files, within its limits), auth, limit, offline, slow, crash, old; `auth status` and `--version` too.
+// ok (progress, a tool, then the answer), read (files, within its limits), auth, limit, offline, slow, reading (a tool, no text), silent, crash, old; `auth status` and `--version` too.
 const mode = process.env.FAKE_CLAUDE || 'ok';
 const args = process.argv.slice(2);
 const out = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
@@ -49,6 +49,8 @@ if (mode === 'offline') { out({ type: 'result', subtype: 'success', is_error: tr
 const ev = (event) => out({ type: 'stream_event', event });
 const say = (text) => ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
 out({ type: 'system', subtype: 'init' });
+if (mode === 'silent') return void setTimeout(() => {}, 60000);
+if (mode === 'reading') { ev({ type: 'message_start' }); ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: 'Read' } }); return void setTimeout(() => {}, 60000); }
 if (mode === 'crash') process.exit(2);
 if (mode === 'auth') { out({ type: 'result', subtype: 'success', is_error: true, result: 'Invalid API key · Please run /login' }); process.exit(1); }
 if (mode === 'limit') { ev({ type: 'message_start' }); say('Checking'); out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Claude AI usage limit reached|1765000000' }); process.exit(1); }

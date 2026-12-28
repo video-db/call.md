@@ -73,7 +73,7 @@ function answerArgs(prompt) {
 
 // How a person's Claude Code settings reach Anthropic another way than its own sign-in: a key helper, or these in env.
 const OWN_KEYS = Object.freeze(['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh']);
-const OWN_ENV = /^(ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN|CUSTOM_HEADERS|UNIX_SOCKET)|CLAUDE_CODE_(OAUTH_TOKEN|CLIENT_CERT|CLIENT_KEY|USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS))|HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i;
+const OWN_ENV = /^(ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN|CUSTOM_HEADERS|UNIX_SOCKET|PROFILE|FEDERATION_RULE_ID)|CLAUDE_CODE_(OAUTH_TOKEN|CLIENT_CERT|CLIENT_KEY|CERT_STORE|USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD))|HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i;
 /** Whether the person's Claude Code settings hold such a setting: true, false or null (can't tell), never which one or its value. */
 function ownConnection(env = process.env) {
   try {
@@ -169,6 +169,7 @@ function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset
     let errorWords = '';
     let result = null; // the run's own last word: { is_error, subtype, result }
     let stopped = null;
+    let reached = false; // Claude began to answer, if only with a tool
     let done = false;
     const call = (fn, ...a) => {
       try {
@@ -234,6 +235,7 @@ function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset
         return;
       }
       if (m.type !== 'stream_event' || !m.event) return;
+      reached = true;
       const e = m.event;
       if (e.type === 'message_start') return newMessage();
       if (e.type === 'content_block_start' && e.content_block && e.content_block.type === 'tool_use') {
@@ -258,7 +260,7 @@ function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset
       }
     });
     // Never reached Claude, and the person's own way there is in the settings an answer doesn't use: said as such.
-    const why = (reason) => (['signed out', 'offline', 'failed', 'timeout'].includes(reason) && !text && !held && ownConnection(env) === true ? 'own settings' : reason);
+    const why = (reason) => (['signed out', 'offline', 'failed', 'timeout'].includes(reason) && !reached && ownConnection(env) === true ? 'own settings' : reason);
     child.on('close', (code) => {
       if (stopped) return finish({ ok: false, reason: why(stopped), text });
       if (result && result.is_error) {

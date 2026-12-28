@@ -72,7 +72,7 @@ test('a provider, proxy or key helper in the person\'s settings: a failed answer
   const env = { ...process.env, CLAUDE_CONFIG_DIR: dir };
   const save = (v) => fs.writeFileSync(path.join(dir, 'settings.json'), typeof v === 'string' ? v : JSON.stringify(v));
   assert.equal(C.ownConnection(env), false, 'no file');
-  for (const s of [{ apiKeyHelper: '/made-up/helper' }, { env: { ANTHROPIC_BASE_URL: 'https://made-up.example' } }, { env: { HTTPS_PROXY: 'http://made-up.example' } }, { env: { CLAUDE_CODE_USE_BEDROCK: '1' } }]) {
+  for (const s of [{ apiKeyHelper: '/made-up/helper' }, { env: { ANTHROPIC_BASE_URL: 'https://made-up.example' } }, { env: { HTTPS_PROXY: 'http://made-up.example' } }, { env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, { env: { CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1' } }, { env: { CLAUDE_CODE_CERT_STORE: 'system' } }, { env: { ANTHROPIC_PROFILE: 'made-up' } }, { env: { ANTHROPIC_FEDERATION_RULE_ID: 'made-up' } }]) {
     save(s);
     assert.equal(C.ownConnection(env), true, JSON.stringify(s));
   }
@@ -91,7 +91,9 @@ test('a provider, proxy or key helper in the person\'s settings: a failed answer
   for (const mode of ['auth', 'offline', 'crash']) assert.equal((await ask(mode)).reason, 'own settings', mode);
   assert.equal((await ask('limit')).reason, 'limit', 'Claude was reached');
   assert.equal((await ask('ok')).ok, true, 'an answer that works says nothing of it');
-  assert.equal((await ask('slow', { limitMs: 2500 })).reason, 'timeout', 'it had begun to answer');
+  // Claude was reached, though only a tool ran so far: too slow, not the settings. Never reached: the settings.
+  assert.equal((await ask('reading', { limitMs: 2500 })).reason, 'timeout');
+  assert.equal((await ask('silent', { limitMs: 1000 })).reason, 'own settings');
   assert.doesNotMatch(JSON.stringify(logs), /made-up|helper/i);
 });
 

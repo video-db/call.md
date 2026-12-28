@@ -1779,6 +1779,7 @@ for (const limited of [false, true]) {
     locked = false;
     if (limited) {
       await ctx.rec.shutdown();
+      assert.equal(taken(c).length, 1); // before the next launch's capture, which knows no file of this one
       const deadline = infoOf(m.dir).page_pending.retryAt;
       assert.equal(deadline, attempts[0]);
       const { rec } = setup({ dataDir: ctx.dataDir });
@@ -1792,9 +1793,9 @@ for (const limited of [false, true]) {
       await until(() => menu.exits.length);
       assert.match(infoOf(m.dir).page_step, /^ready:/);
       assert.equal(menu.notices.length, 1);
+      assert.equal(taken(c).length, 1);
     }
     assert.deepEqual(ctx.requests.map(r => r.method), limited ? ['POST', 'PATCH', 'PATCH'] : ['POST', 'PATCH']);
-    assert.equal(taken(c).length, 1);
   });
 }
 

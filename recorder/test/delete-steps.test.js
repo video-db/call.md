@@ -12,7 +12,7 @@ const Gate = require('../lib/meeting-guard');
 const { DeleteDisk } = require('../lib/delete-disk');
 const { FOLDER, DeleteJournal } = require('../lib/delete-journal');
 const { record, other } = require('./call-fixture.cjs');
-const { OWNER, setup, finished, change, rested } = require('./delete-fixture.cjs');
+const { OWNER, READY, setup, finished, change, rested } = require('./delete-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta';
 const HOUR = 60 * 60_000;
@@ -22,7 +22,7 @@ async function ready({ info } = {}) {
   await Checks.prepare(at.data);
   const call = finished(A, { info });
   F.step('row', call.job);
-  const beta = finished(B);
+  const beta = finished(B, { info: { export: { ...READY, video_id: 'm-other' } } });
   F.step('row', beta.job);
   rested(call.dir, 5 * HOUR);
   const job = { id: A, account: OWNER };

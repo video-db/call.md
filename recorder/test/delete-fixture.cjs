@@ -16,14 +16,17 @@ const { folders, record, finishing } = require('./call-fixture.cjs');
 
 const OWNER = 'user-1';
 
+/** A runtime folder with this release's module in it. */
+function runtime() {
+  const runtimeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')));
+  fs.mkdirSync(path.join(runtimeDir, 'native'));
+  fs.copyFileSync(path.join(__dirname, '../..', TARGETS[`${process.platform}-${process.arch}`]), path.join(runtimeDir, ADDON));
+  return runtimeDir;
+}
 let native;
 function disk() {
   if (!native) {
-    const target = TARGETS[`${process.platform}-${process.arch}`];
-    const runtimeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')));
-    fs.mkdirSync(path.join(runtimeDir, 'native'));
-    fs.copyFileSync(path.join(__dirname, '../..', target), path.join(runtimeDir, ADDON));
-    native = load({ runtimeDir });
+    native = load({ runtimeDir: runtime() });
     if (!native.disk) throw new Error('the disk module of this release did not load: ' + native.reason);
   }
   return new DeleteDisk(native.disk);
@@ -66,4 +69,4 @@ function picture(dir) {
   });
 }
 
-module.exports = { OWNER, READY, disk, setup, finished, change, rested, picture };
+module.exports = { OWNER, READY, runtime, disk, setup, finished, change, rested, picture };

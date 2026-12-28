@@ -340,7 +340,7 @@ test('the capture ends mid-call and starts again: a definite yes from either pro
 // ---- a request to VideoDB that nobody will ever answer (media_pending)
 
 const { MediaJob, MediaReceipt } = require('../lib/media-job');
-const { unknownMedia } = require('../lib/call-delete');
+const { unknownMedia } = require('../lib/delete-media');
 const MARK = 'c0a80101-0000-4000-8000-000000000001';
 const JOB = 'https://api.example/async-response/export-1';
 /** As found on a computer: the first look at both sides was answered "still finalizing", a later one never. */

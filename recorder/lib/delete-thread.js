@@ -6,6 +6,7 @@
  * module has passed its trial (delete-module.js). job.module: { runtimeDir, digest } of the module that passed.
  */
 
+const { isDeepStrictEqual: equal } = require('node:util');
 const Native = require('./disk-native');
 const Checks = require('./delete-checks');
 const Steps = require('./delete-steps');
@@ -60,7 +61,10 @@ module.exports = function deleteSteps(gate, { dataDir, version, load = Native.lo
     /** The next state. number: the state it follows. */
     deleteSave(job) {
       const at = tools(job), entry = entryOf(job, at);
-      if (!entry || entry.generation !== job.generation || entry.number !== job.number) fail('ESTALE');
+      if (!entry || entry.generation !== job.generation) fail('ESTALE');
+      // The try before this one saved it, and only its answer was lost.
+      if (entry.number === job.number + 1 && Object.entries(job.change).every(([name, value]) => equal(entry[name], value))) return entry;
+      if (entry.number !== job.number) fail('ESTALE');
       return at.journal.save(entry, job.change);
     },
     deleteUndo: job => Steps.undo(job.id, tools(job)),

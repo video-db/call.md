@@ -51,6 +51,19 @@ class AddonGate {
     }
   }
 
+  /** Main thread: the same for work with the module in a process of its own (delete-module.js), until that has ended. */
+  async around(work) {
+    if (!this.allowed) throw Object.assign(new Error('The disk module is off for this launch'), { code: 'ENOADDON' });
+    if (this.busy) throw Object.assign(new Error('The disk module is in use'), { code: 'EBUSY' });
+    Atomics.store(this.memory, ADDON, 1);
+    try {
+      if (Atomics.load(this.memory, RECORDING)) throw Object.assign(new Error('A recording is running'), { code: 'ERECORDING' });
+      return await work();
+    } finally {
+      Atomics.store(this.memory, ADDON, 0);
+    }
+  }
+
   get busy() { return Atomics.load(this.memory, ADDON) === 1; }
 
   /** Main thread, the moment Record is pressed. Waits a moment for an operation under way, without blocking, then goes ahead. */

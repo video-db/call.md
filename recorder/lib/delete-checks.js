@@ -24,9 +24,9 @@ const Claim = require('./recording-owner');
 const P = require('./paths');
 const lock = require('./meeting-lock');
 const lookup = require('./system-lookup');
-const { stat, realPath } = require('./file-id');
+const { stat, realPath, readText } = require('./file-id');
 const { look, lasting, refused } = require('./delete-files');
-const { madeFor } = require('./delete-media');
+const { madeFor, whatIs } = require('./delete-media');
 const { renameOwed } = require('./call-attempts');
 
 /** The mark a call gets from the profile that records it, or null when this profile can't be told from another one. */
@@ -79,16 +79,17 @@ function drives(c, dataDir, disk) {
 
 // ------------------------------------------------------------------ the call
 
-/** A claim is left when the app was closed at the very end of a call. Only a dead one of this computer is nothing. */
-function claimOf(c) {
+/**
+ * Refuses while the call's folder holds a recording claim, also a dead one: the next launch removes that of a finished
+ * call by itself, so a Delete never judges one.
+ */
+function noClaim(c) {
   const text = Claim.read(c);
-  if (text === null) return false;
+  if (text === null) return;
   let owner = null;
   try { owner = JSON.parse(text)?.owner; } catch { /* damaged: it says nothing about who records */ }
   const made = typeof owner === 'string' && lock.parse(owner);
-  if (!made) throw refused('busy', 'damaged claim');
-  if (lock.abandoned(owner)) return true;
-  throw lock.thisComputer(made) ? refused('busy', 'claim') : refused('other', 'claim');
+  throw made && !lock.thisComputer(made) ? refused('other', 'claim') : refused('busy', 'claim');
 }
 
 const CLIP_WAITS_MS = 24 * 60 * 60 * 1000;
@@ -152,7 +153,7 @@ function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
   const info = Info.read(file);
   if (info.meeting_id !== c.id) throw refused('failed', 'record of another call');
   if (!atRest(info)) throw refused('busy', 'not finished');
-  const claimed = claimOf(c);
+  noClaim(c);
   const open = unsettled(info, now);
   if (open) throw refused('busy', open);
   if (Object.hasOwn(info, 'media_pending')) throw refused('busy', 'media request');
@@ -162,7 +163,7 @@ function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
   const { owner, confirm } = accountOf(info, given(job.account), online);
   const mark = ownMark();
   const own = Boolean(mark && info.made_by === mark);
-  const { files, left } = look(c.dir, c.id, { own, now, claimed });
+  const { files, left } = look(c.dir, c.id, { own, now });
   // Read after the list: the record that was judged is the one that is on it.
   if (fs.readFileSync(file, 'utf8') !== Info.base(info)) throw refused('busy', 'changing');
   return {
@@ -170,8 +171,22 @@ function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
     collection: given(info.collection_id), owner, confirm, page: given(info.shared_page?.id),
     assets: made.assets, jobs: made.jobs, file: made.file, files, left,
     row: { title: typeof info.title === 'string' ? info.title : 'Meeting', startedAt: Date.parse(info.started_at) || null,
-      durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app) },
+      durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app), what: whatIs(info) },
   };
+}
+
+/**
+ * Throws when the record of any other call names one of these recordings or the page, as in a call that was copied.
+ * Its text is searched, so a damaged record counts too. One that can't be read now is thrown: nobody can tell.
+ */
+function onlyHere(c, targets) {
+  const names = targets.filter(Boolean).map(target => JSON.stringify(target));
+  if (!names.length) return;
+  for (const name of fs.readdirSync(c.root)) {
+    if (name === c.id || !P.isMeetingId(name)) continue;
+    const text = readText(path.join(c.root, name, 'info.json'));
+    if (text !== null && names.some(target => text.includes(target))) throw refused('failed', 'named by another call');
+  }
 }
 
 const REASONS = { EREFUSED: null, ENOTSUP: 'drive', ENOADDON: 'unavailable', ERECORDING: 'busy', EBUSY: 'busy', EPERM: 'busy', EACCES: 'busy', EAGAIN: 'busy' };
@@ -188,4 +203,4 @@ async function prepare(dataDir) {
   await askDrives([root, dataDir]);
 }
 
-module.exports = { check, judge, answerOf, prepare, ownMark, isLocal, CLIP_WAITS_MS };
+module.exports = { check, judge, onlyHere, answerOf, prepare, ownMark, isLocal, CLIP_WAITS_MS };

@@ -42,7 +42,8 @@ const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
 const { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, clipHold, warnClip } = require('./clip-attempt');
-const { MediaJob, MediaPaused, mediaOwner, savedAnswer } = require('./media-job');
+const { MediaJob, MediaPaused, MediaReceipt, mediaOwner, revision, savedAnswer } = require('./media-job');
+const { lasting } = require('./delete-files');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
@@ -51,7 +52,8 @@ const ProgressDisplay = require('./progress-display'); // the number beside Proc
 const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
 const Pages = require('./pages');
-const { CallDeletes, unknownMedia } = require('./call-delete');
+const { CallDeletes } = require('./call-delete');
+const { unknownMedia } = require('./delete-media');
 const { ownMark } = require('./delete-checks');
 const Attempts = require('./call-attempts');
 const { callsOpenIn } = require('./settings');
@@ -649,7 +651,7 @@ class Recorder {
     this.leftSaves = []; // calls in whose folder a crash left a save, for the sweep at launch
     this.pendingRenames = new Map();
     this.openWhenReady = new Set();
-    this.deletes = new CallDeletes(this);
+    this.deletes = new CallDeletes(this, deps.deleteModule);
     this.pages = new Pages.PageQueue({
       deleting: id => this.deletes.state(id),
       quitting: () => this.quitting,
@@ -701,7 +703,7 @@ class Recorder {
       onUnheard: () => this.d.ui.meetingUnheard?.(),
       onReady: (sessionId, record) => this.deliveryReady(sessionId, record),
       onFailed: (sessionId, reason) => this.deliveryFailed(sessionId, reason),
-      open: () => this.openSender(),
+      open: options => this.openSender(options),
       tokens: { read: (sessionId, recordingId) => this.readTokensHanded(sessionId, recordingId), write: (sessionId, recordingId, n) => this.keepTokensHanded(sessionId, recordingId, n) },
       onMeeting: (signal) => this.onMeetingSignal(null, signal),
       onHold: () => this.d.updateHoldChanged?.(),
@@ -2689,8 +2691,8 @@ class Recorder {
     // So does a call that is being deleted. A name nobody can look up now counts as taken.
     const taken = id => {
       if (this.writing?.has(id) || this.deletes.state(id)) return true;
-      try { return ['', '.finish', '.rollback'].some(end => !absent(this.deletes.file(id) + end)) || !absent(Gate.tombstonePath(id)); }
-      catch (error) { return error.code !== 'ENOENT'; } // no folder of deletions yet
+      try { return this.deletes.taken(id) || !absent(Gate.tombstonePath(id)); }
+      catch (error) { return error.code !== 'ENOENT'; } // no calls folder yet
     };
     store.ensureDir(this.paths.meetings);
     const id = P.newMeetingId(m.title, new Date(m.startedAt), candidate =>
@@ -6337,13 +6339,13 @@ class Recorder {
    * A capture process only for sending files that wait (after a launch, or
    * when the kept one ended): it asks for no permission and records nothing.
    * Null while a recording runs or starts, while the window picker lists, or
-   * while signed out: the delivery asks again later.
+   * while signed out: the delivery asks again later. ask: only to list what the capture program has.
    */
-  async openSender() {
+  async openSender({ ask = false } = {}) {
     const taken = () => this.closed || this.quitting || this.m || this.pending || this.startPromise || this.stopPromise || this.screenLister?.capture.client;
     const generation = this.balanceAccount;
-    const allowed = key => !taken() && generation === this.balanceAccount &&
-      [...this.delivery.jobs.keys()].some(id => this.ownsDelivery(id, key) || this.mayClaimFile(id, key));
+    const allowed = key => !taken() && generation === this.balanceAccount && (ask ||
+      [...this.delivery.jobs.keys()].some(id => this.ownsDelivery(id, key) || this.mayClaimFile(id, key)));
     if (!allowed() || !this.d.CaptureClient) return null;
     await this.quietCallWatch();
     if (!allowed()) return null;
@@ -6507,8 +6509,9 @@ class Recorder {
           if (fresh.label?.video_id !== videoId || fresh.label.at !== label.at || videoName(fresh) !== name) throw new MediaPaused();
           return fresh;
         };
+        const title = desiredName(); // before sameLabel is asked for the first time: it compares with this name
         const renamed = await this.sendName(infoFile, videoId, sameLabel,
-          () => vdb.labelVideo(info.collection_id, videoId, { name: desiredName(), metadata: videoMetadata(now), index: false, guard: sameLabel }));
+          () => vdb.labelVideo(info.collection_id, videoId, { name: title, metadata: videoMetadata(now), index: false, guard: sameLabel }));
         const later = sameLabel();
         if (renamed.named) {
           await saveLabel(sameLabel, { ...later.label, named: true, name, v: VIDEO_NAMES_V });
@@ -6587,7 +6590,7 @@ class Recorder {
       return null;
     })()
       .catch((error) => {
-        if (error instanceof MediaPaused) return null;
+      if (error instanceof MediaPaused) return null;
         this.log('warn', 'reading the stored lines ended early', { meetingId: id, error: String(error) });
         return null;
       })
@@ -6925,6 +6928,41 @@ class Recorder {
 
   owed(id, info) {
     return store.readJson(path.join(this.d.dataDir, 'owed.json'), null)?.[this.owedKey(id, null, info)] || null;
+  }
+
+  /**
+   * What this profile keeps of a call outside its folder, for a Delete whose online part is done. Its record is still
+   * there until all of this is gone, so after a crash it is found again. Throws when something can't be removed now.
+   */
+  dropDeleted({ id, session, started, folder }) {
+    this.clearLabelRetry(id);
+    this.pendingRenames.delete(id);
+    const file = path.join(this.d.dataDir, 'owed.json');
+    const all = store.readInfo(file);
+    if (all === store.READ_BUSY) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    if (all && typeof all === 'object') {
+      // An empty session or start is written as null in the journal and may be missing in the record.
+      const keys = [session, undefined].flatMap(s => [started, undefined].map(at => this.owedKey(id, null, { meeting_id: id, capture_session_id: s ?? undefined, started_at: at ?? undefined })))
+        .concat(this.owedKey(id, null, { meeting_id: id, capture_session_id: session, started_at: started })).filter(key => key && Object.hasOwn(all, key));
+      if (keys.length) store.writeJson(file, Object.fromEntries(Object.entries(all).filter(([key]) => !keys.includes(key))));
+    }
+    const state = store.readInfo(this.paths.state);
+    if (state === store.READ_BUSY) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    if (this.lastMeeting?.id === id) this.lastMeeting = null;
+    if (state?.last_meeting?.id === id) store.writeJson(this.paths.state, { ...state, last_meeting: null });
+    const aside = Gate.tombstonePath(id);
+    if (absent(aside) || lasting(Gate.fingerprint(aside)) !== folder) return; // its files went in an earlier try, and this before them
+    const info = store.readInfo(path.join(aside, 'info.json'));
+    if (info === store.READ_BUSY) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    if (info) new MediaReceipt(this, revision(info)).drop();
+  }
+
+  /** The call is deleted: nothing in this launch speaks of it any more. */
+  forgetDeleted({ id, session }) {
+    this.indexRecording(id, {});
+    this.sessions.delete(session);
+    if (session) this.strangers.add(session); // the capture program may still ask about it
+    for (const about of [this.openWhenReady, this.toldSaved, this.toldWaiting, this.neverBegan, this.unindexed, this.resumedWriting, this.storedTried, this.processingAuth]) about.delete(id);
   }
 
   /** what: 'event', 'link' or 'writing'. still: false once it is done. */
@@ -8143,7 +8181,9 @@ class Recorder {
 
   /** The call is finished, or no recording came of a start: the disk module may be used again (addon-gate.js). */
   recordingOver() {
-    if (!this.m && !this.pending && !this.startPromise) this.writes.recordingFinished();
+    if (this.m || this.pending || this.startPromise) return;
+    this.writes.recordingFinished();
+    this.deletes.recordingOver();
   }
 
   /** Which call a step is for, as this pin has it. Null while its record hasn't been read yet. */

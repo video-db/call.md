@@ -1,0 +1,171 @@
+'use strict';
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const store = require('../lib/store');
+const { MediaReceipt, revision } = require('../lib/media-job');
+const { OWNER, READY, change, picture } = require('./delete-fixture.cjs');
+const { A, HOST, status, until, ready, deleted, untouched } = require('./delete-app.cjs');
+
+test('page, recording, files and row go in this order, and nothing speaks of the call any more', async t => {
+  const x = await ready(t);
+  const own = store.readJson(x.call.file('info.json'));
+  store.writeJson(path.join(x.data, 'owed.json'), { [x.rec.owedKey(A, null, own)]: { event: true, at: Date.now() }, other: { event: true, at: Date.now() } });
+  const receipt = new MediaReceipt(x.rec, revision(own));
+  receipt.write({ status: 'ready' });
+  store.writeJson(x.rec.paths.state, { last_meeting: { id: A, title: 'alpha' } });
+  const states = [];
+  x.db.seen = () => states.push([x.entry().phase, x.entry().asked.length, x.entry().gone.length, fs.existsSync(x.tomb)]);
+  x.db.answers.collection = id => ({ id });
+  const seen = x.db.seen;
+  x.db.seen = name => { if (['page', 'asset'].includes(name)) seen(); };
+  const task = x.remove();
+  await until(() => x.rec.deletes.running.has(A));
+  assert.equal((await x.row()).deletion, 'deleting');
+  assert.deepEqual(await task, { ok: true, accepted: true });
+  assert.deepEqual(x.db.asked, ['page-1', 'm-video']);
+  assert.deepEqual(states, [['online', 1, 0, true], ['online', 2, 1, true]], 'every intent is on the disk before its request');
+  deleted(x);
+  assert.deepEqual(Object.keys(store.readJson(path.join(x.data, 'owed.json'))), ['other']);
+  assert.equal(fs.existsSync(receipt.file), false);
+  assert.equal(store.readJson(x.rec.paths.state).last_meeting, null);
+  assert.equal(await x.row(), undefined);
+  assert.equal(x.rec.deletes.state(A), undefined);
+});
+
+test('a call that never was online needs no account and asks for nothing', async t => {
+  const x = await ready(t, { info: { capture_session_id: null, collection_id: null, media_owner: undefined, page_owner: undefined, export: { status: 'failed', reason: 'no_session' } } });
+  x.db.key = null;
+  assert.deepEqual(await x.remove(), { ok: true, accepted: true });
+  assert.deepEqual([x.db.asked, x.db.reads], [[], []]);
+  deleted(x);
+});
+
+test('finished work is asked what it made, and that goes too', async t => {
+  const x = await ready(t, { info: { export: { status: 'ready', source: 'mix', stream_url: 'https://s.example/1', tracks: [{ asset_id: 'a-one' }], save: { stage: 'video', job_url: 'https://j.example/1' } } } });
+  assert.deepEqual(await x.remove(), { ok: true, accepted: true });
+  assert.deepEqual(x.db.asked, ['a-one', 'm-late']);
+});
+
+for (const [what, answers, reason, prepare] of [
+  ['another account is signed in', {}, 'account', x => { x.db.key = 'user-2:1'; }],
+  ['nobody is signed in', {}, 'account', x => { x.db.key = null; }],
+  ['the collection is not found', { collection: () => { throw status(404); } }, 'failed'],
+  ['the collection is gone or not this account\'s', { collection: () => { throw status(403); } }, 'account'],
+  ['VideoDB has an error', { collection: () => { throw status(500); } }, 'failed'],
+  ['another collection answers', { collection: () => ({ id: 'c-2' }) }, 'unmatched'],
+  ['VideoDB does not answer', { collection: () => new Promise(() => {}) }, 'failed', x => { x.rec.t.deleteRequestMs = 50; }],
+  ['there is no internet', { collection: () => { throw new Error('fetch failed'); } }, 'failed'],
+  ['the account changes while VideoDB is asked', {}, 'account', x => { x.db.answers.collection = id => { x.db.key = 'user-2:1'; return { id }; }; }],
+  ['the call is being worked on', {}, 'busy', x => { x.rec.summaryJobs.set(A, {}); }],
+  ['a recording runs', {}, 'busy', x => { x.writes.recordingStarts(); }],
+  ['another call names the same recording', {}, 'failed', x => { change(x.beta, { export: { ...READY } }); }],
+]) test('refused, and nothing changes: ' + what, async t => {
+  const x = await ready(t);
+  Object.assign(x.db.answers, answers);
+  prepare?.(x);
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason });
+  untouched(x);
+  assert.equal((await x.row()).deletion, undefined);
+});
+
+test('a click on a call that another one has replaced deletes neither', async t => {
+  const x = await ready(t), proof = (await x.row()).deleteProof;
+  fs.renameSync(x.call.dir, path.join(x.data, 'kept'));
+  fs.cpSync(path.join(x.data, 'kept'), x.call.dir, { recursive: true });
+  const was = picture(x.call.dir);
+  assert.equal((await x.rec.deletes.start(A, { confirmed: true, proof })).accepted, false);
+  assert.equal((await x.rec.deletes.start(A, { confirmed: true })).accepted, false, 'without a row');
+  assert.equal((await x.rec.deletes.start(A, { proof })).accepted, false, 'without the confirmation');
+  assert.deepEqual(picture(x.call.dir), was);
+  assert.deepEqual(x.db.asked, []);
+});
+
+test('a call that names no account has to be the one its session names', async t => {
+  const info = { media_owner: undefined, page_owner: undefined };
+  for (const [data, ok] of [[{ exportedVideoId: 'm-video' }, true], [{ exportedVideoId: 'm-other' }, false], [{}, false], [{ exportedVideoId: 'm-video', id: 'other' }, false]]) {
+    const x = await ready(t, { info });
+    x.db.answers.session = () => ({ success: true, data: { id: 'cap-' + A, collectionId: 'c-1', ...data } });
+    assert.equal((await x.remove()).ok, ok);
+    if (ok) deleted(x);
+    else untouched(x);
+  }
+});
+
+test('a recording that was sent as a file: its session names the video, and nothing of it waits on this computer', async t => {
+  const info = { capture_local: true, export: { status: 'failed', source: 'file', reason: 'delivery_failed' } };
+  for (const [files, video, reply] of [[0, 'm-file', { ok: true, accepted: true }], [1, 'm-file', { ok: false, accepted: false, reason: 'busy' }],
+    [null, 'm-file', { ok: false, accepted: false, reason: 'busy' }], [0, null, { ok: false, accepted: false, reason: 'other' }]]) {
+    const x = await ready(t, { info });
+    x.db.answers.session = () => ({ success: true, data: { id: 'cap-' + A, collectionId: 'c-1', userId: OWNER, exportedVideoId: video } });
+    x.rec.delivery.undelivered = async () => files;
+    assert.deepEqual(await x.remove(), reply);
+    if (reply.ok) assert.deepEqual(x.db.asked, ['m-file']);
+    else untouched(x);
+  }
+});
+
+test('the page fails: the row says so, and only Try again or the network goes on', async t => {
+  const x = await ready(t);
+  x.db.answers.page = () => new Response(null, { status: 503 });
+  assert.deepEqual(await x.remove(), { ok: false, accepted: true });
+  const row = await x.row();
+  assert.deepEqual([row.deletion, row.title, row.hasPage], ['page', 'alpha', undefined]);
+  const detail = x.rec.deletes.detail(A);
+  assert.equal(detail.readOnly, true);
+  assert.ok(detail.segments.length || detail.transcript);
+  assert.equal((await x.rec.deletes.start(A, { proof: 'other' })).accepted, false);
+  assert.equal(fs.existsSync(x.tomb), true);
+  delete x.db.answers.page;
+  assert.deepEqual(await x.again(), { ok: true, accepted: true });
+  assert.deepEqual(x.db.asked, ['page-1', 'page-1', 'm-video']);
+  deleted(x);
+});
+
+test('a recording that is gone already counts, after its collection answered', async t => {
+  const x = await ready(t);
+  x.db.answers.asset = () => { throw status(404); };
+  assert.equal((await x.remove()).ok, true);
+  deleted(x);
+});
+
+test('only an exact answer about the recording counts as deleted', async t => {
+  for (const [name, code] of [['collection', 404], ['collection', 403], ['asset', 401], ['asset', 403], ['asset', 500]]) {
+    const x = await ready(t);
+    x.db.answers.page = () => { x.db.answers[name] = () => { throw status(code); }; return HOST(); };
+    assert.deepEqual(await x.remove(), { ok: false, accepted: true }, name + code);
+    assert.equal((await x.row()).deletion, 'media');
+    assert.deepEqual(x.entry().gone, ['page']);
+    assert.equal(fs.existsSync(path.join(x.tomb, 'info.json')), true);
+  }
+});
+
+test('no request goes out for another account, wherever it changes', async t => {
+  const tracks = { export: { ...READY, tracks: [{ asset_id: 'a-one' }] } };
+  for (const after of ['page', 'asset']) {
+    const x = await ready(t, { info: { shared_page: { id: 'page-1' }, ...tracks } });
+    x.db.answers[after] = () => { x.db.key = 'user-2:1'; return after === 'page' ? HOST() : undefined; };
+    assert.equal((await x.remove()).ok, false);
+    assert.equal(x.db.asked.length, after === 'page' ? 1 : 2);
+    assert.equal((await x.again()).ok, false);
+    assert.equal(x.db.asked.length, after === 'page' ? 1 : 2, 'and none for Try again');
+    x.db.key = OWNER + ':1';
+    delete x.db.answers[after];
+    assert.equal((await x.again()).ok, true);
+    deleted(x);
+  }
+});
+
+test('the account that changes before the first request puts the call back', async t => {
+  const x = await ready(t);
+  const real = x.rec.deletes.step.bind(x.rec.deletes);
+  x.rec.deletes.step = async (name, ...rest) => {
+    const answer = await real(name, ...rest);
+    if (name === 'deleteAside') x.db.key = 'user-2:1';
+    return answer;
+  };
+  assert.deepEqual(await x.remove(), { ok: false, accepted: false, reason: 'account' });
+  assert.deepEqual([fs.existsSync(x.call.dir), fs.existsSync(x.tomb), x.left(), x.db.asked], [true, false, [], []]);
+});

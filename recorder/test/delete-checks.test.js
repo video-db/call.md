@@ -105,7 +105,7 @@ test('a call another process holds is busy', async () => {
   assert.equal(fs.existsSync(gate), true);
 });
 
-test('a claim: busy while its recorder may live, another computer\'s is never taken for dead', async () => {
+test('any claim refuses, dead or not, and one of another computer says so', async () => {
   const at = await ready();
   const call = finished(A), claim = path.join(call.dir, Gate.RECORDING);
   const said = owner => { fs.writeFileSync(claim, JSON.stringify({ owner, id: A })); rested(call.dir, 5 * HOUR); };
@@ -119,10 +119,7 @@ test('a claim: busy while its recorder may live, another computer\'s is never ta
   const dead = other('console.log(require("./meeting-lock").token())').stdout.trim();
   await L.investigate(dead);
   said(dead);
-  const answer = ask(at, call);
-  assert.equal(answer.refused, undefined, answer.why);
-  assert.deepEqual(answer.left, [Gate.RECORDING]);
-  assert.ok(!answer.files.some(([name]) => name === Gate.RECORDING));
+  refuses(at, call, 'busy'); // the next launch removes it
 });
 
 test('somebody else\'s call has to rest: its log for 4 hours, its other files for 10 minutes', async () => {

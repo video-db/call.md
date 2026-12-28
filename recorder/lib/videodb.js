@@ -663,11 +663,17 @@ class VideoDB {
     return video && typeof video.name === 'string' ? video.name : null;
   }
 
+  /**
+   * Deletes one video or sound file. Both ids come from the Delete's own journal: VideoDB finds the file by its id alone,
+   * also when it is in another collection. "There is no such file" (404) counts as deleted too, but only right after the
+   * collection answered as itself, because a file of another account gets the same answer. A collection that is gone or
+   * not this account's answers 403: refused, and nothing changed.
+   */
   async deleteAsset(collectionId, assetId, guard) {
     if (![collectionId, assetId].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id))) throw new Error('Invalid recording');
+    const collection = await this.ownCollection(collectionId);
+    guard();
     try {
-      const collection = await this.conn.getCollection(collectionId);
-      guard();
       const result = await (/^m-/.test(assetId) ? collection.deleteVideo(assetId) : collection.deleteAudio(assetId));
       if (result === false || result?.success === false) {
         throw Object.assign(new Error('Could not delete recording'), { status: result?.statusCode || result?.status_code });
@@ -677,6 +683,23 @@ class VideoDB {
       const status = Number(error.response?.status || error.status || error.statusCode);
       if (status !== 404 && (status || !/^(Error|.*HTTP) ?[(]?404[): ]/i.test(error.message))) throw error;
     }
+  }
+
+  /** The collection with exactly this id, as VideoDB has it now. */
+  async ownCollection(collectionId) {
+    const collection = await this.conn.getCollection(collectionId);
+    if (collection?.id !== collectionId) throw Object.assign(new Error('Another collection answered'), { code: 'unknown_media' });
+    return collection;
+  }
+
+  /** The id of the one video VideoDB made of a capture session's recording, or null. It is still named after it was deleted. */
+  async sessionVideo(sessionId, collectionId) {
+    const response = await this.conn.vhttp.get(['collection', collectionId, 'capture', 'session', sessionId]);
+    const data = response?.data;
+    if (response?.success === false || data?.id !== sessionId || data.collectionId !== collectionId) {
+      throw Object.assign(new Error('Another session answered'), { code: 'unknown_media' });
+    }
+    return data.exportedVideoId || null;
   }
 
   async labelVideo(collectionId, videoId, { name = null, desiredName, metadata = null, index = true, languageCode = null, guard = () => {} } = {}) {

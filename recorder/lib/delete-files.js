@@ -62,7 +62,7 @@ function deadPageLock(dir, now) {
  * its last change of content, and ten minutes from any change, as when a synced folder has just delivered a file.
  * Throws EREFUSED for everything it can't tell.
  */
-function look(dir, id, { own, now = Date.now(), claimed = false }) {
+function look(dir, id, { own, now = Date.now() }) {
   const save = '.callmd-save-' + digest(id) + '-'; // meeting-guard.js
   const files = [], left = [];
   for (const name of fs.readdirSync(dir)) {
@@ -82,10 +82,8 @@ function look(dir, id, { own, now = Date.now(), claimed = false }) {
       if (holder === null) throw refused('busy', 'page request');
       left.push(...(holder ? [name + '/' + holder] : []), name);
     } else if (!isOrdinary(s)) throw refused('failed', 'linked');
-    else if (name === RECORDING) {
-      if (!claimed) throw refused('busy', 'claim');
-      left.push(name);
-    } else if (name.startsWith(save) || TEMP.test(name)) {
+    else if (name === RECORDING) throw refused('busy', 'claim');
+    else if (name.startsWith(save) || TEMP.test(name)) {
       if (age < SAVE_MS) throw refused('busy', 'saving');
       left.push(name);
     } else if (name.startsWith('.callmd-')) throw refused('failed', 'unknown leftover');

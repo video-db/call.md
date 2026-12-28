@@ -198,6 +198,51 @@ class Delivery {
     return Boolean(job && !job.asked);
   }
 
+  /** Whether anything about this meeting's file isn't over. */
+  holds(sessionId) {
+    return this.jobs.has(sessionId) || this.closing.has(sessionId) || this.live === sessionId;
+  }
+
+  /**
+   * How many recordings of a meeting the capture program still has that VideoDB didn't get, or null when it can't be
+   * asked now. For Delete: it changes nothing, and a capture process that was started for it ends again.
+   */
+  async undelivered(sessionId) {
+    if (this.opening) await this.opening.catch(() => {});
+    if (this.releasing) await this.releasing;
+    if (this.closed) return null;
+    try {
+      if (!this.sender()) {
+        // As in resume: whoever needs the one capture process waits for it, and then finds it kept.
+        this.opening = (async () => {
+          const client = await this.d.open({ ask: true });
+          if (!client) return false;
+          if (this.closed || this.sender()) {
+            await this.end(client);
+            return false;
+          }
+          this.watch(client);
+          this.kept = client;
+          this.keptSince = Date.now();
+          client.on('shutdown', () => this.onExit(client));
+          return true;
+        })().finally(() => { this.opening = null; });
+        await this.opening;
+      }
+      const client = this.sender();
+      if (!client) return null;
+      const answer = await withTimeout(client.binaryManager.sendCommand('listLocalRecordings', {}), this.t.commandMs, 'listLocalRecordings');
+      if (!answer || !Array.isArray(answer.recordings)) return null;
+      // One that failed without a length never became a file.
+      return answer.recordings.filter(e => str(e?.sessionId) === sessionId && e.stage !== 'complete' && !(e.stage === 'failed' && num(e.durationSeconds) === null)).length;
+    } catch (error) {
+      this.log('info', 'recording file: could not ask for a call\'s files', { code: codeOf(error) });
+      return codeOf(error) === 'UNKNOWN_COMMAND' ? 0 : null; // a capture program that writes no files
+    } finally {
+      this.release().catch(() => {});
+    }
+  }
+
   /** True while the capture program is still closing a file: no other capture process may start yet. */
   finishing() {
     return Boolean(this.kept) && this.closingIn === this.kept && this.closing.size > 0;

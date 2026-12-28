@@ -75,6 +75,12 @@ class MediaReceipt {
     persist(this.file, answer);
   }
 
+  /** For a call that is deleted. Throws when the file can't be removed now. */
+  drop() {
+    this.answers.delete(this.cacheKey);
+    fs.rmSync(P.userPath(this.file), { force: true });
+  }
+
   clear() {
     this.answers.delete(this.cacheKey);
     try { fs.rmSync(P.userPath(this.file), { force: true }); } catch { /* the durable result takes precedence */ }
@@ -295,4 +301,4 @@ function savedAnswer(recorder, info) {
   }
 }
 
-module.exports = { savedAnswer, MediaJob, MediaPaused, MediaReceipt, mediaOwner };
+module.exports = { revision, savedAnswer, MediaJob, MediaPaused, MediaReceipt, mediaOwner };

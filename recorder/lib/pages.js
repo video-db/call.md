@@ -682,6 +682,45 @@ class PageQueue {
     return this.jobs.has(id) || this.reads.has(id);
   }
 
+  hasWriter(id) {
+    const job = this.jobs.get(id);
+    return Boolean(job?.running || job?.removing || this.reads.has(id) || this.copies.has(id));
+  }
+
+  cancelQueued(id) {
+    clearTimeout(this.jobs.get(id)?.timer);
+    this.jobs.delete(id);
+  }
+
+  /**
+   * The page that a Delete of this call takes down, or null when it has none. info: its record, with the account that
+   * was confirmed. Reads only. Throws when the call's own files don't agree on one page.
+   */
+  deletionTarget(dir, id, info) {
+    if (uncertainPage(info)) throw new PageError('Uncertain page');
+    if (info.page_removed && !info.shared_page) return null;
+    if (!info.shared_page && !info.page_creation && !info.page_pending?.post_id) return null;
+    const receipt = readReceipt(path.join(dir, 'page-ack.json'));
+    const binding = pageBinding(dir, id, info, receipt);
+    if (binding === store.READ_BUSY) throw Object.assign(new PageError('Busy'), { code: 'EBUSY' });
+    if (binding.removed) return null;
+    if (binding.conflict || binding.invalid || binding.superseded) throw new PageError('Invalid page');
+    // As in Take Down, a conflicting creation can never become a legacy link.
+    const legacy = receipt === null || (receipt.method === 'PATCH' && receipt.page_id === info.shared_page?.id);
+    const target = removalTarget(id, {
+      owner: info.media_owner, creation: binding.creation, legacy: legacy && info.shared_page?.id,
+    }, info);
+    if (!target) throw new PageError('Invalid page');
+    return target;
+  }
+
+  /** Takes a page down for a Delete. guard(credential): asked right before the request. A page that is gone counts too. */
+  async removeFor(guard, target) {
+    const credential = await this.auth.credential();
+    guard(credential);
+    await unpublishPage({ fetch: this.fetch, base: SERVERS.pages, credential, id: target });
+  }
+
   owner(credential) {
     try {
       return this.auth.pageOwner(credential);

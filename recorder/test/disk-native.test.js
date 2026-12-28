@@ -184,12 +184,15 @@ test('a health check reads the file and never loads or changes it', () => {
   assert.equal(at({ runtimeDir: dir, platform: 'linux', arch: 'arm64' }), 'unpinned');
 });
 
-test('nothing in the app or the command line loads the addon yet', () => {
+test('while Delete is off nothing loads the addon but its checks: Delete\'s own steps are the only other place', () => {
   const root = path.join(__dirname, '..', '..');
   const files = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
     .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f));
   const users = files.filter((f) => /disk-native(\.js)?['"]/.test(fs.readFileSync(path.join(root, f), 'utf8'))).map((f) => f.split(path.sep).join('/')).sort();
-  assert.deepEqual(users, ['recorder/lib/release.js', 'scripts/build-disk-native.mjs', 'scripts/lib/common.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs', 'scripts/lib/disk-runtime.mjs', 'scripts/release-preflight.mjs']);
+  assert.deepEqual(users, ['recorder/lib/delete-thread.js', 'recorder/lib/disk-trial.js', 'recorder/lib/release.js', 'scripts/build-disk-native.mjs', 'scripts/lib/common.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs', 'scripts/lib/disk-runtime.mjs', 'scripts/release-preflight.mjs']);
   const loads = users.filter((f) => /\bload\b[^\n]*disk-native|diskNative\.load/.test(fs.readFileSync(path.join(root, f), 'utf8')));
-  assert.deepEqual(loads, ['scripts/lib/disk-probe.cjs'], 'only the check in a process of its own');
+  assert.deepEqual(loads, ['recorder/lib/disk-trial.js', 'scripts/lib/disk-probe.cjs'], 'only the checks in a process of their own');
+  const main = fs.readFileSync(path.join(root, 'recorder', 'main.js'), 'utf8');
+  assert.match(main, /^const DELETE_ENABLED = false;$/m);
+  assert.match(main, /deleteModule: DELETE_ENABLED \? new DeleteModule/, 'without it the steps and the trial are never asked for');
 });

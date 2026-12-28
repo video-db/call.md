@@ -13,7 +13,7 @@ const Gate = require('./meeting-guard');
 const { stat, identify, absent, readText } = require('./file-id');
 const { matches, lookAgain, namesIn, SYSTEM, lasting, refused } = require('./delete-files');
 const { fail, flushNames } = require('./delete-disk');
-const { judge } = require('./delete-checks');
+const { judge, onlyHere } = require('./delete-checks');
 
 const markerText = entry => JSON.stringify({ version: 1, generation: entry.generation });
 /** Where the marker is written before it gets its name, so it is always whole. */
@@ -43,6 +43,7 @@ function setAside(job, looked, assets, tools) {
     const { left, ...now } = judge(c, job, tools);
     const { left: before, ...then } = looked;
     if (!equal(JSON.parse(JSON.stringify(now)), JSON.parse(JSON.stringify(then)))) throw refused('busy', 'changed since the click');
+    onlyHere(c, [...assets, now.page]);
     clear(c, left);
     if (!matches(c.dir, now.files)) throw refused('busy', 'changing');
     const { id, root, folder, session, started, collection, owner, page, files, row } = now;

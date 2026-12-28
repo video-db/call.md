@@ -46,6 +46,7 @@ const Diagnostics = require('./lib/diagnostics');
 const store = require('./lib/store');
 const Claim = require('./lib/recording-owner');
 const { CallWrites } = require('./lib/call-writes');
+const { DeleteModule } = require('./lib/delete-module');
 const { useProfile } = require('./lib/meeting-lock');
 /**
  * The installed app (the disk image's, the Windows installer's, the Linux package's), not a run from the source.
@@ -4512,11 +4513,8 @@ function educationRecorded() {
 const DELETE_ENABLED = false;
 
 async function appState() {
-  const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
-  for (const [i, call] of calls.entries()) {
-    const deletion = DELETE_ENABLED && recorder?.deletes?.state(call.id);
-    if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
-  }
+  let calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery, { proofs: DELETE_ENABLED });
+  if (DELETE_ENABLED && recorder) calls = recorder.deletes.rows(calls);
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
@@ -4565,6 +4563,8 @@ function callPageState(id) {
 }
 function appCall(id) {
   if (SampleCall.isSample(id)) return SampleCall.sampleDetail(recorder.reviewOptions());
+  const deleting = DELETE_ENABLED && recorder.deletes.detail(id);
+  if (deleting) return deleting;
   const model = appData.callDetail(DATA, id, recorder.reviewOptions(), recorder.delivery);
   if (!model || model.ok === false) return model;
   const { hasPage, pageOffer, pagePublishable } = callPageState(id);
@@ -4601,9 +4601,9 @@ async function appAction(msg) {
     case 'update-restart': return restartForUpdate();
     case 'toggle-theme': return toggleTheme();
     case 'rename-call': return recorder.renameCall(msg.id, msg.title);
-    case 'delete-call': return DELETE_ENABLED ? recorder.deletes.start(msg.id, msg.confirmed === true) : { ok: false };
+    case 'delete-call': return DELETE_ENABLED ? recorder.deletes.start(msg.id, { confirmed: msg.confirmed === true, proof: msg.deleteProof }) : { ok: false };
     case 'copy-existing-page': {
-      if (DELETE_ENABLED && recorder.deletes.checking.has(msg.id)) return { ok: false };
+      if (DELETE_ENABLED && recorder.deletes.state(msg.id)) return { ok: false };
       const { pageUrl } = callPageState(msg.id);
       if (!pageUrl) return { ok: false, message: 'No page yet' };
       clipboard.writeText(pageUrl);
@@ -7687,7 +7687,7 @@ async function boot() {
   if (certificates) log('info', 'trusting the system certificates too', { count: certificates });
   windowsIdentity();
   useProfile(DATA);
-  const callWrites = new CallWrites({ dataDir: DATA, log });
+  const callWrites = new CallWrites({ dataDir: DATA, version: PLUGIN.version, log });
   try {
     Claim.keepProof(L.current); // a call 2.2.0 or earlier left recording is this profile's own, and only this file says so
     store.writeJson(L.current, {});
@@ -7806,6 +7806,8 @@ async function boot() {
   recorder = new Recorder({
     dataDir: DATA,
     callWrites,
+    deleteModule: DELETE_ENABLED ? new DeleteModule({ dataDir: DATA, version: PLUGIN.version, runtimeDir: RUNTIME, writes: callWrites, log,
+      fork: (file, args) => utilityProcess.fork(file, args, { stdio: 'ignore', serviceName: 'Call.md disk check' }) }) : null,
     callsChanged: () => appWindow?.refresh(),
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),

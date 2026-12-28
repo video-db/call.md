@@ -40,8 +40,9 @@ const within = (promise, ms) => new Promise(resolve => {
 
 class CallWrites {
   /** inline: no thread, and an answer without a promise when the step succeeds at once (tests). */
-  constructor({ dataDir, log = () => {}, inline = false, timing = {}, test = null }) {
+  constructor({ dataDir, version, log = () => {}, inline = false, timing = {}, test = null }) {
     this.dataDir = dataDir;
+    this.version = String(version); // for the note about the disk module (disk-note.js)
     this.log = log;
     this.timing = { ...TIMING, ...timing };
     this.test = test;
@@ -91,7 +92,7 @@ class CallWrites {
     let worker;
     try {
       worker = new Worker(path.join(__dirname, 'call-thread.js'), {
-        workerData: { memory: addon.memory, dataDir: this.dataDir, addon: addon.allowed, naming: store.writersRequired(), test: this.test,
+        workerData: { memory: addon.memory, dataDir: this.dataDir, addon: addon.allowed, naming: store.writersRequired(), version: this.version, test: this.test,
           callmdHolder: lock.holder(), callmdStages: stage.checked() },
       });
     } catch (error) {

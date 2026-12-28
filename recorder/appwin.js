@@ -145,7 +145,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
     }
   }
   // Settings takes the keyboard when it shows, except when Get started opened it: then it stays with the guide's card
-  // until the person goes into Settings.
+  // until the person goes into Settings or the step ends.
   function focusMainArea() {
     (keysWithCard ? win.webContents : paneContents).focus();
   }
@@ -378,7 +378,10 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
     readySummary: () => readySummary,
     open, reveal, refresh, openSettings, settingsVisible: () => paneOpen,
     /** A message for the Settings pane (the Get started pointer's ring: lib/education.js). */
-    settingsPost: (message) => settingsMessage(message),
+    settingsPost: (message) => {
+      if (message.type === 'unpoint') keysWithCard = false; // the guide's step is over: Settings is an ordinary page again
+      settingsMessage(message);
+    },
     /** A message for the page (the streamed answer of Answer in Call.md: lib/answer-here.js). */
     post: (message) => send(message),
     /** The window, for dialogs that belong to it (updates, diagnostics), or null. */

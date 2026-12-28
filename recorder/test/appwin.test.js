@@ -488,7 +488,7 @@ test('openSettings({ tab, focus }) routes to the tab or field, before and after 
   assert.equal(h.views.length, 1);
 });
 
-test('Get started points at a setting: the keyboard stays with its card until the person goes into Settings', () => {
+test('Get started points at a setting: the keyboard stays with its card until the person goes into Settings or the step ends', () => {
   for (const warmed of [true, false]) {
     const h = harness(); h.controller.open();
     const w = h.current(); let keys = null;
@@ -505,6 +505,12 @@ test('Get started points at a setting: the keyboard stays with its card until th
     assert.equal(keys, 'window', 'also after another app was in front');
     pane.focus(); keys = null; w.emit('focus');
     assert.equal(keys, 'settings', 'once the person is in Settings, it keeps the keyboard');
+    // The step ends (Done, Skip, Esc or a recording): nothing moves now, and Settings is an ordinary page again.
+    h.controller.openSettings({ focus: 'open-calls', point: true });
+    keys = null; h.controller.settingsPost({ type: 'unpoint' });
+    assert.equal(keys, null);
+    w.emit('focus');
+    assert.equal(keys, 'settings');
     // Opened any other way, Settings takes it.
     for (const how of [{}, { tab: 'about' }, { focus: 'detect-calls' }, { tab: 'ai', pulse: 'summary-language' }]) {
       h.controller.openSettings({ focus: 'open-calls', point: true });

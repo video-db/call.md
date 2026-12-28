@@ -683,12 +683,13 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
   };
   let listener = null;
   let state = structuredClone(initialState);
+  const bands = new Map();
   const win = {
     document: doc,
     navigator: { platform: 'MacIntel' },
     innerWidth: 1180,
     innerHeight: 720,
-    matchMedia: query => query.includes('color-scheme') ? theme : { matches: false },
+    matchMedia: query => query.includes('color-scheme') ? theme : (bands.get(query) || bands.set(query, { matches: false, listeners: [], addEventListener(_, fn) { this.listeners.push(fn); } }).get(query)),
     requestAnimationFrame: (fn) => { fn(); return 1; },
     requestIdleCallback: () => 1,
     addEventListener: () => {},
@@ -701,7 +702,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done', 'education-skip'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done', 'education-skip', 'signin'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -739,6 +740,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     update: updates => listener({ type: 'update', updates }),
     speak: speaking => listener({ type: 'speaking', speaking }),
     open: id => listener({ type: 'open', id }),
+    crossBand: (query, matches) => { const band = bands.get(query); assert.ok(band, `a listener for ${query}`); band.matches = matches; band.listeners.forEach((fn) => fn({ matches })); },
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -1035,6 +1037,68 @@ test('the recording clock is never a live region; only Recording and Paused are 
 });
 
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+
+test('the line under the picked tab follows when the window crosses the tabs\' narrow band', async () => {
+  const calls = [{ id: 'r1', title: 'Weekly sync', startedAt: Date.now() - 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }];
+  const app = mountListApp({ calls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.doc.querySelector('[data-call-id="r1"]').click();
+  await settle();
+  await app.byId.get('tab-Coach').click();
+  await settle();
+  // Coach's tab narrows when its icon goes (721 to 800 px): the line must take its new place and width.
+  Object.assign(app.byId.get('tab-Coach'), { offsetWidth: 41, offsetLeft: 157 });
+  app.crossBand('(min-width: 721px) and (max-width: 800px)', true);
+  const thumb = app.doc.querySelector('.tab-thumb');
+  assert.equal(thumb.style.width, '41px');
+  assert.equal(thumb.style.transform, 'translateX(157px)');
+  Object.assign(app.byId.get('tab-Coach'), { offsetWidth: 62, offsetLeft: 211 });
+  app.crossBand('(min-width: 721px) and (max-width: 800px)', false);
+  assert.equal(thumb.style.width, '62px');
+  assert.equal(thumb.style.transform, 'translateX(211px)');
+});
+
+test('signed out, Connect offers the same sign-in as Settings beside its line', async () => {
+  const sent = [];
+  const app = mountListApp({ calls: [], account: { signedIn: false }, recording: { active: false, status: 'idle', elapsedSec: 0 } }, (msg) => { sent.push(msg.type); return { ok: true }; });
+  await settle();
+  await app.byId.get('nav-connect').click();
+  await settle();
+  const lede = app.doc.querySelector('.connect .lede');
+  const signIn = lede && lede.querySelector('button');
+  assert.ok(signIn, 'a Sign in button beside the line');
+  assert.equal(signIn.textContent, 'Sign in');
+  await signIn.click();
+  await settle();
+  assert.deepEqual(sent.filter((t) => t === 'signin'), ['signin']);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /case 'signin':[^\n]*\n\s*startSignIn\(\{ from: 'app' \}\);/, 'main starts the same browser sign-in');
+});
+
+test('signed in, Connect has no Sign in button', async () => {
+  const app = mountListApp({ calls: [], account: { signedIn: true, email: 'qa@example.com' }, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.byId.get('nav-connect').click();
+  await settle();
+  assert.ok(!app.doc.querySelectorAll('.connect .lede button').some((b) => b.textContent === 'Sign in'), 'its ⓘ stays, with no Sign in');
+});
+
+test('What\'s new names each See it after its row for screen readers, and the visible words stay', async () => {
+  const E = require('../lib/education');
+  const content = E.loadContent('2.3.0');
+  const items = E.highlightsFor(content, { platform: 'darwin', signedIn: true });
+  const app = mountListApp({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, whatsNew: { version: '2.3.0', items, notes: [], changelog: [] } });
+  await settle();
+  await app.byId.get('nav-help').click();
+  await app.byId.get('help-whats-new').click();
+  await settle();
+  const buttons = app.doc.querySelectorAll('.wn-see-it');
+  assert.equal(buttons.length, items.length);
+  buttons.forEach((b, i) => {
+    assert.equal(b.textContent, 'See it');
+    assert.equal(b.getAttribute('aria-label'), `See it: ${items[i].title}`);
+  });
+});
 
 test('a menu choice that does not move the focus returns it to the row ⋮', async () => {
   const ready = { id: 'r1', title: 'Ready call', startedAt: Date.now() - 2000, durationSec: 120, state: 'ready', hasPage: true, people: [], app: 'Zoom' };

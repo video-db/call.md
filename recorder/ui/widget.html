@@ -391,9 +391,13 @@
   .msg.banner .close svg { width: 8px; height: 8px; }
   /* The badge is dark in both themes, so its × is white in the light theme too (the ink is dark there: 1.3:1 on the badge, 1.9:1 hovered). */
   @media (prefers-color-scheme: light) { .msg.banner .close svg { color: #fff; } }
+  /* What's new has a pale button instead, so its × takes the ink in the light theme. */
+  @media (prefers-color-scheme: light) { .panel[data-kind="whatsnew"] .msg.banner .close svg { color: rgb(var(--fg) / 0.85); } }
   .msg.banner .close span { display: none !important; }
   #panel.pointer-in .msg.banner .close { opacity: 1; transform: none; pointer-events: auto; }
   #panel .msg.banner .close.is-hover { background: rgba(78, 78, 86, 1); }
+  /* What's new keeps its pale button under the pointer: the rule above has the id, so this one needs it too. */
+  #panel[data-kind="whatsnew"] .msg.banner .close:hover, #panel[data-kind="whatsnew"] .msg.banner .close.is-hover { background: rgb(var(--fg) / 0.22); }
   #panel.banner:not(.morphing) { overflow: visible; }
   /* A new question: the tile turns to its icon and the words rise in after it. */
   .msg.banner.fresh .msg-tile { animation: tile-in 0.26s var(--ease-out) 0.06s both; }

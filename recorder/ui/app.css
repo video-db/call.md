@@ -651,6 +651,7 @@ svg.icon.talk-chev { width: 12px; height: 12px; color: var(--faint); transform: 
 .pin-mark:hover { transform: scaleY(1.3); }
 .connect { max-width: 600px; padding: 14px 10px; }
 .connect .lede { color: var(--muted); margin: 0 0 14px; }
+.connect .lede > .button { margin-left: 8px; color: var(--text); } /* Sign in, signed out: as Connect's other buttons, not the line's muted ink */
 .connect-group { border-radius: 12px; background: var(--fill); }
 .connect-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
 .connect-chapter { margin: 22px 2px 8px; font: 700 10.5px/14px var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
@@ -740,7 +741,10 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   .settled .status-slot, .settled .disc-wrap::after { animation: none !important; opacity: 0; }
 }
 @media (max-width: 880px) { .sidebar { flex-basis: 170px; } .call-grid { grid-template-columns: minmax(0, 1fr) 260px; } .search { width: 180px; } }
-@media (max-width: 720px) { .sidebar { flex-basis: 140px; } .call-header { padding: 12px 16px; flex-wrap: wrap; gap: 12px; } .call-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } .call-body, .rail { overflow-y: visible; } .call-body { padding: 14px 16px 20px; } .rail { max-width: 360px; padding: 14px 16px 16px; border-left: 0; border-top: 1px solid var(--hair); } .toolbar, .main:has(> .detail-content) .toolbar { padding: 0 16px; } .search { width: 150px; } .search kbd { display: none; } }
+@media (max-width: 720px) { .sidebar { flex-basis: 140px; } .call-header { padding: 12px 16px; flex-wrap: wrap; gap: 12px; } .call-grid { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-y: auto; } .call-body, .rail { overflow-y: visible; } .call-body { padding: 14px 16px 20px; } .rail { max-width: 360px; padding: 14px 16px 16px; border-left: 0; border-top: 1px solid var(--hair); } .toolbar, .main:has(> .detail-content) .toolbar { padding: 0 16px; } .search { width: 150px; } .search kbd { display: none; } }
+/* From 721 to 800 px the side column leaves the tabs about 220 to 300 px; they need 268. The icons go first, then the gap
+   narrows: 193 px, with room to spare. Below 721 the columns stack and the tabs have the full width again. */
+@media (min-width: 721px) and (max-width: 800px) { .tabs { gap: 16px; } .tabs svg.icon { display: none; } }
 /* Connect: the logo says the state (faded until set up, with its tip); one quiet action per row, the rest under ⋯. */
 .tipped { position: relative; }
 .assistant-mark.off { opacity: .4; }

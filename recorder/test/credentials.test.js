@@ -196,6 +196,13 @@ test('a sign-in held at launch: once the file is free, all that follows a sign-i
   hold.release();
   seen.timers[0]();
   assert.deepEqual([seen.did, seen.cleared.length], [['waiting pages and recordings', 'controls', 'menu', 'window, Settings, setup', 'library', 'properties'], 1]);
+  // Free again, but damaged: the watch ends and nothing follows, because nobody is signed in.
+  const again = holdReads(t, path.join(dir, 'auth.enc'));
+  const broken = watch((() => { const x = make(); x.load(); return x; })());
+  fs.writeFileSync(path.join(dir, 'auth.enc'), 'damaged');
+  again.release();
+  broken.timers[0]();
+  assert.deepEqual([broken.did, broken.cleared.length], [[], 1]);
   // Damaged for good: the person signs in again, and nothing is watched.
   fs.writeFileSync(path.join(dir, 'auth.enc'), 'damaged');
   const damaged = make();

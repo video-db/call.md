@@ -98,7 +98,7 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
   assert.equal(UI.listStatus({ state: 'ready' }).text, '', 'a ready call needs no pill');
-  assert.equal(UI.listStatus({ state: 'ready', deletion: 'media' }).tip, 'Page removed. Still in VideoDB');
+  assert.equal(UI.listStatus({ state: 'ready', deletion: 'media', deletes: { page: true, video: true } }).tip, 'Page taken down. Video may still be in VideoDB');
 });
 
 test('player embeds require an allowed HTTPS host, embed path and a video id', () => {
@@ -930,7 +930,7 @@ test('Calls menus omit Delete in every state and only offer an existing page lin
   assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
   assert.deepEqual(menu('failed'), [rename]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
-  for (const deletion of ['deleting', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [rename]);
+  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [['Rename', '', true]]);
 });
 
 test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
@@ -998,7 +998,7 @@ test('When enabled, Delete requires confirmation once, Cancel does nothing and a
   assert.deepEqual(sent, []);
   await remove();
   await app.doc.querySelector('.delete-call .danger').click();
-  app.pushState({ deleteEnabled: true, calls: [{ ...call, deletion: 'page' }] });
+  app.pushState({ deleteEnabled: true, calls: [{ ...call, deletion: 'untouched' }] });
   assert.equal(app.doc.querySelector('.status-slot').dataset.tip, 'Nothing deleted yet');
   await remove();
   assert.equal(app.doc.querySelector('.delete-call'), null);
@@ -1035,7 +1035,7 @@ test('Delete disables Rename and dismisses an existing title draft through failu
   await app.doc.querySelector('.row-more').click();
   await app.doc.querySelector('.row-menu button').click();
   assert.ok(app.doc.querySelector('.rename-call'));
-  for (const deletion of ['deleting', 'page', 'media', 'local']) {
+  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local']) {
     app.pushState({ calls: [{ ...call, deletion }] });
     assert.equal(app.doc.querySelector('.rename-call'), null);
     await app.doc.querySelector('.row-more').click();

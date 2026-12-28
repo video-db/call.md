@@ -70,4 +70,25 @@ function madeFor(info) {
   return { assets: [...assets], jobs: [...jobs.values()], file };
 }
 
-module.exports = { unknownMedia, madeFor };
+/**
+ * What the dialog and the notices of a Delete may say about this call (ui/delete-words.js), by the ids in its record.
+ * page: it has a call page. video, sounds: what is in VideoDB of it. links: a link to the recording or a clip was made.
+ * session: it was transcribed live. file: it was sent as a file, so VideoDB never kept its live sound.
+ */
+function whatIs(info) {
+  const all = [];
+  for (const add of [info.export, info.label]) for (let exp = add; exp && !all.includes(exp); exp = exp.resume || exp.result) all.push(exp, exp.result);
+  const of = all.filter(Boolean), exp = info.export;
+  const file = exp?.source === 'file' || Boolean(info.capture_local || info.capture_unsure || exp?.stage === 'delivering');
+  const tracks = of.flatMap(from => (Array.isArray(from.tracks) ? from.tracks : []));
+  return {
+    page: Boolean(info.shared_page?.id),
+    video: file || of.some(from => from.video_id || from.label?.video_id || from.save?.job_url),
+    sounds: tracks.some(track => track?.asset_id || track?.job_url),
+    links: of.some(from => from.stream_url || from.player_url) || Boolean(info.clips?.length),
+    session: Boolean(info.capture_session_id),
+    file,
+  };
+}
+
+module.exports = { unknownMedia, madeFor, whatIs };

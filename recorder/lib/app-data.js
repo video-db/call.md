@@ -6,10 +6,12 @@ const path = require('path');
 const { shownPercent, shownEndsAt } = require('./progress-display');
 const P = require('./paths');
 const { hasPage } = require('./pages');
+const { whatIs } = require('./delete-media');
 const store = require('./store');
 const R = require('./review');
 const speakers = require('./speakers');
 const Info = require('./meeting-info');
+const { fingerprint } = require('./meeting-lock');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
 
@@ -47,12 +49,14 @@ async function readLinesAsync(file) {
   for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* a half-written last line */ } }
   return out;
 }
+const folderProof = dir => { try { return fingerprint(P.userPath(dir)); } catch { return null; } };
 async function callRow(dataDir, id) {
   const dir = callDir(dataDir, id);
   if (!dir) return null;
   const infoFile = path.join(dir, 'info.json');
   const eventsFile = path.join(dir, 'events.jsonl');
-  const key = `${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
+  const proof = folderProof(dir); // before the call is read: another one that takes its place has another
+  const key = `${proof}|${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
   const cached = rowCache.get(dir);
   if (cached && cached.key === key) return cached;
   const info = await readJsonAsync(infoFile);
@@ -80,11 +84,12 @@ async function callRow(dataDir, id) {
     shared_page: info.shared_page, page_pending: info.page_pending, page_creation: info.page_creation, page_removed: info.page_removed,
   };
   const sessionId = info?.export?.status === 'pending' && info.export.stage === 'delivering' ? info.capture_session_id : null;
-  const entry = { key, row, page, sessionId };
+  const entry = { key, row, page, sessionId, proof, deletes: row && whatIs(info) };
   rowCache.set(dir, entry);
   return entry;
 }
-async function listCalls(dataDir, pages, delivery) {
+/** proofs: each row also says which folder it was read from and what a Delete removes, for one that is clicked in it. */
+async function listCalls(dataDir, pages, delivery, { proofs = false } = {}) {
   const ids = P.listMeetingIds(dataDir);
   const rows = [];
   for (const id of ids) {
@@ -94,7 +99,7 @@ async function listCalls(dataDir, pages, delivery) {
     const held = entry.page && pages?.held(id, entry.page);
     const pageOffer = held && pages.copyOffer(id, entry.page);
     const job = entry.sessionId && delivery?.job(entry.sessionId);
-    const row = job ? { ...entry.row, percent: shownPercent(job) } : entry.row;
+    const row = { ...entry.row, ...(job && { percent: shownPercent(job) }), ...(proofs && entry.proof && { deleteProof: entry.proof, deletes: entry.deletes }) };
     rows.push(pageOffer ? { ...row, unresolvedPage: true, pageOffer } : row);
   }
   const live = new Set(ids.map(id => P.meetingDir(dataDir, id)));

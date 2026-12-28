@@ -97,11 +97,7 @@
   }
   function listStatus(call, platform) {
     if (call.deletion === 'deleting') return { text: 'Deleting', kind: 'deleting' };
-    if (call.deletion) {
-      const tip = call.deletion === 'page' ? 'Nothing deleted yet' : call.deletion === 'media' ? 'Page removed. Still in VideoDB'
-        : platform === 'darwin' ? 'Removed online. Folder still on this Mac' : 'Removed online. Folder still on this computer';
-      return { text: 'Couldn’t delete', kind: 'failed', tip };
-    }
+    if (call.deletion) return { text: 'Couldn’t delete', kind: 'failed', tip: deleteWords.stopped(call.deletion, platform, call.deletes) };
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
     if (call.state === 'processing') {
       const p = percent(call.percent);
@@ -975,19 +971,22 @@
     const dialog = el('dialog', 'delete-call');
     dialog.setAttribute('aria-labelledby', 'delete-title');
     dialog.setAttribute('aria-describedby', 'delete-detail');
-    const words = deleteWords.confirm(S.state.platform);
+    const words = deleteWords.confirm(S.state.platform, call.deletes);
     const heading = el('h2', '', words.title);
     heading.id = 'delete-title';
-    const detail = el('p', '', words.detail);
+    const detail = el('div', 'delete-detail');
     detail.id = 'delete-detail';
-    const lines = el('ul');
-    lines.append(...words.lines.map(line => el('li', '', line)));
-    const buttons = el('div');
+    for (const [name, lines] of words.groups) {
+      const items = el('ul');
+      items.append(...lines.map(line => el('li', '', line)));
+      detail.append(el('h3', '', name), items);
+    }
+    const buttons = el('div', 'delete-buttons');
     buttons.append(button('Cancel', '', () => dialog.close()), button('Delete', 'danger', () => {
       dialog.close();
       return deleteCall(call, true);
     }));
-    dialog.append(heading, detail, lines, buttons);
+    dialog.append(heading, detail, buttons);
     dialog.addEventListener('close', () => { dialog.remove(); more.focus({ preventScroll: true }); });
     doc.body.append(dialog);
     dialog.showModal();

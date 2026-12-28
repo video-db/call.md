@@ -1,21 +1,31 @@
 'use strict';
 
-/** Every word of Delete that a person reads when they ask for it, in one place. Main sends a reason, never a message. */
+/** Every word of Delete that a person reads, in one place. Main sends a reason, never a message. */
 (function (root) {
   const here = platform => (platform === 'darwin' ? 'this Mac' : 'this computer');
 
-  /** What Delete removes, and what stays. The sentence and the list have to say the same. */
-  function confirm(platform) {
-    return {
-      title: 'Delete this call?',
-      detail: 'This deletes its recording, page and notes.',
-      lines: [
-        'The call page is taken down',
-        'Video and audio are deleted from your VideoDB account',
-        `The meeting folder on ${here(platform)} is deleted`,
-        'The live transcript’s text stays in VideoDB',
-      ],
-    };
+  /**
+   * What Delete removes, and what stays. what: { page, video, sounds, links, session, file } of this call (whatIs in
+   * lib/delete-media.js). A line is there only when it is true for the call, and a group only when it has a line.
+   */
+  function confirm(platform, { page, video, sounds, links, session, file } = {}) {
+    const media = video ? `The video${sounds ? ' and its sound files' : ''}` : sounds ? 'The sound recording' : '';
+    const deleted = [page && 'The call page', media && `${media}, from your VideoDB account`, `The meeting folder on ${here(platform)}`];
+    const stays = [
+      links && 'Recording and clip links you already shared may keep working',
+      session && `The live transcript in VideoDB${file ? '' : ', and maybe its sound'}`,
+    ];
+    return { title: 'Delete this call?', groups: [['Deleted', deleted.filter(Boolean)], ['Stays', stays.filter(Boolean)]].filter(([, lines]) => lines.length) };
+  }
+
+  /** What is gone and what is left of a call that couldn't be deleted, by the step it stopped at (stepOf in lib/call-delete.js). */
+  function stopped(step, platform, { page, video, sounds } = {}) {
+    const media = video ? 'Video' : sounds ? 'Sound recording' : '';
+    if (step === 'untouched') return 'Nothing deleted yet';
+    if (step === 'page') return `Page may be taken down${media && `. ${media} still in VideoDB`}`;
+    if (step === 'media') return `${page ? 'Page taken down. ' : ''}${media || 'Recording'} may still be in VideoDB`;
+    const gone = [page && 'page', media.toLowerCase()].filter(Boolean).join(' and ');
+    return `${gone && `${gone[0].toUpperCase()}${gone.slice(1)} deleted. `}Some files are still on ${here(platform)}`;
   }
 
   const REFUSED = {
@@ -33,7 +43,7 @@
     return Object.hasOwn(REFUSED, reason) ? REFUSED[reason] : FAILED;
   }
 
-  const api = { confirm, refused, FAILED };
+  const api = { confirm, stopped, refused, FAILED };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.CallmdDeleteWords = api;
 }(typeof globalThis === 'object' ? globalThis : this));

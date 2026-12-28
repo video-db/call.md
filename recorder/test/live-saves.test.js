@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const store = require('../lib/store');
-const { FakeCaptureClient, tick, until } = require('./helpers');
+const { FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { setup, events, said, settled, stick } = require('./live-fixture.cjs');
 const { slowDown, wait } = require('./live-fakes.cjs');
 
@@ -243,3 +243,40 @@ test('A quiet call gets a small line after some seconds, and a click gets none m
   await rec.stop('user');
   assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /quiet/);
 });
+
+for (const what of ['the drive is unplugged', 'the drive is unplugged, and comes back', 'its folder is renamed', 'its folder is deleted', 'another calls folder is chosen']) {
+  test(`After Stop, before its page's reply is saved, ${what}: Quit ends in its usual time, and with it every read that waits`, async (t) => {
+    const open = new Set(), { withInfo } = store;
+    t.mock.method(store, 'withInfo', (...args) => {
+      const got = withInfo(...args);
+      if (got?.then) { open.add(got); got.catch(() => {}).then(() => open.delete(got)); }
+      return got;
+    });
+    let answer, asked = false;
+    const reply = new Promise((resolve) => { answer = resolve; });
+    const { rec, m, root } = await setup(t, { fetch: async (url) => {
+      if (String(url).includes('/artifact')) { asked = true; await reply; }
+      return { ok: true, json: async () => ({ id: 'example' }) };
+    } });
+    assert.equal((await rec.stop('user')).saved, true);
+    await until(() => asked, 5000, 'the page is sent');
+    await rec.writes.settled(5000);
+    const away = root + ' away';
+    if (what.startsWith('the drive')) fs.renameSync(root, away);
+    if (what === 'its folder is renamed') fs.renameSync(m.dir, m.dir + ' mine');
+    if (what === 'its folder is deleted') fs.rmSync(m.dir, { recursive: true });
+    if (what === 'another calls folder is chosen') useMeetingsDir();
+    answer();
+    await tick(600);
+    assert.ok(open.size, 'the reply is kept for its call');
+    if (what.endsWith('comes back')) {
+      fs.renameSync(away, root);
+      await until(() => JSON.stringify(store.readJson(path.join(m.dir, 'info.json'))).includes('example'), 5000, 'the page is saved in its call');
+    }
+    const at = performance.now();
+    await rec.shutdown({ deadline: at + 5000 });
+    assert.ok(performance.now() - at < 2500, `Quit took ${Math.round(performance.now() - at)} ms`);
+    await until(() => !open.size, 1500, 'no read goes on');
+    if (what !== 'the drive is unplugged, and comes back') assert.equal(fs.existsSync(m.dir), what === 'another calls folder is chosen', 'no folder is made again');
+  });
+}

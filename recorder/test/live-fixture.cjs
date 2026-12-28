@@ -15,7 +15,7 @@ const { fakeSdk, FakeCaptureClient, until, useMeetingsDir } = require('./helpers
 const FAST = { wsConnectMs: 500, permissionsMs: 500, listChannelsMs: 500, startMs: 500, startSilenceMs: 300, startSlowMs: 0, captureCommandMs: 200, captureStopMs: 200, captureExitMs: 50, socketCloseMs: 50,
   rtstreamWaitMs: 200, rtstreamPollMs: 10, transcriptSettleMs: 5, transcriptEndMs: 5, exportPollMs: 60_000, indexReadMs: [10], eventStopMs: [10, 20] };
 
-async function setup(t, { timing, hold, thread = true, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-live-')) } = {}) {
+async function setup(t, { timing, hold, fetch, thread = true, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-live-')) } = {}) {
   dataDir = fs.realpathSync.native(dataDir);
   const root = useMeetingsDir(path.join(dataDir, 'Call.md'));
   fs.mkdirSync(root, { recursive: true });
@@ -31,7 +31,7 @@ async function setup(t, { timing, hold, thread = true, dataDir = fs.mkdtempSync(
     auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: true, email: null }), billingUrl: () => null },
     getSettings: () => loadSettings(settings), patchSettings: (p) => patchSettings(settings, p), log,
     ui: { state() {}, pill() {}, flash: (f) => flashes.push(f), caption() {}, tipNice() {} },
-    notify: (note) => { notes.push(note); return () => { note.closed = true; }; }, openExternal() {}, openReview() {}, fetch: async () => ({ ok: true, json: async () => ({ id: 'example' }) }),
+    notify: (note) => { notes.push(note); return () => { note.closed = true; }; }, openExternal() {}, openReview() {}, fetch: fetch || (async () => ({ ok: true, json: async () => ({ id: 'example' }) })),
     platform: 'darwin', arch: 'arm64', macMajor: 14, meetingWatch: false, timing: { ...FAST, ...timing } });
   const ctx = { rec, writes, dataDir, root, flags, held, logs, flashes, notes, state };
   t.after(async () => {

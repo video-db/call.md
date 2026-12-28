@@ -4368,7 +4368,7 @@ class Recorder {
     let waited = 0; // how long the capture ran with nothing begun, without a break
     let last = since;
     let pace = this.t.fileLookMs;
-    let again = false; // a pause or a sleep ended since the last look
+    let again = false; // a pause or a sleep ended since the last look, or that look could tell nothing
     let look = () => {};
     m.fileAgain = () => {
       again = true;
@@ -4385,12 +4385,12 @@ class Recorder {
       }
       const step = now - last;
       last = now;
-      // Nothing has to begin while paused, and a computer that slept starts the count again. The look right after that only
-      // restarts it: the time before it was paused, up to fileRestMs of it.
+      // Nothing has to begin while paused, and a computer that slept starts the count again. The first look after that, or
+      // after a folder that couldn't be read, only restarts it: the time before it doesn't count, up to fileRestMs of it.
       const rests = state !== 'waiting' || m.paused || Boolean(m.sleptAt);
       if (rests || again || step < 0 || step > pace + 3000) waited = 0;
       else waited += step;
-      again = false;
+      again = rests;
       if (waited >= this.t.fileBeginMs && !m.fileMissing) {
         this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
         if (this.d.platform !== 'win32' || !screen) return;

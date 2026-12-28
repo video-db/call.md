@@ -209,6 +209,21 @@ test('recap saves its sections under the header lines summary.md has now, and re
   assert.deepEqual(fs.readdirSync(dir).sort(), ['events.jsonl', 'info.json', 'summary.md', 'transcript.md']);
 });
 
+test('recap keeps the file it was given until the drive has the saved summary', { skip: process.platform === 'win32' && 'Windows has no wait for a folder' }, () => {
+  const data = tmp(), failing = path.join(tmp(), 'failing.cjs');
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.'] });
+  const input = path.join(data, 'recap-input.md'), words = '## Overview\n\nThey agreed on ten seats.\n';
+  fs.writeFileSync(input, words);
+  fs.writeFileSync(failing, `const fs = require('node:fs'), real = fs.fsyncSync;
+    fs.fsyncSync = (fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' }); return real(fd); };`);
+  const r = cli(['recap', '--meeting', 'pricing'], { data, env: { NODE_OPTIONS: `--require=${failing}` } });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.equal(fs.readFileSync(input, 'utf8'), words);
+  assert.equal(cli(['recap', '--meeting', 'pricing'], { data }).code, 0);
+  assert.equal(fs.existsSync(input), false);
+  assert.equal(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8').match(/They agreed on ten seats\./g).length, 1);
+});
+
 test('recap is saved in a call folder somebody renamed', () => {
   const data = tmp();
   const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.'] });

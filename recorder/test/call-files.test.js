@@ -443,3 +443,137 @@ test('A lock from another run of our own pid is cleared; nobody waits for the sy
   fs.writeFileSync(path.join(gate, parts.join('.')), '');
   assert.ok(F.step('rename', { ...call.job, title: 'Other' }));
 });
+
+// ------------------------------------------------------ what a power cut may take back
+
+const NO_FOLDERS = process.platform === 'win32' && 'Windows has no wait for a folder';
+/**
+ * Watches the order: every save waits for its own text, and before the call is marked as done (the record, a line in the log,
+ * the proof of a call left behind) or a step answers, the drive has the names of the files saved before. Gives what still waits.
+ */
+function watched(t, call) {
+  const at = new Map(), waiting = new Set(), waits = [], bad = [];
+  const { openSync, closeSync, writeFileSync, renameSync, fsyncSync } = fs, flushed = new Set(), root = path.dirname(call.dir);
+  const live = to => JSON.parse(fs.readFileSync(to, 'utf8')).status === 'recording';
+  let log = false; // whether the drive has all of it
+  const rest = what => { if (waiting.size) bad.push(what + ' before ' + [...waiting]); };
+  t.mock.method(fs, 'openSync', (file, ...args) => { const fd = openSync(file, ...args); at.set(fd, String(file)); return fd; });
+  t.mock.method(fs, 'closeSync', fd => { at.delete(fd); return closeSync(fd); });
+  t.mock.method(fs, 'writeFileSync', (file, text, options) => {
+    const name = at.get(file) ?? String(file);
+    if (path.basename(name) === 'events.jsonl') { rest('a line in the log'); log = false; }
+    if (options?.flush) flushed.add(name);
+    return writeFileSync(file, text, options);
+  });
+  t.mock.method(fs, 'fsyncSync', fd => {
+    const dir = at.get(fd);
+    if (path.basename(dir) === 'events.jsonl') log = true;
+    if (fs.fstatSync(fd).isDirectory()) waits.push(path.basename(dir));
+    for (const file of waiting) if (path.dirname(file) === dir) waiting.delete(file);
+    return fsyncSync(fd);
+  });
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.basename(to) === 'info.json') {
+      rest('the record');
+      if (fs.existsSync(to) && live(to) && !log) bad.push('the end of the call before its log');
+    }
+    if (path.basename(to) === 'left-recording.json') rest('the proof');
+    renameSync(from, to);
+    if (path.dirname(to) !== call.dir && path.dirname(to) !== root || path.basename(from).startsWith('.callmd-lock-') || path.basename(to).startsWith('.callmd-')) return;
+    if (!flushed.has(from)) bad.push(path.basename(to) + ' without its text');
+    waiting.add(to);
+  });
+  return { waits, bad, waiting: () => [...waiting].map(file => path.basename(file)) };
+}
+
+test('Nothing is deleted or marked as done before the drive has what it rests on, also when an earlier try saved it', { skip: NO_FOLDERS }, t => {
+  const marks = { finish: ['info.json'], recover: [], fill: ['info.json'], stored: ['info.json'], autoTitle: ['info.json'], row: ['info.json'], event: [] };
+  const summary = { overview: [{ text: 'Ten seats.', at: 1 }], keyPoints: [], decisions: [], actionItems: [] };
+  const jobs = call => ({
+    finish: finishing(call),
+    row: {},
+    event: { event: line(30, 'me', 'late') },
+    stored: { side: 'me', lines: [line(40, 'me', 'stored')], whole: true, edgeMs: 1500, status: 'read' },
+    fill: { words: [] },
+    autoTitle: { title: 'Other', was: 'alpha', wasSource: 'time', titleRevision: 'r' },
+    link: { url: 'https://example.com/v' },
+    summary: { summary },
+    state: { name: 'summary.json', value: { status: 'ready' }, keep: 'ready' },
+    review: { options: {} },
+    recap: { text: '## Overview\n\nTheirs.' },
+  });
+  const at = setup(), call = record(A), all = jobs(call);
+  for (const [name, job] of Object.entries(all)) {
+    if (name === 'stored') fs.writeFileSync(call.file('info.json'), JSON.stringify({ ...call.read(), stored_lines: { status: 'pending' } }));
+    for (const again of ['link', 'summary', 'state', 'review', 'recap'].includes(name) ? [false, true] : [false]) {
+      const look = watched(t, call);
+      assert.ok(F.step(name, { ...call.job, ...job }), name);
+      t.mock.restoreAll();
+      assert.deepEqual([look.bad, look.waiting()], [[], marks[name] ?? []], name);
+      if (again) assert.ok(look.waits.includes(A), `${name}, a second time`);
+    }
+  }
+  // A call that a crash left, and what current.json had said about it.
+  const left = crashed(B), proof = path.join(at.data, 'left-recording.json');
+  fs.writeFileSync(proof, JSON.stringify({ calls: [{ meeting_id: B, dir: left.dir, started_at: left.read().started_at }] }));
+  const look = watched(t, left);
+  assert.equal(F.step('recover', { ...left.job, exported: { status: 'pending' }, page: true }).info.status, 'processing');
+  t.mock.restoreAll();
+  assert.deepEqual([look.bad, look.waiting(), JSON.parse(fs.readFileSync(proof, 'utf8')).calls], [[], [], []]);
+});
+
+test('Stop with a log that is not on the drive yet does not finish the call, and the next try does', t => {
+  setup();
+  const call = record(A), stop = finishing(call), real = fs.fsyncSync, log = fs.statSync(call.file('events.jsonl')).ino;
+  let broken = true;
+  t.mock.method(fs, 'fsyncSync', fd => { if (broken && fs.fstatSync(fd).ino === log) throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' }); return real(fd); });
+  assert.throws(() => F.step('finish', stop), { code: 'EBUSY', system: 'EIO' });
+  assert.equal(call.read().status, 'recording');
+  assert.ok(fs.existsSync(call.file(Gate.RECORDING)));
+  broken = false;
+  const done = F.step('finish', stop);
+  assert.deepEqual([done.info.status, done.already, done.speech.me > 0], ['processing', undefined, true]);
+});
+
+test('The first record waits for its text, its folder and the calls folder', { skip: NO_FOLDERS }, t => {
+  const at = setup(), look = watched(t, { dir: path.join(at.root, A) });
+  record(A);
+  t.mock.restoreAll();
+  assert.deepEqual([look.bad, look.waiting(), look.waits], [[], [], [A, path.basename(at.root)]]);
+});
+
+test('A drive that fails in the wait: the step has not worked, nothing is marked as done, and the next try goes on', { skip: NO_FOLDERS }, t => {
+  const at = setup(), call = record(A), real = fs.fsyncSync, stop = finishing(call);
+  let broken = true;
+  t.mock.method(fs, 'fsyncSync', fd => { if (broken && fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' }); return real(fd); });
+  const twice = (name, job, undone) => {
+    broken = true;
+    assert.throws(() => F.step(name, { ...call.job, ...job }), { code: 'EBUSY', system: 'EIO' }, name);
+    undone();
+    broken = false;
+    assert.ok(F.step(name, { ...call.job, ...job }), name);
+  };
+  twice('finish', stop, () => assert.equal(call.read().status, 'recording'));
+  twice('row', {}, () => assert.deepEqual([call.read().index_pending, at.hints()], [true, [A]]));
+  twice('link', { url: 'https://example.com/v' }, () => {});
+  twice('recap', { text: '## Overview\n\nTheirs.' }, () => {});
+  assert.equal(call.text('summary.md').match(/Theirs\./g).length, 1);
+  assert.equal(at.index().split('](' + A + ')').length, 2);
+});
+
+test('A call left behind whose record was saved, and then the wait failed: the next try still answers as the one that finished it', { skip: NO_FOLDERS }, t => {
+  setup();
+  const left = crashed(B), folder = fs.statSync(left.dir).ino, real = fs.fsyncSync;
+  let broken = true;
+  t.mock.method(fs, 'fsyncSync', fd => {
+    if (broken && fs.fstatSync(fd).ino === folder && left.read().status !== 'recording') throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' });
+    return real(fd);
+  });
+  const recover = () => F.step('recover', { ...left.job, exported: { status: 'pending' }, page: true });
+  for (const n of [1, 2]) { // the second try finds the record saved, and waits all the same
+    assert.throws(recover, { code: 'EBUSY', system: 'EIO' }, `try ${n}`);
+    assert.equal(left.read().status, 'processing');
+  }
+  broken = false;
+  assert.ok(recover().speech.me > 0);
+});

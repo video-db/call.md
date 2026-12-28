@@ -9,6 +9,7 @@
  *   hold   files, one at a time: flags[1] is the place of the held one, from 1, and flags[2] how often it is refused
  *   die    the step "dies" ends the thread
  *   trace  a file that gets a line for every operation of the disk module
+ *   counts  how often this thread waits for the drive, and how many locks it takes (live-fakes.cjs)
  * The step "addonHangs" really blocks the thread, and "addonCrash" really ends the whole process.
  */
 const fs = require('node:fs');
@@ -19,7 +20,8 @@ const { spawnSync } = require('node:child_process');
 const WAITER = `const fs = require('node:fs'), parent = process.ppid, end = Date.now() + 60000;
   setInterval(() => { if (fs.existsSync(process.argv[1]) || process.ppid !== parent || Date.now() > end) process.exit(); }, 10);`;
 
-module.exports = ({ block, slow, paced, hold, die, flags, wake, trace }) => {
+module.exports = ({ block, slow, paced, hold, die, flags, wake, trace, counts }) => {
+  if (counts) require('./live-fakes.cjs').counted(counts);
   const note = text => { if (trace) fs.writeSync(fs.openSync(trace, 'a'), text + '\n'); };
   const park = at => {
     Atomics.store(flags, 0, at);

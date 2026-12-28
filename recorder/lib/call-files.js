@@ -56,14 +56,16 @@ function answerOf(job, run) {
 }
 
 const numbers = new Map(); // call -> another number its folder got while it is the same call
-/** Runs a step on the call, under its lock. */
-function onCall(job, run, { person } = {}) {
+/** Runs a step on the call, under its lock. settled: something is deleted or marked as done once it answers. */
+function onCall(job, run, { person, settled } = {}) {
   return answerOf(job, () => Gate.withMutation(job.id, c => {
     if (c.steady && job.source && c.source !== job.source && numbers.get(job.id) !== c.source) {
       numbers.set(job.id, c.source);
       note('a call\'s folder has another number than before');
     }
-    return run(c, Info.read(path.join(c.dir, 'info.json')));
+    const answer = run(c, Info.read(path.join(c.dir, 'info.json')));
+    if (settled) Gate.settle(c);
+    return answer;
   }, { ...job, person }));
 }
 
@@ -171,16 +173,24 @@ function addEvents(c, text, events) {
   if (held === store.UNREAD) note('an event was written but could not be read back', { event: events[0].t });
 }
 
+/** Waits until the drive has all of a file. Windows asks for the right to write it. */
+function onDrive(file) {
+  const fd = fs.openSync(file, process.platform === 'win32' ? 'r+' : 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
 function transcript(info, lines, durationSec = Number(info.duration_sec) || 0) {
   return T.renderTranscriptMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec, live: false }, lines);
 }
 
-/** transcript.md and metrics.md, always both and from the same lines. False when they were kept (put). */
-function talk(c, info, log, { durationSec = Number(info.duration_sec) || 0, ended_at = info.ended_at } = {}) {
+/** transcript.md and metrics.md, always both and from the same lines. False when they were kept (put). settled: something is marked as done after them. */
+function talk(c, info, log, { durationSec = Number(info.duration_sec) || 0, ended_at = info.ended_at, settled } = {}) {
   if (!put(c, 'transcript.md', transcript(info, log.lines, durationSec), { log })) return false;
   const startedAt = Date.parse(info.started_at), endedAt = Date.parse(ended_at) || startedAt + durationSec * 1000;
   const metrics = computeMetrics(log.segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(log.events, startedAt, endedAt) });
-  return put(c, 'metrics.md', md.renderMetricsMarkdown({ title: info.title, startedAt, durationSec }, metrics), { log });
+  const written = put(c, 'metrics.md', md.renderMetricsMarkdown({ title: info.title, startedAt, durationSec }, metrics), { log });
+  if (settled) Gate.settle(c);
+  return written;
 }
 
 // ------------------------------------------------------------------ the list
@@ -232,8 +242,8 @@ function waitingRow({ id }) {
 // ------------------------------------------------------- finish and recover
 
 const begun = new Set(); // calls this launch has started to finish: a try can fail after its record was saved
-/** The files of a call that has ended, and the one record that says so. Everything is under one lock, so a crash leaves all of it to do again. */
-function finishLocked(c, info, { ended, exported, page, log }) {
+/** The files of a call that has ended, and the one record that says so. Everything is under one lock, so a crash leaves all of it to do again. settled: something is deleted once it answers. */
+function finishLocked(c, info, { ended, exported, page, log, settled }) {
   begun.add(c.id);
   const startedAt = Date.parse(info.started_at);
   const durationSec = ended.duration_sec;
@@ -244,10 +254,14 @@ function finishLocked(c, info, { ended, exported, page, log }) {
   const next = { ...info, ...ended, status: 'processing', index_pending: true };
   next.export ||= exported;
   if (page) next.page_pending ||= {};
+  // The page and the summary are made from the log, so its last lines are on the drive too, "ended" with them.
+  if (log.text !== null) onDrive(path.join(c.dir, EVENTS));
+  Gate.settle(c);
   // Written last: until the record says "processing", the next launch finishes this call from its events.
   const saved = commit(c, info, next);
   clearClaim(c, saved);
-  begun.delete(c.id);
+  if (settled) Gate.settle(c);
+  begun.delete(c.id); // when anything before this fails, the next try still answers as the one that finished the call
   return { info: saved, speech: speechOf(log.segments) };
 }
 
@@ -292,6 +306,7 @@ function recover(job) {
     c.claim = claim;
     sweepUp(c);
     if (info.status !== 'recording') {
+      Gate.settle(c);
       Claim.dropProof(c.id);
       Marks.drop(dataFolder, c.id, info, path.join(c.dir, EVENTS));
       return finishedBefore(c, info);
@@ -318,7 +333,7 @@ function recover(job) {
       addEvents(c, text, [event]);
       events.push(event);
     }
-    const done = finishLocked(c, info, { ...job, log,
+    const done = finishLocked(c, info, { ...job, log, settled: true,
       ended: { ended_at: new Date(lastTs).toISOString(), duration_sec: durationSec } });
     Claim.dropProof(c.id);
     Marks.drop(dataFolder, c.id, info, path.join(c.dir, EVENTS));
@@ -336,7 +351,7 @@ function event(job) {
     if (missing?.looks >= LOOKS && missing.ms >= EVENT_LOG_MS) refuse('The log is gone'); // a person may wait for this. The line stays owed
     const log = wholeLog(c, info, [job.event]);
     if (job.once && log.text.includes(`"t":"${job.event.t}"`)) return true;
-    if (job.event.t === 'transcript' && info.status !== 'recording') talk(c, info, log);
+    if (job.event.t === 'transcript' && info.status !== 'recording') talk(c, info, log, { settled: true });
     addEvents(c, log.text, [job.event]); // last: until the line is in the log, all of this is done again
     return true;
   });
@@ -362,7 +377,7 @@ function fill(job) {
       const now = wholeLog(c, info);
       const saved = new Set(now.events.filter(e => e?.filled).map(keyOf));
       if (!lines.every(line => saved.has(keyOf(line)))) refuse('The filled lines were not all saved');
-      talk(c, info, now);
+      talk(c, info, now, { settled: true });
     }
     return { info: commit(c, info, { ...info, transcript_head: { at: new Date().toISOString(), lines: lines.length } }), lines: lines.length,
       missed: gaps ? { lines: missed.lines.length, unplaced: missed.unplaced, why: missed.why } : null };
@@ -406,7 +421,7 @@ function stored(job) {
     }
     // Also for lines that are in the log already: an earlier version could end between the log and the files made from it.
     const now = add.length ? wholeLog(c, info, add) : log;
-    if (now.text !== null && now.events.some(e => e?.backfill)) talk(c, info, now);
+    if (now.text !== null && now.events.some(e => e?.backfill)) talk(c, info, now, { settled: true });
     if (add.length) addEvents(c, text, add); // last: until the lines are in the log, all of this is done again
     const answer = { added: had + add.length, leftOut, none };
     if (!status || none) return answer;
@@ -459,6 +474,7 @@ function autoTitle(job) {
       return false;
     }
     titled(job.title);
+    Gate.settle(c);
     // Last: until the record has the new title, all of this is done again.
     return { info: commit(c, info, { ...info, title: job.title, title_was: info.title, title_source: 'ai', title_revision: job.titleRevision }) };
   });
@@ -486,7 +502,7 @@ function state(job) {
     if (kept) return { kept };
     put(c, job.name, text);
     return true;
-  });
+  }, { settled: true });
 }
 
 /** An action item ticked, or not any more, on the call's page. */
@@ -513,7 +529,7 @@ function link(job) {
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, (duration) => `${duration}\n${line}`);
     if (next !== text) put(c, 'summary.md', next, { was: text });
     return true;
-  });
+  }, { settled: true });
 }
 
 /** The written summary, under the person's own text. { kept: true } when summary.md is theirs, { saved } when another summary was finished first. */
@@ -532,7 +548,7 @@ function summary(job) {
     }
     put(c, 'summary.md', merged, { was });
     return { hash: SUMMARY.summaryBodyHash(merged) };
-  });
+  }, { settled: true });
 }
 
 /** What the person's own assistant wrote for summary.md: the sections, under the header lines that are there now. */
@@ -544,7 +560,7 @@ function recap(job) {
       playerUrl: info.export?.player_url, recordingPending: info.export?.status !== 'ready' }).split(/^## /m)[0];
     put(c, 'summary.md', `${header.trimEnd()}\n\n${job.text.trim()}\n`, { was });
     return true;
-  });
+  }, { settled: true });
 }
 
 /** coach-review.md, from what the folder says now. Without the log the one that is there stays, and the call still opens. */
@@ -562,7 +578,7 @@ function review(job) {
     const { name, text, model } = R.reviewFile(c.dir, { ...job.options, info: job.info ?? info, read });
     const written = put(c, name, text, { log });
     return { md: path.join(P.meetingDir(null, c.id), name), title: model.title, written };
-  });
+  }, { settled: true });
 }
 
 function sweepUp(c) {

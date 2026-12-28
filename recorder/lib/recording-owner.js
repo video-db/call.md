@@ -35,8 +35,15 @@ function parse(text) {
 function begin(c, info) {
   c.claim = JSON.stringify({ owner: token(), source: c.source, id: c.id, started: info.started_at, session: info.capture_session_id });
   write(c, c.claim);
-  Info.publish(c, path.join(c.dir, 'info.json'), null, info);
+  record(c, info);
   return c.claim;
+}
+
+/** The first record. Without it no launch takes the call for one, so it waits until the drive has it, the claim and the new folder. */
+function record(c, info) {
+  Info.publish(c, path.join(c.dir, 'info.json'), null, info);
+  Gate.settle(c);
+  Gate.settle(c, c.root);
 }
 
 /**
@@ -46,15 +53,15 @@ function begin(c, info) {
  */
 function mend({ id, who, claim }, info) {
   Gate.withRepair(id, c => {
-    const record = path.join(c.dir, 'info.json'), lost = read(c) === null;
-    if (lost === absent(record)) fail();
+    const file = path.join(c.dir, 'info.json'), lost = read(c) === null;
+    if (lost === absent(file)) fail();
     if (lost) {
-      if (Gate.compare(id, who, Info.read(record)) !== 'same') fail();
+      if (Gate.compare(id, who, Info.read(file)) !== 'same') fail();
       return write(c, claim);
     }
     c.claim = claim;
     c.fresh = true; // the claim alone says whose folder it is
-    Info.publish(c, record, null, info);
+    record(c, info);
   }, who);
 }
 

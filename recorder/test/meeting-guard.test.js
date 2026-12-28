@@ -137,7 +137,7 @@ test('Windows moves never rename a file or directory with an open handle', t => 
   assert.equal(moves.some(m => m.busy), false); // Retirement errors can be deferred.
   for (const target of [file, index, a.marker]) assert.ok(moves.some(m => m.to === target));
   for (const prefix of ['.callmd-stage-', '.callmd-retired-']) {
-    assert.equal(moves.filter(m => path.basename(m.to).startsWith(prefix)).length, BESIDE ? 0 : 3);
+    assert.equal(moves.filter(m => path.basename(m.to).startsWith(prefix)).length, BESIDE ? 0 : 2); // the list goes beside its file
   }
   assert.equal(open.size, 0);
 });
@@ -415,13 +415,14 @@ test('A lock name fits the shortest limit in use, 143 characters', async () => {
   assert.ok(longest.length <= 143, String(longest.length));
 });
 
-// ---------------------------------------------- small saves on the main thread
+// ---------------------------------------------- saves beside the file
 
-/** A small save, as the main thread makes it: beside the record, without a folder of its own. */
-const small = (id, value) => G.withMutation(id, c => G.replace(c, path.join(c.dir, 'info.json'), text(id, value), undefined, false, true), who(id));
+/** A save beside the record, without a folder of its own: a small one as the main thread makes it, and one that waits for its text. */
+const beside = (id, value, soon) => G.withMutation(id, c => G.replace(c, path.join(c.dir, 'info.json'), text(id, value), undefined, false, soon), who(id));
+const SOON = { 'small save': true, 'save of the call thread': false };
 const saves = dir => fs.readdirSync(dir).filter(name => name.startsWith('.callmd-save-'));
 
-test('Only a small save goes beside the file: one before a request, a page\'s reply and the call thread\'s use a folder of their own', { skip: BESIDE }, t => {
+test('Every save goes beside the file, except one before a request and a page\'s reply: they use a folder of their own', { skip: BESIDE }, t => {
   const { a } = setup(), made = [];
   const { openSync } = fs;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
@@ -432,14 +433,14 @@ test('Only a small save goes beside the file: one before a request, a page\'s re
   });
   const kind = run => { made.length = 0; run(); return [...new Set(made)]; };
   const save = (options, caller = who(A)) => G.withMutation(A, c => G.replace(c, path.join(a.dir, 'info.json'), text(A, options), undefined, options.intent, options.soon), caller);
-  assert.deepEqual(kind(() => small(A, { x: 1 })), ['beside']);
+  assert.deepEqual(kind(() => beside(A, { x: 1 }, true)), ['beside']);
   assert.deepEqual(kind(() => save({ intent: true, soon: false })), ['own folder']);
-  assert.deepEqual(kind(() => save({ x: 2, soon: false })), ['own folder']);
+  assert.deepEqual(kind(() => save({ x: 2, soon: false })), ['beside']);
   assert.deepEqual(kind(() => save({ x: 3, soon: true }, { ...who(A), reply: true })), ['own folder']);
   assert.deepEqual(saves(a.dir), []);
 });
 
-for (const after of ['made', 'written']) test(`A small save cut off once its file is ${after}: the record is whole, and the next sweep and a Delete clear what is left`, () => {
+for (const [what, soon] of Object.entries(SOON)) for (const after of ['made', 'written']) test(`A ${what} cut off once its file is ${after}: the record is whole, and the next sweep and a Delete clear what is left`, () => {
   for (const clear of [sweep => G.withMutation(A, sweep, who(A)), sweep => G.withDelete(A, sweep)]) {
     const { a, root } = setup(), was = fs.readFileSync(path.join(a.dir, 'info.json'), 'utf8');
     const died = child(`
@@ -451,7 +452,7 @@ for (const after of ['made', 'written']) test(`A small save cut off once its fil
         if (ours) process.exit(42);
         return result;
       };
-      G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'info.json'), ${JSON.stringify(text(A, { x: 1 }))}, undefined, false, true), who['${A}']);`);
+      G.withMutation('${A}', c => G.replace(c, path.join(c.dir, 'info.json'), ${JSON.stringify(text(A, { x: 1 }))}, undefined, false, ${soon}), who['${A}']);`);
     assert.equal(died.status, 42, died.stderr);
     assert.equal(saves(a.dir).length, 1);
     assert.equal(fs.readFileSync(path.join(a.dir, 'info.json'), 'utf8'), was);
@@ -461,7 +462,7 @@ for (const after of ['made', 'written']) test(`A small save cut off once its fil
   }
 });
 
-test('A small save whose file was swapped before the move is made again, and refused when that goes on', t => {
+for (const [what, soon] of Object.entries(SOON)) test(`A ${what} whose file was swapped before the move is made again, and refused when that goes on`, t => {
   const { a } = setup(), file = path.join(a.dir, 'info.json'), was = fs.readFileSync(file, 'utf8');
   const { closeSync, openSync } = fs;
   let left = Infinity, swaps = 0, busy = false;
@@ -483,33 +484,48 @@ test('A small save whose file was swapped before the move is made again, and ref
     fs.writeFileSync(name, 'z'.repeat(size), { mode: 0o600 }); // the size says nothing
     busy = false;
   });
-  assert.throws(() => small(A, { x: 1 }), { code: 'ECALLFILE' });
+  assert.throws(() => beside(A, { x: 1 }, soon), { code: 'ECALLFILE' });
   assert.equal(swaps, 3);
   assert.equal(fs.readFileSync(file, 'utf8'), was);
   assert.deepEqual(saves(a.dir), []);
   [swaps, left] = [0, 1];
   for (const n of [1, 2, 3]) fs.unlinkSync(path.join(path.dirname(a.dir), 'first-' + n));
-  small(A, { x: 2 });
+  beside(A, { x: 2 }, soon);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).x, 2);
   assert.deepEqual(saves(a.dir), []);
 });
 
-test('The folder is swapped right before the move of a small save: the other call keeps every byte', t => {
+for (const [what, soon] of Object.entries(SOON)) for (const when of ['its text is written', 'the move']) test(`The folder is swapped right before ${when} of a ${what}: the other call keeps every byte`, t => {
   const { a, b, root } = setup(), aside = path.join(root, 'aside');
   const files = dir => fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]);
   const [first, second] = [files(a.dir), files(b.dir)];
-  const { renameSync } = fs;
+  const { openSync, renameSync } = fs;
   let swapped = false;
+  const swap = () => {
+    swapped = true;
+    renameSync(a.dir, aside);
+    renameSync(b.dir, a.dir);
+  };
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (!swapped && when !== 'the move' && path.basename(String(file)).startsWith('.callmd-save-')) swap();
+    return openSync(file, ...args);
+  });
   t.mock.method(fs, 'renameSync', (from, to) => {
-    if (!swapped && path.basename(String(from)).startsWith('.callmd-save-')) {
-      swapped = true;
-      renameSync(a.dir, aside);
-      renameSync(b.dir, a.dir);
-    }
+    if (!swapped && path.basename(String(from)).startsWith('.callmd-save-')) swap();
     return renameSync(from, to);
   });
-  assert.throws(() => small(A, { x: 1 }), { code: 'ENOENT' });
+  assert.throws(() => beside(A, { x: 1 }, soon), { code: when === 'the move' ? 'ENOENT' : 'EANOTHER' });
   assert.equal(swapped, true);
   assert.deepEqual(files(a.dir), second);
   assert.deepEqual(files(aside).filter(([name]) => !name.startsWith('.callmd-save-')), first);
+});
+
+test('One wait for a folder: a drive that has no such wait counts as done, a real error does not', { skip: BESIDE && 'folders are not waited for there' }, t => {
+  const { a } = setup();
+  let code = null;
+  const asked = t.mock.method(fs, 'fsyncSync', () => { if (code) throw Object.assign(new Error(code), { code, syscall: 'fsync' }); });
+  const settle = dir => G.withMutation(A, c => G.settle(c, dir), who(A));
+  for (code of [null, 'EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) for (const dir of [undefined, a.root]) settle(dir);
+  assert.equal(asked.mock.callCount(), 10);
+  for (code of ['EIO', 'ENOSPC', 'ENXIO', 'EDQUOT']) assert.throws(() => settle(), { code });
 });

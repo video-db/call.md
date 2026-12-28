@@ -15,14 +15,14 @@ const { fakeSdk, FakeCaptureClient, until, useMeetingsDir } = require('./helpers
 const FAST = { wsConnectMs: 500, permissionsMs: 500, listChannelsMs: 500, startMs: 500, startSilenceMs: 300, startSlowMs: 0, captureCommandMs: 200, captureStopMs: 200, captureExitMs: 50, socketCloseMs: 50,
   rtstreamWaitMs: 200, rtstreamPollMs: 10, transcriptSettleMs: 5, transcriptEndMs: 5, exportPollMs: 60_000, indexReadMs: [10], eventStopMs: [10, 20] };
 
-async function setup(t, { timing, hold, fetch, thread = true, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-live-')) } = {}) {
+async function setup(t, { timing, hold, fetch, counts, thread = true, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-live-')) } = {}) {
   dataDir = fs.realpathSync.native(dataDir);
   const root = useMeetingsDir(path.join(dataDir, 'Call.md'));
   fs.mkdirSync(root, { recursive: true });
   const flags = new Int32Array(new SharedArrayBuffer(24)), held = new Int32Array(new SharedArrayBuffer(16)), logs = [], flashes = [], notes = [];
   const log = (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) });
-  const writes = new CallWrites({ dataDir, log, test: { file: path.join(__dirname, 'thread-fakes.cjs'), hold, flags: held,
-    live: { file: thread ? path.join(__dirname, 'live-fakes.cjs') : path.join(dataDir, 'none.cjs'), root, flags } } });
+  const writes = new CallWrites({ dataDir, log, test: { file: path.join(__dirname, 'thread-fakes.cjs'), hold, counts, flags: held,
+    live: { file: thread ? path.join(__dirname, 'live-fakes.cjs') : path.join(dataDir, 'none.cjs'), root, flags, counts } } });
   await writes.start();
   const settings = path.join(dataDir, 'settings.json');
   FakeCaptureClient.reset();

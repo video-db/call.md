@@ -242,10 +242,25 @@ const numberOf = identity => identity.split(':', 2).join(':');
  */
 function arrived(file, saved) { return numberOf(privateStat(file, false)) === numberOf(saved); }
 
+/** Whether the drive says that it can't wait for a folder. Every other error is a failed wait. */
+const noFolderWait = error => ['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code);
+/** Waits until the drive has the folder's names. Where a drive can't do that for a folder, there is nothing to wait for. */
 function flush(dir) {
   if (process.platform === 'win32') return;
   const fd = fs.openSync(dir, 'r');
-  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.fsyncSync(fd); }
+  catch (error) { if (!noFolderWait(error)) throw error; }
+  finally { fs.closeSync(fd); }
+}
+/**
+ * One wait for all files that were moved into the call's folder (or the calls folder) so far. It comes before anything is
+ * deleted or marked as done because they are saved, also when an earlier try has saved them: a power cut could keep the mark
+ * and lose the file. When it fails, the step has failed, and is tried again. Not where folders have no steady numbers: such
+ * a drive may refuse it, and no folder has ever been waited for there.
+ */
+function settle(c, dir = c.dir) {
+  if (active.get(c.key) !== c) fail();
+  if (c.steady) flush(dir);
 }
 
 function move(dir, to, expected, soon) {
@@ -328,8 +343,8 @@ function sweepStages(id) {
   return whole;
 }
 
-// A temporary file beside the real one, as up to 2.2.0: on Windows, where numbers mean nothing, and for the small saves on
-// the main thread. Its name has the call's key, so whoever holds the call's gate next may remove one a crash left.
+// A temporary file beside the real one, as up to 2.2.0: for every save, except on macOS and Linux those before a request and
+// those of a reply. Its name has the call's key, so whoever holds the call's gate next may remove one a crash left.
 const plainName = c => '.callmd-save-' + c.key + '-';
 const tempName = (c, dir) => path.join(dir, plainName(c) + randomUUID());
 /**
@@ -394,7 +409,8 @@ function replace(c, ...save) {
 function replaceOnce(c, file, data, before = () => {}, intent = false, soon = false) {
   // On Windows a file keeps the rights of the folder it was made in, and an open file keeps its folder in place: so it is
   // made beside the old one, and gets the rights the call's folder gives.
-  if (process.platform === 'win32' || !c.steady || (soon && !c.who?.reply)) return replacePlainly(c, file, data, before, intent, soon);
+  const beside = () => replacePlainly(c, file, data, before, intent, soon);
+  if (process.platform === 'win32' || !c.steady || (soon && !c.who?.reply)) return beside();
   // Skip only byte-identical private Markdown.
   const view = !intent && markdownViews.has(path.basename(file)) && fingerprint(path.dirname(file)) === c.source;
   const existing = view ? stat(file) : null;
@@ -405,6 +421,9 @@ function replaceOnce(c, file, data, before = () => {}, intent = false, soon = fa
     standing(c);
     return;
   }
+  // A folder of its own waits for the drive five times. Once, for the text, is enough for what can be saved again: its place in
+  // the folder is waited for before something rests on it (settle). What a request or its reply says can't be saved again.
+  if (!intent && !c.who?.reply) return beside();
   const nonce = randomUUID();
   const temp = path.join(c.root, '.callmd-init-' + c.key + '-' + nonce);
   const dir = path.join(c.root, '.callmd-stage-' + c.key + '-' + nonce);
@@ -478,4 +497,4 @@ function updateIndexLocked(c, transform) {
 }
 
 module.exports = { GONE_MS, investigate, listHeldElsewhere, gone, look, deleted, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
-  sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, check, replace };
+  sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, check, replace, settle, noFolderWait };

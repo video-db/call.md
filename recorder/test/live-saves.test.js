@@ -9,7 +9,7 @@ const path = require('node:path');
 const store = require('../lib/store');
 const { FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { setup, events, said, settled, stick } = require('./live-fixture.cjs');
-const { slowDown, wait } = require('./live-fakes.cjs');
+const { slowDown, wait, counted } = require('./live-fakes.cjs');
 
 test('A calls folder that takes half a second for every operation holds up neither Mute nor Pause nor the Stop click', async (t) => {
   const ctx = await setup(t, { timing: { finishWaitMs: 300 } }), { rec, m, root, flags } = ctx;
@@ -89,6 +89,21 @@ test('Stop writes what still waits before the call counts as saved, and Quit doe
     assert.equal(await writes.close(5000), true, 'every thread has ended');
     assert.equal(writes.ended, true);
   }
+});
+
+test('Stop answers after one lock, and no more waits for the drive than its files need', async (t) => {
+  const counts = new Int32Array(new SharedArrayBuffer(12));
+  const { rec, m } = await setup(t, { counts });
+  for (let n = 0; n < 5; n += 1) said(rec, m, 'me', `Line ${n}.`);
+  await settled(m);
+  const undo = counted(counts); // the main thread's own
+  t.after(undo);
+  counts.fill(0);
+  assert.equal((await rec.stop('user')).saved, true);
+  const [waits, locks, over] = counts;
+  assert.equal(over, 1);
+  // One for each of the four texts, one for the log, and one for the call's folder, which Windows doesn't have.
+  assert.deepEqual({ waits, locks }, { waits: process.platform === 'win32' ? 5 : 6, locks: 1 });
 });
 
 test('A name given while info.json is held for a moment is saved, and nobody hears that it failed', async (t) => {

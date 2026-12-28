@@ -15,6 +15,29 @@ const real = { writeSync: fs.writeSync };
 const PATHS = ['openSync', 'readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync', 'statSync', 'lstatSync', 'existsSync', 'mkdirSync', 'readdirSync', 'realpathSync', 'linkSync', 'rmSync', 'accessSync', 'appendFileSync'];
 const OPEN = ['writeSync', 'readSync', 'fstatSync', 'fsyncSync', 'closeSync'];
 
+/**
+ * Counts this thread's waits for the drive in counts[0], and the locks it takes in counts[1], until a record says that its call
+ * has ended: counts[2] is 1 then, and Stop answers. The list, the summary and the page come after it. Answers how to undo it.
+ */
+function counted(counts) {
+  const { fsyncSync, writeFileSync, renameSync } = fs;
+  const add = (at) => { if (!Atomics.load(counts, 2)) Atomics.add(counts, at, 1); };
+  let own = 0;
+  fs.fsyncSync = (fd) => { own += 1; add(0); return fsyncSync(fd); };
+  fs.writeFileSync = (file, data, options) => { // its own wait may go through fsyncSync
+    const before = own, value = writeFileSync(file, data, options);
+    if (options?.flush && own === before) add(0);
+    return value;
+  };
+  fs.renameSync = (from, to) => {
+    const value = renameSync(from, to);
+    if (/^\.callmd-(lock-[0-9a-f]+|index\.lock)$/.test(path.basename(to))) add(1);
+    if (path.basename(to) === 'info.json' && JSON.parse(fs.readFileSync(to, 'utf8')).status !== 'recording') Atomics.store(counts, 2, 1);
+    return value;
+  };
+  return () => Object.assign(fs, { fsyncSync, writeFileSync, renameSync });
+}
+
 /** Answers how to undo it. */
 function slowDown(root, before) {
   const real = {}, opened = new Set();
@@ -45,7 +68,8 @@ function refuse(how, name, args) {
   if (how === 3 && name === 'renameSync' && path.basename(String(args[1])) === 'info.json') throw Object.assign(new Error('EBUSY: resource busy, rename'), { code: 'EBUSY', syscall: 'rename' });
 }
 
-module.exports = ({ root, flags }) => {
+module.exports = ({ root, flags, counts }) => {
+  if (counts) counted(counts);
   slowDown(root, (name, args) => {
     Atomics.add(flags, 2, 1);
     if (Atomics.load(flags, 3) && Atomics.load(flags, 2) >= Atomics.load(flags, 3)) Atomics.load(flags, 4) ? process.kill(process.pid, 'SIGKILL') : process.exit(1);
@@ -55,4 +79,4 @@ module.exports = ({ root, flags }) => {
   });
   return {};
 };
-Object.assign(module.exports, { slowDown, wait });
+Object.assign(module.exports, { slowDown, wait, counted });

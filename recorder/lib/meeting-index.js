@@ -48,6 +48,7 @@ function addRow(job) {
       path: job.id, duration: T.formatDuration(info.duration_sec),
     }));
     if (info.index_pending) {
+      Gate.settle(c, c.root); // the row, before the mark goes
       const { index_pending, ...rest } = info;
       Info.commit(file, rest, { base: info, context: c });
     }

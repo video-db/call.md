@@ -503,7 +503,10 @@ function createAnalytics({
 
   const loadState = () => {
     const g = gen();
-    if (!state) state = (stateFile && store.readJson(stateFile, null)) || {};
+    if (!state) {
+      const saved = stateFile ? store.readJsonHeld(stateFile) : null; // read again while held: a new ID would count one install twice
+      state = saved && saved !== store.READ_BUSY ? saved : {};
+    }
     // From another consent generation, or none: a folder an opt-out could not delete keeps no install ID past it.
     if (!state || typeof state !== 'object' || state.g !== g) state = {};
     if (!state.device_id) {

@@ -431,6 +431,7 @@ test('a failed consent save neither confirms an answer nor enables a calendar jo
     claudeDirect: { claudeHere: () => true },
   });
   const extract = (pattern) => main.match(pattern)[0];
+  vm.runInContext(`const consentShown = {};\n${extract(/function saveConsent\(agent\) \{[\s\S]*?\n\}/)}`, context);
   vm.runInContext(extract(/async function appAction\(msg\) \{[\s\S]*?\n\}/), context);
   vm.runInContext(extract(/function setMeetingsJob\(want, a\) \{[\s\S]*?\n\}/), context);
   vm.runInContext(extract(/ipcMain\.handle\('settings:invoke'[\s\S]*?\nasync function featureMessage[\s\S]*?\n\}\n/), context);

@@ -181,6 +181,36 @@ test('a folder renamed by hand is a call as well: spaces, quotes and punctuation
   assert.doesNotMatch(gone.log, left);
 });
 
+// Each [home, text, expected]: the forms a path takes in a log, whatever computer the tests run on.
+const HOMES = {
+  'Windows, plain': ['C:\\Users\\Example', 'path C:\\Users\\Example\\x', 'path ~\\x'],
+  'Windows, in JSON': ['C:\\Users\\Example', JSON.stringify({ link: 'C:\\Users\\Example\\x.lnk' }), '{"link":"~\\\\x.lnk"}'],
+  'Windows, in JSON inside JSON': ['C:\\Users\\Example', JSON.stringify({ line: JSON.stringify({ link: 'C:\\Users\\Example\\x' }) }), '{"line":"{\\"link\\":\\"~\\\\\\\\x\\"}"}'],
+  'Windows, the folder alone in JSON': ['C:\\Users\\Example', JSON.stringify({ cwd: 'C:\\Users\\Example' }), '{"cwd":"~"}'],
+  'Windows, forward slashes': ['C:\\Users\\Example', 'C:/Users/Example/x', '~/x'],
+  'Windows, a file link': ['C:\\Users\\Example', 'at file:///C:/Users/Example/x.js:1:2', 'at file:///~/x.js:1:2'],
+  'Windows, percent-encoded': ['C:\\Users\\Example Person', encodeURIComponent('C:\\Users\\Example Person\\x'), '~%5Cx'],
+  'Windows, another case': ['C:\\Users\\Example', 'c:\\users\\EXAMPLE\\x', '~\\x'],
+  'Windows, a space': ['C:\\Users\\Example Person', JSON.stringify({ a: 'C:\\Users\\Example Person\\x', b: 'file:///C:/Users/Example%20Person/x' }), '{"a":"~\\\\x","b":"file:///~/x"}'],
+  'Windows, an accent': ['C:\\Users\\Zoé', JSON.stringify({ a: 'C:\\Users\\Zoé\\x', b: 'C:\\USERS\\ZOÉ\\x', c: 'file:///C:/Users/Zo%C3%A9/x', d: 'C:\\Users\\Zoe\u0301\\x' }), '{"a":"~\\\\x","b":"~\\\\x","c":"file:///~/x","d":"~\\\\x"}'],
+  'Windows, another script': ['C:\\Users\\王小明', JSON.stringify({ a: 'C:\\Users\\王小明\\x', b: `file:///C:/Users/${encodeURI('王小明')}/x` }), '{"a":"~\\\\x","b":"file:///~/x"}'],
+  'Windows, the short name': ['C:\\Users\\Example Person', JSON.stringify({ tmp: 'C:\\Users\\EXAMPL~1\\AppData\\Local\\Temp' }), '{"tmp":"~\\\\AppData\\\\Local\\\\Temp"}'],
+  'Windows, the short name of a name with a dot': ['C:\\Users\\example.person', JSON.stringify({ tmp: 'C:\\Users\\EXAMPL~1.PER\\AppData' }), '{"tmp":"~\\\\AppData"}'],
+  'Windows, a network home': ['\\\\server\\homes\\Example', JSON.stringify({ a: '\\\\server\\homes\\Example\\x' }), '{"a":"~\\\\x"}'],
+  'Windows, a longer name': ['C:\\Users\\Ann', JSON.stringify({ a: 'C:\\Users\\Ann\\x', b: 'C:\\Users\\Anna\\x', c: 'C:\\Users\\Ann.CORP\\x', d: 'C:/Users/Ann%20B/x' }), '{"a":"~\\\\x","b":"C:\\\\Users\\\\Anna\\\\x","c":"C:\\\\Users\\\\Ann.CORP\\\\x","d":"C:/Users/Ann%20B/x"}'],
+  'macOS, a longer name': ['/Users/ann', '/Users/ann/x /Users/anna/x /Users/ann-b/x \'/Users/ann\'', '~/x /Users/anna/x /Users/ann-b/x \'~\''],
+  'macOS, a file link with an accent': ['/Users/zoé', 'file:///Users/zo%C3%A9/x and /Users/zoe\u0301/x', 'file://~/x and ~/x'],
+  'Linux, percent-encoded': ['/home/example', encodeURIComponent('/home/example/x'), '~%2Fx'],
+};
+for (const [name, [home, text, expected]] of Object.entries(HOMES)) {
+  test(`the home folder is ~: ${name}`, () => assert.equal(D.redact(text, home), expected));
+}
+
+test('without a home folder nothing is taken for one, and a plain path on this computer still is', () => {
+  for (const none of ['', '/', null]) assert.equal(D.redact('/usr/lib and C:\\x', none), '/usr/lib and C:\\x');
+  assert.equal(D.redact(JSON.stringify({ file: path.join(os.homedir(), 'x') })).includes(JSON.stringify(os.homedir()).slice(1, -1)), false);
+});
+
 test('two reports give the same call different codes, so a name can\'t be guessed and checked', () => {
   const id = P.newMeetingId('Weekly', WHEN);
   const codes = Array.from({ length: 5 }, () => codesIn(reportOf({ ids: [id], lines: [line({ meeting: id })] }).all)).map((found) => {

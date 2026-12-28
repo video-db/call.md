@@ -106,11 +106,35 @@ function callCodes(ids = []) {
   });
 }
 
+/**
+ * The home folder in every way a log writes it: with single, doubled (JSON) or forward slashes, in a file link and
+ * percent-encoded, with composed or decomposed accents; on Windows also in another case and with short names, as
+ * %TEMP% has them (EXAMPL~1). Never a part of a longer name: C:\Users\Ann is not in C:\Users\Anna.
+ */
+function homePattern(home) {
+  const share = /^[\\/]{2}/.test(home);
+  const windows = share || /^[A-Za-z]:/.test(home);
+  const parts = home.toWellFormed().split(windows ? /[\\/]+/ : /\/+/).filter(Boolean);
+  if (!parts.length) return null;
+  const slash = windows ? '(?:[\\\\/]|%5C|%2F)' : '(?:\\/|%2F)';
+  const forms = parts.map((part) => {
+    const spelled = [part, ...(windows ? [part.toLowerCase(), part.toUpperCase()] : [])].flatMap((p) => [p.normalize('NFC'), p.normalize('NFD')]);
+    const all = new Set(spelled.flatMap((p) => [p, encodeURI(p), encodeURIComponent(p)]));
+    // Only a name that doesn't fit 8.3 has a short one, and Windows alone knows which.
+    const short = windows && !/^(?:[\w-]{1,8}(?:\.[\w-]{1,3})?|[A-Za-z]:)$/.test(part) ? '|[^\\s\\\\/"\':]{1,8}~\\d+(?:\\.[^\\s\\\\/"\'.:]{1,3})?' : '';
+    return `(?:${[...all].map(literal).join('|')}${short})`;
+  });
+  const start = share ? `${slash}+` : windows ? '' : slash;
+  const end = '(?![\\p{L}\\p{N}\\p{M}_-]|\\.[\\p{L}\\p{N}]|%(?!5C|2F|2[27])[0-9A-F]{2})';
+  return new RegExp(start + forms.join(`${slash}+`) + end, windows ? 'giu' : 'gu');
+}
+
 /** Removes the names of calls, keys, tokens, signed links and email addresses; the home folder becomes ~. */
 function redact(text, home = os.homedir(), nameCalls = callCodes()) {
   let out = nameCalls(String(text)); // first: a title can look like a key to the rules below
   for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement);
-  if (home && home.length > 1) out = out.split(home).join('~');
+  const homes = home ? homePattern(home) : null;
+  if (homes) out = out.replace(homes, '~');
   return out;
 }
 

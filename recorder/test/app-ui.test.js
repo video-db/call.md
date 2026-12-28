@@ -695,6 +695,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     addEventListener: () => {},
     getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
     CallFormat: require('../ui/call-format'),
+    CallmdDeleteWords: require('../ui/delete-words'),
     CallmdInvitees: require('../lib/invitees'),
     CallmdCalendar: require('../ui/coming-up-rules'),
     CallPage: { summary: Summary, transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: Rail },
@@ -1002,6 +1003,44 @@ test('When enabled, Delete requires confirmation once, Cancel does nothing and a
   await remove();
   assert.equal(app.doc.querySelector('.delete-call'), null);
   assert.deepEqual(sent, [true, false].map(confirmed => ({ type: 'delete-call', id: 'f', confirmed })));
+});
+
+test('Delete tells why it was refused, and says nothing when it goes on', async () => {
+  const call = { id: 'f', state: 'ready', title: 'Sync' };
+  const { FAILED } = require('../ui/delete-words');
+  for (const [respond, expected] of [
+    [() => ({ ok: false, reason: 'busy', message: 'Private error' }), 'This call is still busy. Try Delete again when it’s ready.'],
+    [() => ({ ok: false, reason: 'unmatched' }), 'Couldn’t find this call’s recording in VideoDB. Nothing was deleted.'],
+    [() => ({ ok: false, reason: 'unexpected', message: 'Private error' }), FAILED],
+    [() => undefined, FAILED],
+    [() => { throw new Error('Unavailable'); }, FAILED],
+    [() => ({ ok: false, accepted: true }), null],
+    [() => ({ ok: false, pending: true }), null],
+  ]) {
+    const app = mountListApp({ deleteEnabled: true, platform: 'darwin', calls: [call] }, respond);
+    await new Promise(resolve => setImmediate(resolve));
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu .danger').click();
+    await app.doc.querySelector('.delete-call .danger').click();
+    const notice = app.byId.get('notice');
+    assert.equal(notice.hidden, expected === null);
+    if (expected) assert.equal(notice.textContent, expected);
+  }
+});
+
+test('Delete disables Rename and dismisses an existing title draft through failure', async () => {
+  const call = { id: 'p', state: 'ready', title: 'Sync' };
+  const app = mountListApp({ calls: [call] });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu button').click();
+  assert.ok(app.doc.querySelector('.rename-call'));
+  for (const deletion of ['deleting', 'page', 'media', 'local']) {
+    app.pushState({ calls: [{ ...call, deletion }] });
+    assert.equal(app.doc.querySelector('.rename-call'), null);
+    await app.doc.querySelector('.row-more').click();
+    assert.equal(app.doc.querySelector('.row-menu button').disabled, true);
+  }
 });
 
 test('a deleted row starts collapsing even when the other calls stay unchanged', async () => {

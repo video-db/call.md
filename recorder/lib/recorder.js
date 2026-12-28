@@ -8033,12 +8033,13 @@ class Recorder {
     if (this.d.getSettings().review === false) return null;
     const enough = R.coachable(speechOf(m.segments));
     // On Quit the coach could not finish before the app closes; Review last call asks it later.
-    const writeAi = enough && !quit && this.d.auth.status().signedIn;
-    if (writeAi && !this.markCoachPending(origin)) return owe();
+    const canWrite = !quit && this.d.auth.status().signedIn;
+    if (enough && canWrite && !this.markCoachPending(origin)) return owe();
     const files = this.renderReview(m.id, false, undefined, origin);
     if (!files) return owe();
     if (open) this.openReviewPage(m.id);
-    if (writeAi) this.coachReview(m.id, origin).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
+    // Too little speech so far: the lines that are still missing may bring it.
+    if (canWrite) this.coachReview(m.id, origin, { ifEnough: !enough }).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
     return { ready: enough };
   }
 
@@ -8326,8 +8327,11 @@ class Recorder {
     return this.trackWritingJob(this.summaryJobs, meetingId, work, guard);
   }
 
-  /** The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. repair: as in summarizeMeeting. */
-  coachReview(meetingId, origin = pinWriting(this, meetingId), { repair = false } = {}) {
+  /**
+   * The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. repair: as in summarizeMeeting.
+   * ifEnough: only when the call has enough speech once its missing lines are there; otherwise nothing is written.
+   */
+  coachReview(meetingId, origin = pinWriting(this, meetingId), { repair = false, ifEnough = false } = {}) {
     if (!origin?.current()) return Promise.resolve(null);
     const guard = this.writingGuard(meetingId, origin);
     if (this.reviewJobs.has(meetingId)) return this.reviewJobs.get(meetingId);
@@ -8348,11 +8352,12 @@ class Recorder {
       await this.waitForMissedLines(meetingId, guard);
       if (!await guard.waitForCapture()) return null;
       if (this.closed || this.quitting) {
-        await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+        if (!ifEnough) await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
         return null;
       }
       const info = await commit(current => current);
       if (!info) return null;
+      if (ifEnough && !R.coachable(speechOf(T.segmentsFrom(store.readJsonLines(path.join(dir, 'events.jsonl')), Date.parse(info.started_at))))) return null;
       const vdb = info && info.collection_id ? await this.client() : null;
       if (!await guard.waitForCapture()) return null;
       if (!vdb) {

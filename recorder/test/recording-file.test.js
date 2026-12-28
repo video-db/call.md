@@ -97,6 +97,11 @@ const eventsIn = (dir) => store.readJsonLines(path.join(dir, 'events.jsonl'));
 const pageOf = (dir) => renderFixture(R.buildReview(R.loadMeeting(dir)));
 const client = (n = FakeCaptureClient.instances.length) => FakeCaptureClient.instances[n - 1];
 const relays = (c) => c.calls.filter((x) => x[0] === 'command' && x[1] === 'relayRecording').map((x) => x[2]);
+/**
+ * The tokens a file took from a capture process. The app can hand one over twice, when the process asks for it just as the
+ * app looks, or after tokenEveryMs: a process that is sending already refuses the second.
+ */
+const taken = (c) => relays(c).filter((r) => FakeCaptureClient.files.some((f) => f.recordingId === r.recordingId && (f.tokens || []).includes(r.uploadToken)));
 const did = (c, what) => c.calls.some((x) => x[0] === what);
 
 /** Records a short meeting and stops it. Resolves to the meeting and its capture process. */
@@ -209,7 +214,7 @@ test('a call recorded into a file: its process is kept after Stop, gets a fresh 
   // The capture program closes the file and asks for a token.
   const before = ctx.state.tokenCalls;
   const file = c.fileReady({ durationSeconds: 61 });
-  await until(() => relays(c).length === 1, 1000, 'the token');
+  await until(() => taken(c).length === 1, 1000, 'the token');
   assert.equal(ctx.state.tokenCalls, before + 1, 'a token made for this, not the one the recording started with');
   assert.equal(relays(c)[0].recordingId, file.recordingId);
   assert.notEqual(relays(c)[0].uploadToken, c.options.sessionToken);
@@ -280,7 +285,7 @@ test('a delivered recording is done at once while its event and summary link wai
   t.after(() => ctx.rec.shutdown());
   const { m, c } = await recordAndStop(ctx);
   c.fileReady({ durationSeconds: 61 });
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   let on = true;
   const targets = ['events.jsonl', 'summary.md'].map((name) => path.join(m.dir, name));
   for (const [name, at] of [['openSync', 0], ['appendFileSync', 0], ['renameSync', 1]]) {
@@ -342,7 +347,7 @@ test("a file without a side's sound is still the recording: the page and the log
   t.after(() => ctx.rec.shutdown());
   const { m, c } = await recordAndStop(ctx);
   c.fileReady({ durationSeconds: 300, partial: true, partialReason: 'missing_audio_sources' });
-  await until(() => relays(c).length === 1, 1000, 'the token');
+  await until(() => taken(c).length === 1, 1000, 'the token');
   c.delivered({ videoId: 'm-one-side' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
   assert.equal(infoOf(m.dir).export.partial, 'missing_audio_sources');
@@ -374,7 +379,7 @@ test('the next recording waits while the file is being closed, then starts: the 
   assert.equal(FakeCaptureClient.instances.length, 1);
 
   c.fileReady({ durationSeconds: 300 });
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   c.progress(10);
   // A new call before the upload is done.
   assert.deepEqual(ctx.rec.start({ title: 'Next call' }), { ok: true, status: 'starting' });
@@ -386,12 +391,13 @@ test('the next recording waits while the file is being closed, then starts: the 
   assert.equal(infoOf(m.dir).export.status, 'pending', 'the first recording is still expected');
 
   // The new process asks for a token for the file that waits, and never gets one for the call it records.
-  await until(() => relays(next).length === 1, 1000, 'the token from the new process');
+  await until(() => taken(next).length === 1, 1000, 'the token from the new process');
   assert.equal(relays(next)[0].recordingId, FakeCaptureClient.files[0].recordingId);
   assert.equal(FakeCaptureClient.files[1].sessionId, 'cap-2');
   next.binaryManager.emit('recording-token-needed', { recordingId: FakeCaptureClient.files[1].recordingId, sessionId: 'cap-2' });
   await tick(40);
-  assert.equal(relays(next).length, 1);
+  assert.ok(relays(next).every((r) => r.recordingId === FakeCaptureClient.files[0].recordingId));
+  assert.equal(taken(next).length, 1);
   next.delivered({ sessionId: 'cap-1', videoId: 'm-first' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the first recording, delivered during the second call');
   assert.ok(!did(next, 'shutdown'), 'the process that records is never ended for it');
@@ -545,12 +551,14 @@ test('a file closed after its time was up is still delivered, with and without a
       assert.ok(did(c, 'shutdown'), 'the old process is asked to end first');
     } else c.fileReady({ durationSeconds: 300 });
     const sender = next ? client() : c;
-    await until(() => relays(sender).length === 1, 2000, 'a token for the late file');
+    await until(() => taken(sender).length === 1, 2000, 'a token for the late file');
     if (next) await until(() => ctx.rec.delivery.job('cap-1').partial, 1000, 'a look at the file');
     sender.delivered({ sessionId: 'cap-1', videoId: 'm-late' });
     await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the late recording');
     assert.equal(infoOf(m.dir).export.video_id, 'm-late');
     if (next) assert.equal(infoOf(m.dir).export.partial, 'salvaged', 'marked: its end may be missing');
+    assert.equal(taken(sender).length, 1, 'one token taken, however often it was handed over');
+    assert.deepEqual(Object.values(ctx.rec.tokensHanded('cap-1')), [1], 'and one counted: a refused one costs nothing');
     await ctx.rec.shutdown();
   }
 });
@@ -564,7 +572,7 @@ test('a file still being closed when its time was up and Call.md restarted: the 
   assert.equal(infoOf(m.dir).export.status, 'pending', 'nothing is given up');
   const again = setup({ dataDir: first.dataDir, keepCapture: true });
   again.rec.resumeExportPolls();
-  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'a token for the late file');
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'a token for the late file');
   client().delivered({ sessionId: 'cap-1', videoId: 'm-late' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the late recording');
   assert.deepEqual([infoOf(m.dir).export.video_id, infoOf(m.dir).export.partial], ['m-late', 'salvaged']);
@@ -592,7 +600,7 @@ test('a relaunch that finds a file still open: a start is offered exactly when i
   const first = setup();
   const { m, c } = await recordAndStop(first);
   c.fileReady();
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   await first.rec.shutdown();
   // The new capture process says the file is still being closed.
   Object.defineProperty(FakeCaptureClient.files[0], 'owner', { get: () => client(), configurable: true });
@@ -614,7 +622,7 @@ test('Call.md was closed before the file was delivered: the next launch starts a
   const first = setup();
   const { m, c } = await recordAndStop(first);
   c.fileReady({ durationSeconds: 1800 });
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   await first.rec.shutdown();
   assert.ok(did(c, 'shutdown'));
   assert.equal(infoOf(m.dir).export.status, 'pending', 'nothing is given up at quit');
@@ -623,7 +631,7 @@ test('Call.md was closed before the file was delivered: the next launch starts a
   FakeCaptureClient.files[0].stage = 'uploading';
   const again = setup({ dataDir: first.dataDir, keepCapture: true });
   again.rec.resumeExportPolls();
-  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender and its token');
   const sender = client();
   assert.ok(did(sender, 'init'));
   assert.ok(!did(sender, 'permission') && !did(sender, 'start'), 'it asks for no permission and records nothing');
@@ -642,7 +650,7 @@ test('at the next launch VideoDB cannot be asked about the meeting: the file is 
   const first = setup();
   const { m, c } = await recordAndStop(first);
   c.fileReady({ durationSeconds: 240 });
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   await first.rec.shutdown();
   FakeCaptureClient.files[0].stage = 'awaiting_token';
 
@@ -651,7 +659,7 @@ test('at the next launch VideoDB cannot be asked about the meeting: the file is 
   again.state.fail.getCaptureSession = Array.from({ length: 200 }, down);
   again.state.fail.clientToken = Array.from({ length: 6 }, down); // longer than a capture process that will not start is tried for
   again.rec.resumeExportPolls();
-  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 3000, 'the sender, once a token can be had');
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 3000, 'the sender, once a token can be had');
   assert.equal(infoOf(m.dir).export.status, 'pending');
   client().delivered({ sessionId: 'cap-1', videoId: 'm-offline' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
@@ -662,7 +670,7 @@ test('signed out at the next launch: no capture process is started, and the file
   const first = setup();
   const { m, c } = await recordAndStop(first);
   c.fileReady();
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   await first.rec.shutdown();
   FakeCaptureClient.files[0].stage = 'awaiting_token';
 
@@ -673,7 +681,7 @@ test('signed out at the next launch: no capture process is started, and the file
   assert.equal(infoOf(m.dir).export.status, 'pending');
   again.account.signedIn = true;
   again.rec.resumeExportPolls();
-  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender after signing in');
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender after signing in');
   await again.rec.shutdown();
 });
 
@@ -730,7 +738,7 @@ for (const later of ['in the same session', 'in the same session, with its video
       rec = setup({ dataDir: first.dataDir, keepCapture: true }).rec;
       t.after(() => rec.shutdown());
       assert.deepEqual(rec.resumeExportPolls(), [m.id]);
-      await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+      await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender and its token');
       sender = client();
       if (atQuit) assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
     } else if (later === 'with another call in its folder') {
@@ -749,7 +757,7 @@ for (const later of ['in the same session', 'in the same session, with its video
       assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
     } else {
       held.mock.restore();
-      await until(() => relays(c).length === 1, 2000, 'the token for the file');
+      await until(() => taken(c).length === 1, 2000, 'the token for the file');
       const events = eventsIn(m.dir);
       assert.deepEqual(events.filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t), ['muted', 'ended'], 'with the mark, once');
       assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
@@ -779,7 +787,7 @@ test('Call.md itself closed mid-call: the meeting is recovered, waits for its fi
   assert.deepEqual(again.rec.resumeExportPolls(), [m.id]);
   let info = infoOf(m.dir);
   assert.deepEqual([info.status, info.export.status, info.export.stage], ['processing', 'pending', 'delivering']);
-  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender and its token');
   assert.equal(again.state.exportCalls.length, 0, 'never mixed: VideoDB kept no audio of this call');
   client().delivered({ sessionId: 'cap-1', videoId: 'm-saved' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
@@ -815,7 +823,7 @@ test('a file that cannot be closed or delivered: the meeting says so plainly, ke
   const other = setup();
   const b = await recordAndStop(other);
   b.c.fileReady();
-  await until(() => relays(b.c).length === 1);
+  await until(() => taken(b.c).length === 1);
   b.c.relayFailed({ retrying: true, retryable: true });
   await until(() => infoOf(b.m.dir).export.delivery.state === 'retrying');
   assert.match(pageOf(b.m.dir), /Call\.md carries on by itself once VideoDB can be reached/);
@@ -1088,7 +1096,7 @@ test('Quit waits for a usable link after processing completes, including across 
   assert.equal(infoOf(m.dir).export.video_id, 'm-file-1');
   menu.advance();
   assert.deepEqual(menu.exits, []);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
   await ctx.rec.shutdown();
   const again = setup({ dataDir: ctx.dataDir, keepCapture: true });
   t.after(() => again.rec.shutdown());
@@ -1561,7 +1569,7 @@ test('the file arrives while the meeting is still being saved: it is taken in ri
   await until(() => did(c, 'stop'), SLOW_MS, 'the capture to stop');
   await until(() => ctx.rec.delivery.job('cap-1'), SLOW_MS, 'the process to be kept');
   c.fileReady({ durationSeconds: 30 });
-  await until(() => relays(c).length === 1, SLOW_MS, 'the token');
+  await until(() => taken(c).length === 1, SLOW_MS, 'the token');
   c.delivered({ videoId: 'm-fast' });
   await stopping;
   await until(() => infoOf(m.dir).export.status === 'ready', SLOW_MS, 'the recording');
@@ -1586,7 +1594,7 @@ test('the capture started again during the call: two files for one meeting, and 
   FakeCaptureClient.files[0].durationSeconds = 1200;
   await ctx.rec.stop('user');
   second.fileReady({ durationSeconds: 200 });
-  await until(() => relays(second).length === 1, 1000, 'one token');
+  await until(() => taken(second).length === 1, 1000, 'one token');
   assert.equal(relays(second)[0].recordingId, FakeCaptureClient.files[0].recordingId);
   second.delivered({ sessionId: 'cap-1', videoId: 'm-long' });
   // delivered() marks the newest file; the one that was sent is the first.
@@ -1615,7 +1623,7 @@ test('once, videos named by an earlier version get their date; a name the person
   const ctx = setup();
   const { m, c } = await recordAndStop(ctx);
   c.fileReady();
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   c.delivered({ videoId: 'm-file-1' });
   await until(() => infoOf(m.dir).label, 1000, 'the label');
   // As 2.0.8 left it: named "Pricing call", no version.
@@ -1734,7 +1742,7 @@ test('Quit waits for the durable ready page step, not later summary or coach upd
   assert.match(infoOf(m.dir).page_step, /^ready:/);
   assert.deepEqual(menu.exits, ['quit']);
   assert.equal(menu.notices.length, 1);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
 });
 
 for (const limited of [false, true]) {
@@ -1786,7 +1794,7 @@ for (const limited of [false, true]) {
       assert.equal(menu.notices.length, 1);
     }
     assert.deepEqual(ctx.requests.map(r => r.method), limited ? ['POST', 'PATCH', 'PATCH'] : ['POST', 'PATCH']);
-    assert.equal(relays(c).length, 1);
+    assert.equal(taken(c).length, 1);
   });
 }
 
@@ -1958,7 +1966,7 @@ test('console settings cannot finish a recording or become its page playback lin
   await until(() => menu.exits.length);
   assertPlayable(m.dir, supportedPlayer);
   assert.ok(ctx.requests.every(r => !r.html.includes('href="https://console.videodb.io/settings"')));
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
 });
 
 for (const delayed of [false, true]) {
@@ -2084,7 +2092,7 @@ test('a player-only page holds Quit until the shared renderer provides playback'
   await until(() => menu.exits.length);
   assert.match(ctx.requests[1].html, /data-player="listen"/);
   assert.match(infoOf(m.dir).page_step, /^ready:/);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
 });
 
 test('Quit after local readiness waits through a rate limit and updates the same page', async t => {
@@ -2506,7 +2514,7 @@ test('a temporary meeting read failure at delivery preserves the result and the 
   await until(() => menu.exits.length);
   assert.equal(failures(), 2);
   assert.equal(verified, true);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
   assert.match(infoOf(m.dir).page_step, /^ready:/);
 });
@@ -3534,7 +3542,7 @@ test('opening and closing the picker at 80% leaves the same sender running throu
   assert.equal(rec.delivery.sender(), c);
   assert.equal(did(c, 'shutdown'), false);
   assert.equal(FakeCaptureClient.instances.length, 2);
-  assert.equal(relays(c).length, 1);
+  assert.equal(taken(c).length, 1);
   c.delivered();
   assert.equal(infoOf(m.dir).export.status, 'ready');
 });
@@ -5821,7 +5829,7 @@ test('transient labelVideo and transcript-rename failures retry automatically wi
   };
 
   c.fileReady();
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   c.delivered({ videoId: 'm-file-retry' });
   const { videoName } = require('../lib/recorder');
   await until(() => infoOf(m.dir).label?.named === true && infoOf(m.dir).label.name === videoName(infoOf(m.dir)), 2000, 'retried initial label');
@@ -5867,7 +5875,7 @@ test('a saved uploaded flag is restored onto the live job on relaunch before an 
   const first = setup();
   const { m, c } = await recordAndStop(first);
   c.fileReady({ durationSeconds: 600 });
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   // Save uploaded:true as happens when VideoDB already received the file before quit.
   const infoPath = path.join(m.dir, 'info.json');
   const beforeQuit = infoOf(m.dir);
@@ -5879,7 +5887,7 @@ test('a saved uploaded flag is restored onto the live job on relaunch before an 
   const again = setup({ dataDir: first.dataDir, keepCapture: true });
   again.rec.resumeExportPolls();
   assert.equal(again.rec.delivery.job('cap-1')?.uploaded, true, 'saved uploaded flag restored before any listing');
-  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender and its token');
   const sender = client();
   sender.binaryManager.emit('processing-progress', { sessionId: 'cap-1', recordingId: FakeCaptureClient.files[0].recordingId, percent: 92, etaSeconds: 25 });
   await tick(40);
@@ -5901,7 +5909,7 @@ test('progress from 42 to 44 updates menu, list row and call page together', asy
   const ctx = setup();
   const { m, c } = await recordAndStop(ctx);
   c.fileReady({ durationSeconds: 600 });
-  await until(() => relays(c).length === 1);
+  await until(() => taken(c).length === 1);
   c.progress(42);
   await until(() => ctx.rec.snapshot().sending?.percent === 42);
   assert.equal((await appData.listCalls(ctx.dataDir)).find((r) => r.id === m.id).percent, 42);

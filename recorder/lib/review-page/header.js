@@ -88,8 +88,12 @@ function copyLinkButton(model) {
   return `<span class="copy-wrap"><button class="btn btn-ask top-open" type="button" data-copy="${esc(link)}" aria-describedby="copy-tip">${ICONS.link}${ICONS.copied}<span class="lbl-copy">Copy recording link</span><span class="lbl-done" aria-hidden="true">Copied</span></button><span class="tip tip-r copy-tip" id="copy-tip" role="tooltip">Anyone with this link can play the recording</span></span><span class="sr-only" id="link-copy-status" role="status"></span>`;
 }
 
-/** What a recording that isn't whole lacks: a side's sound, or else its end. */
-const partialNote = (recording) => (recording.partial ? recording.missingSound || 'It stopped early, so the end of the call may be missing.' : '');
+/** What a recording that isn't whole lacks: a part of the call, a side's sound, or else its end. */
+const partialNote = (recording) => {
+  if (!recording.partial) return '';
+  const lacks = [recording.partMissing && "Part of this call is missing from the recording.", recording.missingSound].filter(Boolean);
+  return lacks.join(' ') || 'It stopped early, so the end of the call may be missing.';
+};
 
 function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
   let action = '';

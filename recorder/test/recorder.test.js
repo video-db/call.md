@@ -9,6 +9,7 @@ const path = require('path');
 
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
+const { CallWrites } = require('../lib/call-writes');
 const { BILLING_URL } = require('../lib/credits');
 const { CAPTURE_UP_NOTICE } = require('../lib/mix');
 const P = require('../lib/paths');
@@ -17,7 +18,7 @@ const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { parseIndex, updateIndex } = require('../lib/export-md');
-const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const { holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -54,7 +55,7 @@ const FAST = {
 };
 
 /** A recorder on a throwaway data folder; its meetings folder is <data>/Call.md (a second setup on the same data folder shares it). */
-function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwin', arch = 'arm64', fetchImpl, timing, signIn, dataDir: reuse, meetingWatch = false } = {}) {
+function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwin', arch = 'arm64', fetchImpl, timing, signIn, dataDir: reuse, meetingWatch = false, callWrites } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rec-'));
   const meetingsDir = useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settingsFile = path.join(dataDir, 'settings.json');
@@ -85,6 +86,7 @@ function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwi
   FakeCaptureClient.reset();
   const rec = new Recorder({
     dataDir,
+    callWrites,
     sdk,
     CaptureClient: FakeCaptureClient,
     auth,
@@ -1730,11 +1732,11 @@ test('a capture that stops answering times out, so pause cannot hang, and a seco
 
 // Every write of an event fails with this error (all of them, or the ones that match) until the returned release() is called.
 function holdEvents(t, code, match = /./) {
-  const real = fs.appendFileSync;
-  const held = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
-    if (String(file).endsWith('events.jsonl') && match.test(String(data))) throw Object.assign(new Error('held'), { code, syscall: 'open' });
-    return real(file, data, ...rest);
-  });
+  const calls = process.env.CALL_MD_MEETINGS_DIR; // of this test, with its one call
+  const held = holdLog(t, () => {
+    const ids = fs.readdirSync(calls).filter((name) => P.isMeetingId(name));
+    return ids.length === 1 ? path.join(calls, ids[0]) : null;
+  }, { code, match });
   return () => held.mock.restore();
 }
 const marksOf = (m) => eventsOf(m).filter((e) => ['paused', 'resumed', 'muted'].includes(e.t));
@@ -1791,6 +1793,92 @@ test('mute and pause tell the capture before they write any file', async (t) => 
     assert.deepEqual(early, [], what);
     await ctx.rec.shutdown();
   }
+});
+
+test("Mute, Pause and Stop reach the capture before any write of Call.md's own, however it writes", async (t) => {
+  for (const [press, command] of [[(rec) => rec.setMuted('me', true), 'pause'], [(rec) => rec.pause(), 'pause'], [(rec) => rec.stop('user'), 'stop']]) {
+    const ctx = setup();
+    const m = await started(ctx);
+    say(m, 'them', 'The budget plan is ready.', 1, 2);
+    await tick(20);
+    const asked = () => FakeCaptureClient.instances[0].calls.some((c) => c[0] === command);
+    const early = [];
+    let later = 0;
+    const writes = { openSync: ([, flags = 'r']) => flags !== 'r', mkdirSync: () => true, renameSync: () => true, writeFileSync: () => true, writeSync: () => true, appendFileSync: () => true, unlinkSync: () => true, rmdirSync: () => true, rmSync: () => true };
+    const mocks = Object.entries(writes).map(([name, counts]) => {
+      const real = fs[name];
+      return t.mock.method(fs, name, (...args) => {
+        if (!counts(args)) return real(...args);
+        if (asked()) later++;
+        else early.push(`${name} ${path.basename(String(args[0]))}`);
+        return real(...args);
+      });
+    });
+    await press(ctx.rec);
+    for (const mock of mocks) mock.mock.restore();
+    assert.ok(asked());
+    assert.deepEqual(early, [], `before ${command}`);
+    assert.ok(later > 0, 'the writes were seen');
+    await ctx.rec.shutdown();
+  }
+});
+
+test('The live transcript stays as it is while the log is held or gone, and catches up after', async (t) => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const log = path.join(m.dir, 'events.jsonl');
+  const text = () => fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8');
+  say(m, 'me', 'The first line.', 1, 2);
+  await tick(20);
+  await ctx.rec.tick(Date.now());
+  const before = text();
+  assert.match(before, /The first line/);
+  say(m, 'them', 'The second line.', 4, 2);
+  await tick(20);
+  const read = fs.readFileSync;
+  const held = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === log) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+    return read(file, ...args);
+  });
+  await ctx.rec.tick(Date.now());
+  assert.equal(text(), before, 'held');
+  held.mock.restore();
+  fs.renameSync(log, `${log}.away`);
+  await ctx.rec.tick(Date.now());
+  assert.equal(text(), before, 'gone');
+  fs.renameSync(`${log}.away`, log);
+  await ctx.rec.tick(Date.now());
+  assert.match(text(), /The first line[^]*The second line/);
+  await ctx.rec.shutdown();
+});
+
+test('Stop and Quit leave in time while a disk operation never returns, and nothing says that the call was saved', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rec-')), wake = path.join(dataDir, 'wake');
+  const flags = new Int32Array(new SharedArrayBuffer(4));
+  const writes = new CallWrites({ dataDir, timing: { checkMs: 20, stuckChecks: 8, clearMs: 20 },
+    test: { file: path.join(__dirname, 'thread-fakes.cjs'), flags, wake, block: 'metrics.md' } });
+  const ctx = setup({ dataDir, callWrites: writes, timing: { finishWaitMs: 50 } });
+  t.after(async () => { fs.writeFileSync(wake, ''); await writes.close(5000); });
+  await writes.start();
+  assert.equal(writes.mode, 'thread');
+  const m = await started(ctx);
+  const file = path.join(m.dir, 'info.json');
+  const stopping = performance.now();
+  const stopped = await ctx.rec.stop('user');
+  assert.ok(performance.now() - stopping < 2000);
+  assert.equal(stopped.saved, false);
+  assert.equal(ctx.rec.status, 'idle', 'Record works again');
+  await until(() => writes.stuckCalls().length, 3000, 'given up');
+  assert.deepEqual(ctx.rec.stuckCalls(), [m.id], 'an update waits for it');
+  assert.ok(!ctx.rec.notReady().includes(m.id), 'waiting for it would never end');
+  await until(() => flashed(ctx, /could not be saved/).length, 1000, 'the person is told');
+  const quitting = performance.now();
+  await ctx.rec.shutdown({ deadline: quitting + 4000 });
+  assert.ok(performance.now() - quitting < 4500);
+  assert.equal(writes.ended, false, 'the app then ends its own process');
+  assert.deepEqual(ctx.rec.stuckCalls(), [m.id], 'still, when the update is about to go in');
+  assert.equal(store.readJson(file).status, 'recording', 'so the next launch finishes it');
+  assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1);
 });
 
 test('a recording started with the microphone off mutes it while the mark cannot be written', async (t) => {
@@ -1854,12 +1942,7 @@ test('marks that cannot be written even at Stop leave a warning, and nothing is 
 test('a mark after a line that was cut short by a full disk is still read', async (t) => {
   const ctx = setup({ timing: { eventRetryMs: 20 } });
   const m = await started(ctx);
-  const real = fs.appendFileSync;
-  const cut = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
-    if (!String(file).endsWith('events.jsonl')) return real(file, data, ...rest);
-    if (cut.mock.callCount() === 0) real(file, String(data).slice(0, 12), ...rest);
-    throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'write' });
-  });
+  const cut = holdLog(t, () => m.dir, { code: 'ENOSPC', cut: 12 });
   await ctx.rec.setMuted('me', true);
   cut.mock.restore();
   await until(() => marksOf(m).length === 1, 1000, 'the mark');

@@ -56,6 +56,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const { pageBinding, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
+const Gate = require('../recorder/lib/meeting-guard.js');
 const { quoteTitle, quoteText } = require('../recorder/lib/ask.js');
 const { mutedNote } = require('../recorder/lib/export-md.js');
 
@@ -263,6 +264,18 @@ function pickMeeting(query) {
 }
 
 /** The newest meeting that is not being recorded right now. */
+/** Leaves word for the next launch in the call's record. False while the call is held by another program. */
+async function markPage(id, file, info, page_pending) {
+  await Gate.investigate(id);
+  try {
+    store.writeJson(file, { ...info, page_pending }, undefined, { writer: 'page', strict: true, base: info });
+    return true;
+  } catch (error) {
+    if (store.TRANSIENT_IO.has(error.code)) return false;
+    throw error;
+  }
+}
+
 function latestFinished() {
   const cur = currentMeeting();
   return paths.listMeetingIds(dataDir).find((id) => !(cur && cur.meeting_id === id)) || null;
@@ -712,13 +725,17 @@ const commands = {
       if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
       if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
       if (link.conflict) {
-        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        if (!link.superseded && !link.invalid && !info.page_pending?.conflict && !(await markPage(id, file, info, { ...info.page_pending, conflict: true }))) {
+          return fail('Processing…', { meeting_id: id, opened: false });
+        }
         return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
       }
       const { url } = link;
       if (url && readOnlyPage(info)) return print(url, { ok: true, meeting_id: id, url, opened: false, skipped: true });
       if (refresh && !url && !info?.page_pending) return print('That meeting has no review page, so there was nothing to update.', { ok: true, skipped: true, meeting_id: id });
-      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.writeJson(file, { ...info, page_pending: {} });
+      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending && !(await markPage(id, file, info, {}))) {
+        return fail('Processing…', { meeting_id: id, opened: false });
+      }
       const message = info?.page_removed ? "This call's page is taken down" : 'The page will update when Call.md opens again.';
       return print([url, message].filter(Boolean).join('\n'), { ok: true, meeting_id: id, url, opened: false, message });
     }

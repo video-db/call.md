@@ -25,7 +25,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { trayMenu, sendingLine, flatItems } = require('../lib/menus');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const FAST = {
@@ -671,11 +671,7 @@ for (const later of ['in the same session', 'in the same session, with its video
     await tick(30);
     const m = first.rec.m;
     const c = client();
-    const append = fs.appendFileSync;
-    const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
-      if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
-      return append(file, ...rest);
-    });
+    const held = holdLog(t, () => m.dir);
     await first.rec.setMuted('me', true);
     await tick(1100);
     const began = performance.now();
@@ -5300,6 +5296,44 @@ for (const method of ['POST', 'PATCH', 'DELETE']) {
     if (method === 'POST') assert.equal(info.shared_page.id, 'accepted');
     if (method === 'PATCH') assert.equal(info.page_pending.retryAt, stage.ack.retryAt);
     assert.deepEqual(requests, [method]);
+  });
+}
+
+// Every read of the call's record is refused, by whatever path, from the moment the reply arrives until Call.md has closed.
+for (const method of ['POST', 'PATCH', 'DELETE']) {
+  test(`a ${method} reply that arrives while the call's record is held through Quit is kept, and the next launch has one right page`, async t => {
+    const { ctx, rec, file, id, requests, remove, reply } = await removalFixture(t, method === 'POST' ? 'initial' : 'live');
+    rec.pages.fetch = async (_, init) => { requests.push(init.method); return reply.promise; };
+    const action = method === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    let held = true, refused = 0;
+    for (const name of ['readFileSync', 'openSync']) {
+      const real = fs[name];
+      t.mock.method(fs, name, (at, ...args) => {
+        if (held && typeof at === 'string' && path.basename(at) === 'info.json' && path.basename(path.dirname(at)) === id) {
+          refused++;
+          throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+        }
+        return real(at, ...args);
+      });
+    }
+    reply.resolve(method === 'POST' ? Response.json({ id: 'accepted' }) : Response.json({}));
+    await until(() => pageStages(file).length, 2000, 'the reply is on disk while the record is held');
+    await rec.shutdown({ deadline: performance.now() + 130 });
+    await action;
+    assert.ok(refused > 1);
+    held = false;
+    const [stage, ...more] = pageStages(file);
+    assert.equal(stage.ack.method, method);
+    assert.deepEqual(more, []);
+    if (method === 'POST') assert.equal(eventsIn(path.dirname(file)).filter(e => e.t === 'page_created').length, 1, 'for older versions too');
+    const next = reopenPages(t, ctx);
+    const { url, status } = next.pages.state(id);
+    if (method === 'DELETE') assert.deepEqual([url, status], [undefined, 'removed']);
+    else assert.match(url, method === 'POST' ? /\/accepted$/ : /\/one$/);
+    await tick(50);
+    assert.deepEqual(requests, [method], 'never sent twice');
+    assert.deepEqual(pageStages(file), []);
   });
 }
 

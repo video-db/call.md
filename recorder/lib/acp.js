@@ -145,6 +145,8 @@ function serverHeaders(text) {
  */
 const folderMode = (profile) => `permission-profile:${profile}`;
 const FOLDER_SESSION = Object.freeze({ features: Object.freeze({ hooks: false, memories: false }), skills: Object.freeze({ include_instructions: false }) });
+// What Codex's commands see of the environment. inherit="core" alone lets through what the person's config sets itself.
+const BASIC_ENV = Object.freeze(['PATH', 'HOME', 'SHELL', 'USER', 'LOGNAME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_*']);
 const VAR_TMP = Object.freeze({ darwin: '/private/var/tmp', linux: '/var/tmp' });
 function folderOnlyArgs(file, profile, { servers = [], platform = process.platform, realpath = fs.realpathSync } = {}) {
   let own = file;
@@ -169,6 +171,7 @@ function folderOnlyArgs(file, profile, { servers = [], platform = process.platfo
     'developer_instructions=""',
     'project_doc_max_bytes=0',
     'shell_environment_policy.inherit="core"',
+    `shell_environment_policy.include_only=${JSON.stringify(BASIC_ENV)}`,
   ].flatMap((setting) => ['-c', setting]);
 }
 

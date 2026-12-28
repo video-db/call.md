@@ -268,6 +268,7 @@ test('Codex starts limited to reading its working folder: nothing else of the pe
     'developer_instructions=""',
     'project_doc_max_bytes=0',
     'shell_environment_policy.inherit="core"',
+    'shell_environment_policy.include_only=["PATH","HOME","SHELL","USER","LOGNAME","TMPDIR","TEMP","TMP","LANG","LC_*"]',
   ], 'only the folder and Codex\'s own file are readable, nothing is writable, and nothing else of the person\'s runs or goes along');
   assert.ok(acp.folderOnlyArgs('/no/such/codex', 'callmd-x').some((a) => a.includes('"/no/such/codex"="read"')));
 });

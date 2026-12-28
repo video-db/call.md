@@ -8,6 +8,7 @@ const UI = require('../ui/app');
 const Summary = require('../ui/call-summary');
 const Rail = require('../ui/call-rail');
 const { buildReview } = require('../lib/review');
+const MIX = require('../lib/mix');
 
 test('calls sort by real start time and search title, people and app without mutating input', () => {
   const calls = [{ id: 'b', title: 'Older', startedAt: 1000, people: ['Ana'] }, { id: 'c', title: 'Newest', startedAt: 3000, app: 'Zoom' }, { id: 'a', title: 'Middle', startedAt: 2000, people: [{ label: 'Bo' }] }];
@@ -181,6 +182,51 @@ for (const [name, changes, win, other, sec = 100] of [
     }
   });
 }
+
+// The recorder stopped at 30 s and ran again at 32 s: each run left a file, and one of them is the recording.
+const part = "Part of this call isn't in the recording.";
+const [first, second] = ['live-1', 'live-2'];
+for (const [name, { sent = second, changes = [], partial, win = part, other = win, source = 'file', names = true, crash = true }] of [
+  ['the part after it was sent', {}],
+  ['the part before it was sent, and that one stopped early', { sent: first, partial: 'interrupted' }],
+  ['the sent part has no sound of a side', { partial: 'missing_audio_sources', win: `${part} ${mic}`, other: `${part} ${side}` }],
+  ['that side was muted throughout the sent part only', { partial: 'missing_audio_sources', changes: [[31, 'me', true]] }],
+  ['the picture stopped too', { partial: 'video_dropout', win: `${part} ${dropout}` }],
+  ['nothing was recorded before it: muted', { changes: [[0.1, 'me', true], [0.1, 'them', true], [33, 'me', false]], win: null }],
+  ['nothing was recorded before it: paused', { changes: [[0.1, 'paused'], [33, 'resumed']], win: null }],
+  ['nothing was recorded before it, but that part was sent', { sent: first, changes: [[0.1, 'paused'], [33, 'resumed']] }],
+  ['only a window was recorded before it, with both sides muted', { changes: [[0.1, 'me', true], [0.1, 'them', true], [0.2, 'window'], [33, 'me', false]] }],
+  ['one second of it was before', { changes: [[1, 'paused'], [33, 'resumed']], win: null }],
+  ['a call from an earlier version', { sent: undefined, names: false }],
+  ['a call from an earlier version, nothing recorded before it', { names: false, changes: [[0.1, 'paused'], [33, 'resumed']], win: null }],
+  ['a recording made from the streams has both parts', { source: 'mix', win: null }],
+  ['no crash', { crash: false, win: null }],
+]) {
+  test(`a recorder that stopped during the call, ${name}: ${win ? 'says that a part is missing' : 'says nothing'}`, () => {
+    const start = Date.parse('2026-10-30T10:00:00Z');
+    const notice = (sec, message, recording) => ({ ts: start + sec * 1000, t: 'notice', message, ...(names ? { recording } : {}) });
+    const events = [
+      { t: 'started', ts: start },
+      ...changes.map(([sec, what, muted]) => ({ ts: start + sec * 1000, ...(muted === undefined ? { t: what, ...(what === 'window' ? { state: 'on' } : {}) } : { t: 'muted', src: what, muted }) })),
+      ...(crash ? [notice(30, MIX.CAPTURE_DOWN_NOTICE, first), notice(32, MIX.CAPTURE_UP_NOTICE, second)] : []),
+      { t: 'ended', ts: start + 100000 },
+    ].sort((a, b) => a.ts - b.ts);
+    for (const [platform, expected] of [['win32', win], ['darwin', other], ['linux', other]]) {
+      const model = buildReview({ events, info: {
+        started_at: new Date(start).toISOString(), ended_at: new Date(start + 100000).toISOString(), screen: { recorded: true },
+        export: { status: 'ready', source, player_url: 'https://player.videodb.io/watch?v=example', ...(partial ? { partial } : {}), ...(names ? { recording_id: sent } : {}) },
+      } }, { claudeApp: false, platform });
+      assert.deepEqual(playerNotes(model, platform), expected ? [expected] : [], platform);
+    }
+  });
+}
+
+test('a recording that failed as a whole says that, not that a part is missing', () => {
+  const start = Date.parse('2026-10-30T10:00:00Z');
+  const events = [{ t: 'started', ts: start }, { t: 'notice', ts: start + 30000, message: MIX.CAPTURE_DOWN_NOTICE }, { t: 'notice', ts: start + 32000, message: MIX.CAPTURE_UP_NOTICE }, { t: 'ended', ts: start + 100000 }];
+  const model = buildReview({ events, info: { started_at: new Date(start).toISOString(), ended_at: new Date(start + 100000).toISOString(), export: { status: 'failed', reason: 'delivery_failed', source: 'file' } } }, { claudeApp: false });
+  assert.deepEqual([model.recording.status, model.recording.partial, model.recording.partMissing], ['failed', undefined, undefined]);
+});
 
 test('a microphone muted or left out, with the other side recorded: no note', () => {
   const start = Date.parse('2026-10-30T10:00:00Z');

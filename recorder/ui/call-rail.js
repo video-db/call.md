@@ -63,12 +63,13 @@
 
   function partialWarning({ recording, video }) {
     if (!recording?.partial) return null;
-    if (recording.missingSound) return recording.missingSound;
-    // A general writer failure can also cut off the audio.
-    if (video && recording.partialReason === 'video_dropout') {
-      return 'The video stopped partway. The audio runs to the end.';
-    }
-    return 'The recording ended early. The end of this call may be missing.';
+    const lacks = [
+      recording.partMissing && "Part of this call isn't in the recording.",
+      recording.missingSound,
+      // A general writer failure can also cut off the audio.
+      video && recording.partialReason === 'video_dropout' && 'The video stopped partway. The audio runs to the end.',
+    ].filter(Boolean);
+    return lacks.join(' ') || 'The recording ended early. The end of this call may be missing.';
   }
 
   /** What the player slot shows when there is no embedded player frame: media progress, media failure, external ready link, or no recording. */

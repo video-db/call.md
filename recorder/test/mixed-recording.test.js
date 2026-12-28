@@ -669,6 +669,33 @@ test('VideoDB not reachable, or out of credits: asked again, and not counted as 
   await ctx.rec.shutdown();
 });
 
+test("a free account may not have the file: asked once, given up at VideoDB's answer, and nobody is told of credit", async () => {
+  const refused = Object.assign(httpError(403, 'Downloading and exporting is available once you add credits (from $5)'), { code: 'feature_requires_pro' });
+  refused.response.data = { ...refused.response.data, error_code: 'feature_requires_pro', data: { feature: 'download' } };
+  const ctx = setup({ sdkOverrides: { ...BOTH_READY, downloadStarts: [refused] } });
+  const mt = await mixed(ctx);
+  await until(() => saveOf(mt).status, 2000, 'the save to end');
+  await tick(60);
+  assert.deepEqual([saveOf(mt).status, saveOf(mt).reason, ctx.state.downloads.length, ctx.state.uploads.length], ['failed', 'failed', 1, 0]);
+  assert.deepEqual([infoOf(mt.dir).export.status, infoOf(mt.dir).export.player_url], ['ready', 'https://console.videodb.io/player?url=mix-1']);
+  assert.ok(!ctx.notes.some((n) => /credit/i.test(n.body)));
+  assert.equal(ctx.rec.account, null, 'recording is not blocked');
+  await ctx.rec.shutdown();
+});
+
+test("a plan's limit that refuses a step is in the log, once for each kind", async () => {
+  const ctx = setup();
+  const refused = (code, data) => Object.assign(new Error('Add credits'), { code, data: { error_code: code, message: 'Add credits', data } });
+  for (let n = 0; n < 3; n += 1) {
+    assert.equal(ctx.rec.guardCredit(refused('usage_limit_reached', { action: 'clip_edit', limit: 5 })), true);
+    assert.equal(ctx.rec.guardCredit(refused('feature_requires_pro', { feature: 'download' })), true);
+    assert.equal(ctx.rec.guardCredit(refused('feature_requires_pro', { feature: 'Words of a call' })), true);
+  }
+  const said = ctx.logs.filter((l) => /plan's limit/.test(l.msg)).map((l) => [l.action, l.limit]);
+  assert.deepEqual(said, [['clip_edit', 5], ['download', null], [null, null]]);
+  await ctx.rec.shutdown();
+});
+
 test('saving is followed for a limited time, then given up (VID-11)', async () => {
   const ctx = setup({ sdkOverrides: { ...BOTH_READY, downloadResult: 'processing' }, timing: { saveVideoWaitMs: 60 } });
   const mt = await mixed(ctx);

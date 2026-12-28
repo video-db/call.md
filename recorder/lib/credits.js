@@ -49,6 +49,22 @@ function asModelRefusal(error) {
   return MODEL_PATTERN.test(apiDetail(error)) ? { free: false, minTopup: null } : null;
 }
 
+/** VideoDB's two sentences for a text its model didn't write. They come without a code or a status, and nothing is charged. */
+const UNWRITTEN = new Map([['Failed to generate text response', 'empty answer'], ['Failed to generate text.', 'broke off']]);
+
+/**
+ * Why VideoDB wrote no text: { cause, again }. cause is for the log and never holds VideoDB's sentence: its code when it
+ * gave one, else a word from a fixed list. again: the same request may well work a moment later.
+ */
+function textFailure(error) {
+  const { code, body } = answerOf(error);
+  if (code) return { cause: /^[a-z0-9_]{1,40}$/.test(code) ? code : 'other', again: code === 'operation_failed' };
+  if (/TimeoutError$/.test(error?.constructor?.name)) return { cause: 'timeout', again: false };
+  if (/^(?:VideoDB Error: )?Request failed: /.test(error?.message)) return { cause: 'offline', again: false };
+  const unwritten = body.success === false && !(error.status ?? httpStatus(error)) && UNWRITTEN.get(body.message);
+  return unwritten ? { cause: unwritten, again: true } : { cause: 'other', again: false };
+}
+
 const LIMIT_PATTERN = /free plan (?:includes|allows) (\d+) (recordings)\b/i;
 
 /**
@@ -64,6 +80,12 @@ function asPlanLimit(error) {
     return { action: body.data?.action ?? (said ? 'capture_session' : null), limit: Number.isInteger(limit) && limit > 0 ? limit : null };
   }
   return code === 'feature_requires_pro' && !asModelRefusal(error) ? { action: null, limit: null } : null;
+}
+
+/** VideoDB's name for the feature a free account may not use, for the log. Or null. */
+function paidFeature(error) {
+  const feature = answerOf(error).body.data?.feature;
+  return typeof feature === 'string' && /^\w{1,40}$/.test(feature) ? feature : null;
 }
 
 /** The Free plan's limit in one or two sentences, the number always VideoDB's own. */
@@ -151,4 +173,4 @@ function fromUsage(usage, billingUrl = BILLING_URL) {
   return { ...insufficientCredit('Your VideoDB credit balance is used up.', billingUrl), balance };
 }
 
-module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, asPlanLimit, planLimitText, planLimited, isBlocked, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };
+module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, textFailure, asPlanLimit, paidFeature, planLimitText, planLimited, isBlocked, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };

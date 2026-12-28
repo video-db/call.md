@@ -150,6 +150,7 @@ const TIMING = Object.freeze({
   warmMaxMs: 30000, // and any warm-up this long after it began
   reconnectMs: [1000, 2000, 4000, 8000, 15000], // then every reconnectEveryMs, for as long as the meeting runs
   reconnectEveryMs: 30000,
+  lateLiveMs: 30000, // recorded this long without a sign of the live transcript: said once
   downNoticeMs: 20000, // the user hears about a live transcript that stays down this long
   silentSocketMs: 4 * 60_000, // without ping support: no message at all this long while a side is heard means the connection is dead
   pingEveryMs: 15000,
@@ -167,6 +168,7 @@ const TIMING = Object.freeze({
   languageStartMs: 15000, // a transcript request with a language that takes longer is tried again
   transcriptStartWaitMs: 30000, // a started transcript that never says transcript_started is started again (the pro model has done this)
   transcriptRestarts: 3, // at most this many times per side and meeting
+  summaryRetryMs: 5000, // a summary VideoDB couldn't write is asked for once more after this
   storedQuietMs: 60_000, // a side with no live words for this long: VideoDB is asked whether it has lines the app lacks
   storedAskMs: 120_000, // and again this often while it stays quiet
   storedSureMs: 10_000, // lines the app lacks may be just arriving: they count when they are still missing after this
@@ -643,6 +645,7 @@ class Recorder {
     this.saveChecks = new Map();
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
     this.labelRetries = new Map();
+    this.unindexed = new Set(); // calls whose recording got no word index and gets none until the next launch
     this.indexWrites = new Set(); // index.md rows still to be written
     this.pendingRenames = new Map();
     this.openWhenReady = new Set();
@@ -671,6 +674,7 @@ class Recorder {
     this.summaryJobs = new Map();
     this.storedReads = new Map(); // calls whose stored lines are being read after Stop (readStoredLines)
     this.storedTried = new Set(); // calls whose stored lines could not be read in this launch
+    this.planLimits = new Set(); // what the plan's limit refused in this launch, for the log (guardCredit)
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
@@ -1212,8 +1216,7 @@ class Recorder {
       if (!sameCollection) dropEarly();
       else if (warm) adopted.push('socket_session');
       const sessionOpen = sameCollection ? this.adoptSocket(m, 'session', earlySession) : lap('socket_session', this.openSocket(m, 'session'));
-      m.sidesOpen = Promise.all(SIDES.map((kind) => lap(`socket_${kind}`, this.openSocket(m, kind))));
-      m.sidesOpen.catch(() => {});
+      m.sidesOpen = Promise.allSettled(SIDES.map((kind) => lap(`socket_${kind}`, this.openSocket(m, kind))));
       await pending.race(sessionOpen);
       const chooseWindow = darwin || winDisplay ? (q) => this.chooseAtStart(m, pending, q, { ask }) : null;
       const quality = this.d.getSettings().video_quality === '1080p' ? '1080p' : null;
@@ -2592,7 +2595,7 @@ class Recorder {
       startWait: { me: null, them: null }, // since when a started transcript has not said transcript_started
       instant: false, // capture 0.3.6: recording at once, the live streams later (recording-live)
       liveWait: null, // while the transcript waits for recording-live: call it with 'live' or 'unavailable'
-      liveGaveUp: false, // LIVE_UNAVAILABLE was said for this meeting
+      liveGaveUp: false, // no streams came (LIVE_UNAVAILABLE, or none in time): the transcript starts at the next recording-live
       transcriptRestarts: { me: 0, them: 0 },
       stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
       halts: [], // the mute, pause and resume events of the call (withoutMuted)
@@ -2610,6 +2613,9 @@ class Recorder {
       away: { me: null, them: null }, // a side whose live lines stopped coming: { from, noticed }, until they really come again
       lostSince: {}, // the last sign of life of a connection found dead, until its drop is handled
       awayTold: false, // the controls said that the live transcript is paused
+      liveBegan: false, // VideoDB said that a side's transcript started, or sent words
+      late: { from: 0, over: false }, // the recording's time since when a side is wanted and nothing came yet (lateLive)
+      startSaid: { me: false, them: false }, // a side whose transcript did not start, which was said in its own words
       wakers: new Set(),
       sessionWatch: { dropped: false, lastCheck: 0, checking: false },
       silenceHinted: false,
@@ -2955,6 +2961,9 @@ class Recorder {
    * asked first every time: a refusal costs nothing, and someone who has just paid gets it with the next text.
    * A sign-in renewed meanwhile gets each request one more try with the new token. A reply lost while waiting for it
    * is written, and paid for, a second time; never a third.
+   * No maxTokens: VideoDB's model thinks before it writes, and a limit counts both. Used up by the thinking, it leaves an
+   * empty answer ("Failed to generate text response"). AI_REVIEW_TIMEOUT_MS ends only our wait for one that goes on for too
+   * long: VideoDB writes on, and may charge for it.
    * goOn: whether the text is still wanted before another request. Resolves { raw, model, refused }, or null when it isn't.
    */
   async writeText(vdb, collectionId, prompt, { model, ...options }, goOn, what) {
@@ -3254,6 +3263,7 @@ class Recorder {
     // It started again without being asked to: the speakers' letters begin again too, so nobody keeps one from before.
     if (began && m.transcribing[kind] && m.startWait[kind] === null) m.transcriptRun[kind] += 1;
     if (channel === 'transcript' || began) m.startWait[kind] = null;
+    if (caption || began) m.liveBegan = true;
     if (caption || began) this.liveHeard(m, kind, line, began);
     // Not asked for: its status says whether it is so, at the next look.
     if (status === 'transcript_stopped' && m.transcribing[kind]) m.stored[kind].nextAt = Date.now();
@@ -4369,7 +4379,7 @@ class Recorder {
     let waited = 0; // how long the capture ran with nothing begun, without a break
     let last = since;
     let pace = this.t.fileLookMs;
-    let again = false; // a pause or a sleep ended since the last look
+    let again = false; // a pause or a sleep ended since the last look, or that look could tell nothing
     let look = () => {};
     m.fileAgain = () => {
       again = true;
@@ -4386,12 +4396,12 @@ class Recorder {
       }
       const step = now - last;
       last = now;
-      // Nothing has to begin while paused, and a computer that slept starts the count again. The look right after that only
-      // restarts it: the time before it was paused, up to fileRestMs of it.
+      // Nothing has to begin while paused, and a computer that slept starts the count again. The first look after that, or
+      // after a folder that couldn't be read, only restarts it: the time before it doesn't count, up to fileRestMs of it.
       const rests = state !== 'waiting' || m.paused || Boolean(m.sleptAt);
       if (rests || again || step < 0 || step > pace + 3000) waited = 0;
       else waited += step;
-      again = false;
+      again = rests;
       if (waited >= this.t.fileBeginMs && !m.fileMissing) {
         this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
         if (this.d.platform !== 'win32' || !screen) return;
@@ -4535,12 +4545,35 @@ class Recorder {
     this.publish();
   }
 
+  /**
+   * The live transcript is late: said once in a call, after lateLiveMs of recording without a sign of it from any side. It
+   * counts while a side is wanted, from the start or from when it goes on again. A transcript that runs is not late, however
+   * quiet the call. The lines themselves show that it came: nothing is said then.
+   */
+  lateLive(m, now) {
+    if (m.late.over) return;
+    if (m.liveBegan || m.segments.length) {
+      m.late.over = true;
+      return;
+    }
+    if (m.paused || !SIDES.some((side) => !m.muted[side] && !m.absent[side] && !m.startSaid[side])) {
+      m.late.from = null;
+      return;
+    }
+    const at = m.clock.elapsedMs(now);
+    m.late.from ??= at;
+    if (at - m.late.from < this.t.lateLiveMs) return;
+    m.late.over = true;
+    this.warn(m, 'Live transcript is starting late. Still recording.', 'Live transcript', 10000);
+  }
+
   /** Live connections: tell the user about a live transcript that stays down, and notice ones that went silent. */
   watchConnections(m, now) {
+    this.lateLive(m, now);
     for (const side of SIDES) {
       const down = m.socketDown[side];
       const away = m.away[side];
-      if (away && !away.gaveUp && now - away.noticed >= this.t.downNoticeMs && !m.paused && !m.muted[side] && !m.awayTold) {
+      if (m.liveBegan && away && !away.gaveUp && now - away.noticed >= this.t.downNoticeMs && !m.paused && !m.muted[side] && !m.awayTold) {
         m.awayTold = true;
         this.warn(m, 'Live transcript paused, reconnecting…', 'Live transcript', 10000);
       }
@@ -5646,7 +5679,9 @@ class Recorder {
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
-      if (this.guardCredit(error) || unreachable(error)) return 'pending';
+      const blocked = this.guardCredit(error);
+      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // the plan says no: waiting for hours is no use
+      if (blocked || unreachable(error)) return 'pending';
       if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
       this.log('warn', 'saving the recording as a video failed', { meetingId, attempt: tries, stage: save.stage || 'start', error: String(error) });
@@ -6223,6 +6258,11 @@ class Recorder {
     const askIndex = !renameOnly && (prior === undefined || prior === false);
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info, { origin });
+    if (!renameOnly) this.unindexed?.delete(meetingId);
+    // This run ended without an index. With no other try on its way, a summary has no missed lines to wait for.
+    const noIndex = () => {
+      if (!renameOnly && !this.labelRetries?.get(meetingId)?.timer) this.unindexed?.add(meetingId);
+    };
     let vdb;
     const saveLabel = (fresh, label) => {
       const next = { ...fresh, label };
@@ -6278,6 +6318,7 @@ class Recorder {
       if (r.named) label.name = name;
       if (r.named && !changed) label.v = VIDEO_NAMES_V;
       saveLabel(now, label);
+      if (r.named && label.indexed !== true) noIndex(); // named, so only its name can be tried again
       if (changed) {
         const sameLabel = () => {
           const fresh = guard();
@@ -6294,6 +6335,7 @@ class Recorder {
         this.clearLabelRetry(meetingId);
       } else {
         this.scheduleLabelRetry(meetingId, videoId, { renameOnly, origin });
+        if (label.indexed !== true) noIndex();
       }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
       if (label.indexed === true) this.fillTranscriptHead(meetingId, { origin });
@@ -6304,6 +6346,7 @@ class Recorder {
       try { job.guard(vdb?.apiKey); } catch { return null; }
       const credit = this.guardCredit(error);
       if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId, { renameOnly, origin });
+      noIndex();
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });
@@ -6559,7 +6602,8 @@ class Recorder {
       await pause();
       const missed = gaps ? await inSteps(T.gapSteps(words, events, startedAt)) : { lines: [], unplaced: 0, why: [] };
       await pause();
-      const lines = [...T.headLines(words, events, startedAt), ...missed.lines];
+      const lines = [...await inSteps(T.headSteps(words, events, startedAt)), ...missed.lines];
+      await pause();
       // A fill that stopped halfway has some of its lines already: only the others are added.
       const keyOf = (e) => `${e.start}|${e.end}|${e.text}`;
       const had = new Set(events.filter((e) => e && e.filled).map(keyOf));
@@ -7115,7 +7159,8 @@ class Recorder {
   /**
    * A summary or coach review of a call whose live transcript was away waits for the missed lines (fillTranscriptHead),
    * so it is written once and from the whole transcript: at most MISSED_WAIT_MS after Stop, then it is written with what
-   * is there. Any other call goes on at once. It holds up nothing else, and ends with Quit: the summary is marked
+   * is there. Any other call goes on at once, and so does one whose recording gets no word index (unindexed): its lines
+   * cannot come. It holds up nothing else, and ends with Quit: the summary is marked
    * pending meanwhile, so the next launch writes it, and waits for what is left of the time.
    */
   async waitForMissedLines(id, guard) {
@@ -7130,7 +7175,7 @@ class Recorder {
       if (!info) return;
       if (info !== store.READ_BUSY) {
         const endedAt = Date.parse(info.ended_at);
-        if (info.transcript_head || info.export?.status === 'failed') return;
+        if (info.transcript_head || info.export?.status === 'failed' || this.unindexed?.has(id)) return;
         if (misses === null || source !== info.export?.source) misses = missedLines(store.readJsonLines(path.join(dir, 'events.jsonl')), info, Date.parse(info.started_at));
         source = info.export?.source;
         if (!misses) return;
@@ -7272,6 +7317,12 @@ class Recorder {
   guardCredit(error) {
     const blocked = credits.asInsufficientCredit(error, this.billingUrl());
     if (!blocked) return false;
+    const { plan } = blocked;
+    const step = plan && (plan.action || credits.paidFeature(error));
+    if (plan && !this.planLimits.has(step)) { // once: a step that waits asks again and again
+      this.planLimits.add(step);
+      this.log('info', "VideoDB refused a step: the plan's limit", { action: step, limit: plan.limit });
+    }
     this.blockAccount(blocked);
     return true;
   }
@@ -7283,7 +7334,7 @@ class Recorder {
     if (!m || !m.live || m.stopping) return { ok: false, message: 'Live agents run during a recording. Start one first.' };
     const text = clean(prompt, 500);
     if (!text) return { ok: false, message: 'Describe what to watch for, for example "flag every competitor mention".' };
-    if (!m.streams.me && !m.streams.them) return { ok: false, message: 'The live transcript is still starting. Try again in a few seconds.' };
+    if ((!m.streams.me && !m.streams.them) || SIDES.some((side) => m.streams[side] && !m.sockets[side])) return { ok: false, message: 'The live transcript is still starting. Try again in a few seconds.' };
     const name = clean(label, 60) || labelFrom(text);
     try {
       for (const kind of SIDES) {
@@ -7339,15 +7390,16 @@ class Recorder {
     const isCancelled = () => this.m !== m || m.stopping || m.closed;
     // The two sides' live connections, opened while the capture started.
     if (m.sidesOpen) {
-      try {
-        await m.sidesOpen;
-      } catch (error) {
-        if (isCancelled()) return;
-        this.log('warn', 'the live connections for the transcript did not open', { error: String(error) });
-        this.warn(m, 'Live transcript not available for this call. Still recording.');
-        return;
-      }
+      const opened = await m.sidesOpen;
       if (isCancelled()) return;
+      // One that did not open is tried again like one that dropped; its transcript starts when it is there (socketBack).
+      opened.forEach((r, i) => {
+        const side = SIDES[i];
+        if (r.status !== 'rejected' || m.sockets[side] || m.reconnecting[side]) return; // seen to already, when this runs a second time
+        this.log('warn', 'a live connection for the transcript did not open', { side, error: String(r.reason) });
+        m.socketDown[side] = Date.now();
+        this.reconnect(m, side);
+      });
     }
     // An instant start (capture 0.3.6): the streams are not live yet. Wait for recording-live, as the SDK asks;
     // LIVE_UNAVAILABLE means they will not come, and the recording on this computer carries on without a transcript.
@@ -7363,9 +7415,11 @@ class Recorder {
         m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs: this.t.streamWaitMs, settleMs: m.absent.me || m.absent.them ? 0 : this.t.streamSettleMs, everyMs: this.t.streamPollMs, isCancelled })
       );
     } catch (error) {
-      if (this.guardCredit(error) || isCancelled()) return;
+      const noCredit = this.guardCredit(error);
+      if (noCredit) m.late.over = true; // said in its own words
+      if (noCredit || isCancelled()) return;
       this.log('warn', 'the audio streams did not open', { error: String(error) });
-      this.warn(m, 'Live transcript not available for this call. Still recording.');
+      m.liveGaveUp = true;
       return;
     }
     if (isCancelled()) return;
@@ -7422,12 +7476,11 @@ class Recorder {
     }
   }
 
-  /** No live streams for this meeting (LIVE_UNAVAILABLE): said once; the recording goes on and is sent as usual. */
+  /** No live streams for now (LIVE_UNAVAILABLE): the recording goes on and is sent as usual, and lateLive says it if it lasts. */
   liveUnavailable(m) {
     if (m.liveGaveUp) return;
     m.liveGaveUp = true;
     this.log('warn', 'the live streams are not available; recording on this computer only');
-    this.warn(m, 'Live transcript not available for this call. Still recording.');
   }
 
   adoptStreams(m, streams) {
@@ -7507,6 +7560,7 @@ class Recorder {
    * (transcriptHalted). Without credit nothing is tried again.
    */
   notStarted(m, side) {
+    m.startSaid[side] = true;
     const s = m.stored[side];
     if (!m.away[side] && s.wantedAt !== null) this.liveAway(m, side, s.wantedAt);
     const away = m.away[side];
@@ -7689,7 +7743,7 @@ class Recorder {
 
   /**
    * Every 45 s or so, while someone on the other side has no name: VideoDB's pro text model reads the call.
-   * No maxTokens: with one, the pro model answered "Failed to generate text response".
+   * No maxTokens (see writeText).
    */
   maybeNameSpeakers(m, now) {
     const people = m.people;
@@ -8134,16 +8188,34 @@ class Recorder {
           if (stop) return saveState(stop);
           if (!vdb) return saveState({ status: 'failed', ...fallback, reason: 'signin', message: this.credentialMessage('Sign in to VideoDB to write the summary.') });
           asked.engine = 'videodb';
-          written = await this.writeText(vdb, info.collection_id, promptText, {
+          const write = () => this.writeText(vdb, info.collection_id, promptText, {
             guard: () => { if (!writable()) throw new MediaPaused(); },
-            model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
+            model: SUMMARY.SUMMARY_MODEL, json: true, temperature: 0.2,
           }, async () => await guard.waitForCapture() && !stopped(), 'The summary');
+          const account = this.balanceAccount;
+          try {
+            written = await write();
+          } catch (error) {
+            // VideoDB's model wrote nothing: once more after a moment, the summary still pending meanwhile. Never a third time.
+            const { cause, again } = credits.textFailure(error);
+            if (!again) throw error;
+            const wait = this.t?.summaryRetryMs ?? TIMING.summaryRetryMs;
+            const until = mono() + wait;
+            while (mono() < until && writable() && !stopped()) await sleep(Math.min(250, wait / 10));
+            if (!await guard.waitForCapture()) return null;
+            const ended = stopped();
+            if (ended) return saveState(ended);
+            // Signed in as someone else meanwhile: this call's text is not sent to that account.
+            if (account !== this.balanceAccount) throw error;
+            this.log('info', 'summary tried again', { meetingId, cause });
+            written = await write();
+          }
           if (!await guard.waitForCapture()) return null;
           const after = stopped();
           if (after) return saveState(after);
           summary = SUMMARY.parseSummary(written?.raw, sources);
         }
-        if (!summary) throw new Error('The summary reply had no supported transcript references.');
+        if (!summary) throw Object.assign(new Error('The summary reply had no supported transcript references.'), { unusable: true });
         return commit(latest => {
           const kept = finished();
           if (kept) return kept;
@@ -8168,7 +8240,7 @@ class Recorder {
         const blocked = credits.asInsufficientCredit(error, this.billingUrl());
         const credit = blocked && !blocked.plan;
         asked.refused = Boolean(credits.asModelRefusal(error)); // the smaller model's: writeText deals with the larger one's
-        this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
+        this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error', cause: error?.unusable ? 'unusable reply' : credits.textFailure(error).cause });
         return saveState({ status: 'failed', ...fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
       }
     });
@@ -8218,7 +8290,7 @@ class Recorder {
         if (!await guard.waitForCapture()) return null;
         const written = await this.writeText(vdb, info.collection_id, prompt, {
           guard: () => { if (!writable()) throw new MediaPaused(); },
-          model: AI.REVIEW_MODEL, json: true, maxTokens: AI.REVIEW_MAX_TOKENS, temperature: 0.4,
+          model: AI.REVIEW_MODEL, json: true, temperature: 0.4,
         }, async () => await guard.waitForCapture() && !this.closed && !this.quitting, 'The coach');
         if (!await guard.waitForCapture()) return null;
         if (!written) {

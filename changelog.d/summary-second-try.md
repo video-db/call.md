@@ -1,0 +1,1 @@
+- When a summary fails at VideoDB, Call.md tries once more by itself

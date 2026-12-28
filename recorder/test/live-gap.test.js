@@ -18,6 +18,7 @@ const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./h
 const PAUSED = 'Live transcript paused, reconnecting…';
 const BACK = 'The live transcript is back.';
 const NEVER = /not available for this call/;
+const LATE = 'Live transcript is starting late. Still recording.';
 
 const FAST = {
   transcriptSettleMs: 5, finalLinesMs: 60, finalMinMs: 5, socketCloseMs: 50, wsConnectMs: 200, requestMs: 150, captureStartMs: 200,
@@ -26,7 +27,7 @@ const FAST = {
   lateStreamWaitMs: 100, exportFastMs: 50, exportSlowMs: 50, eventStopMs: [5],
 };
 
-async function call(t, { sdkOverrides, timing, prepare = () => {}, sides = ['me', 'them'] } = {}) {
+async function call(t, { sdkOverrides, timing, prepare = () => {}, sides = ['me', 'them'], waitFor = null } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-gap-'));
   useMeetingsDir(path.join(dataDir, 'Call.md'));
   const { sdk, state } = fakeSdk(sdkOverrides);
@@ -57,11 +58,11 @@ async function call(t, { sdkOverrides, timing, prepare = () => {}, sides = ['me'
   await rec.start({ title: 'Weekly sync' });
   await rec.startPromise;
   const m = rec.m;
-  await until(() => sides.every((side) => m.transcribing[side] && m.heard[side].length), 2000, 'the live transcripts');
+  await until(() => (waitFor ? waitFor(m) : sides.every((side) => m.transcribing[side] && m.heard[side].length)), 2000, 'the live transcripts');
   const id = { me: 'rts-mic', them: 'rts-sys' };
   return {
     rec, m, state, logs, id,
-    said: () => flashes.map((f) => f && f.text).filter((x) => [PAUSED, BACK].includes(x) || NEVER.test(x || '')),
+    said: () => flashes.map((f) => f && f.text).filter((x) => [PAUSED, BACK, LATE].includes(x) || NEVER.test(x || '')),
     events: () => store.readJsonLines(path.join(m.dir, 'events.jsonl')),
     gaps: () => store.readJsonLines(path.join(m.dir, 'events.jsonl')).filter((e) => e.t === 'live_gap'),
     // A line spoken `ago` ms before now.
@@ -71,6 +72,85 @@ async function call(t, { sdkOverrides, timing, prepare = () => {}, sides = ['me'
     age: (ms) => { for (const side of ['me', 'them']) if (m.away[side]) { m.away[side].noticed -= ms; m.away[side].from = Math.max(0, m.away[side].from - ms); } },
   };
 }
+
+/** A call whose live streams do not come, with the recording's time set by hand. */
+async function lateCall(t, options = {}) {
+  const c = await call(t, { sdkOverrides: { rtstreams: [] }, waitFor: (m) => m.live, ...options });
+  let at = 0;
+  c.m.clock.elapsedMs = () => at;
+  c.at = async (sec) => { at = sec * 1000; await c.rec.tick(); };
+  return c;
+}
+
+test('a live transcript that does not come: nothing for 30 s, then one line, never again and never "not available"', async (t) => {
+  const c = await lateCall(t);
+  await c.at(1);
+  await c.at(29);
+  assert.deepEqual(c.said(), []);
+  await c.at(30);
+  assert.deepEqual(c.said(), [LATE]);
+  for (const sec of [31, 60, 600]) await c.at(sec);
+  assert.deepEqual(c.said(), [LATE], 'once in a call');
+});
+
+test('a late transcript that comes says nothing more, and a later loss is said as always', async (t) => {
+  const c = await lateCall(t);
+  await c.at(30);
+  c.rec.adoptStreams(c.m, { me: c.state.stream(c.id.me, 'mic:default'), them: c.state.stream(c.id.them, 'system_audio:default') });
+  for (const side of ['me', 'them']) c.rec.syncTranscript(c.m, side, { initial: true });
+  await until(() => c.m.transcribing.me && c.m.transcribing.them && c.m.liveBegan, 2000, 'the transcripts');
+  c.say('me', 'Here we are.', -50);
+  await c.at(35);
+  assert.deepEqual(c.said(), [LATE], 'the lines simply appear');
+  c.lost(true);
+  c.age(21_000);
+  await c.at(60);
+  assert.deepEqual(c.said(), [LATE, PAUSED]);
+});
+
+test('a transcript that runs is not late, however quiet the call; before it runs no loss is told as a pause', async (t) => {
+  const quiet = await call(t);
+  quiet.m.clock.elapsedMs = () => 70_000;
+  await quiet.rec.tick();
+  assert.deepEqual(quiet.said(), []);
+  const never = await lateCall(t);
+  never.m.away.me = { from: Date.now() - 25_000, noticed: Date.now() - 25_000 };
+  await never.at(25);
+  assert.deepEqual(never.said(), [], 'nothing before 30 s');
+  await never.at(30);
+  assert.deepEqual(never.said(), [LATE]);
+});
+
+test('muted sides and a pause start nothing: the 30 s count from when a side is wanted again', async (t) => {
+  const c = await lateCall(t);
+  await c.at(10);
+  c.m.muted.me = true;
+  await c.at(20);
+  c.m.muted.them = true;
+  await c.at(25);
+  await c.at(100);
+  assert.deepEqual(c.said(), [], 'both sides muted');
+  c.m.muted.them = false;
+  await c.at(101);
+  await c.at(130);
+  assert.deepEqual(c.said(), []);
+  c.m.paused = true;
+  await c.at(131);
+  c.m.paused = false;
+  await c.at(132);
+  await c.at(161);
+  assert.deepEqual(c.said(), [], 'the pause began the count again');
+  await c.at(162);
+  assert.deepEqual(c.said(), [LATE]);
+});
+
+test('a start that failed in its own words is not called late as well', async (t) => {
+  const c = await lateCall(t);
+  c.m.startSaid = { me: true, them: true };
+  await c.at(1);
+  await c.at(60);
+  assert.deepEqual(c.said(), []);
+});
 
 test('live lost during a call: silence for 20 s, then one message for both sides, and "back" only when both are heard again', async (t) => {
   const c = await call(t);
@@ -783,6 +863,70 @@ test('Quit during the wait ends it at once; the next launch waits for the rest a
   assert.equal(c.state().status, 'ready');
   assert.equal(c.prompts.length, 1);
   assert.ok(c.prompts[0].includes(TURNS[3][3]));
+});
+
+/** A call whose recording is named and indexed by the real labelVideo; label answers for VideoDB. */
+function indexing(t, label, { retryMs = [], ...options } = {}) {
+  const c = ended(t, { wait: 60_000, ...options });
+  const asked = [];
+  Object.assign(c.rec, { labelRetries: new Map(), unindexed: new Set(), pendingRenames: new Map(), guardCredit: () => null });
+  c.rec.t.labelRetryMs = retryMs;
+  const { client } = c.rec;
+  c.rec.client = async () => ({ ...(await client()), labelVideo: async (collection, video, opts) => { asked.push(opts.index); return label(asked.length); } });
+  t.after(() => { for (const r of c.rec.labelRetries.values()) clearTimeout(r.timer); });
+  return Object.assign(c, { asked });
+}
+const refused = () => { throw Object.assign(new Error('Bad request'), { status: 400 }); };
+
+test('the summary stops waiting as soon as the recording gets no word index: refused, answered with no, or out of tries', async (t) => {
+  for (const [label, answer, options] of [
+    ['refused', refused, {}],
+    ['named, but not indexed', () => ({ named: true, indexed: false }), {}],
+    ['out of tries', () => { throw new Error('socket hang up'); }, { retryMs: [] }],
+  ]) {
+    const c = indexing(t, answer, options);
+    const job = c.rec.summarizeMeeting(c.id);
+    await until(() => c.state()?.status === 'pending', 2000, label);
+    await tick(100);
+    assert.equal(c.prompts.length, 0, `${label}: it waits while the index may come`);
+    await c.rec.labelVideo(c.id, 'v-1');
+    await until(() => c.state()?.status === 'ready', 5000, `${label}: written with what is there`);
+    await job;
+    assert.equal(c.prompts.length, 1, label);
+    assert.deepEqual(c.asked, [true], label);
+  }
+});
+
+test('while another try for the word index is on its way the summary goes on waiting, and gets the missed lines', async (t) => {
+  const keep = setInterval(() => {}, 1000); // the retry's own timer does not keep the test alive
+  t.after(() => clearInterval(keep));
+  const c = indexing(t, (n) => { if (n === 1) throw new Error('socket hang up'); return { named: true, indexed: true }; }, { retryMs: [700] });
+  const job = c.rec.summarizeMeeting(c.id);
+  await until(() => c.state()?.status === 'pending', 2000, 'the wait');
+  await c.rec.labelVideo(c.id, 'v-1');
+  assert.equal(c.rec.unindexed.has(c.id), false, 'a failed try with another to come');
+  await until(() => c.state()?.status === 'ready', 10_000, 'the summary');
+  await job;
+  assert.deepEqual(c.asked, [true, true]);
+  assert.equal(c.prompts.length, 1);
+  assert.ok(c.prompts[0].includes(TURNS[3][3]) && c.prompts[0].includes(TURNS[5][3]));
+});
+
+test('a try that failed only at naming says nothing about the index, and a new try for the index opens the wait again', async (t) => {
+  const c = indexing(t, refused, { info: { export: { status: 'ready', source: 'file', length_sec: 65, video_id: 'v-1' } } });
+  await c.rec.labelVideo(c.id, 'v-1', { renameOnly: true });
+  assert.deepEqual(c.asked, [false], 'the rename was asked for, without an index');
+  assert.equal(c.rec.unindexed.has(c.id), false, 'a rename asks for no index');
+  await c.rec.labelVideo(c.id, 'v-1');
+  assert.equal(c.rec.unindexed.has(c.id), true);
+  let answer;
+  c.rec.client = async () => ({ apiKey: 'k', videoWords: async () => [], labelVideo: () => new Promise((resolve) => { answer = resolve; }) });
+  const again = c.rec.labelVideo(c.id, 'v-1');
+  assert.equal(c.rec.unindexed.has(c.id), false, 'asked again');
+  await until(() => answer, 2000, 'the request');
+  answer({ named: true, indexed: true });
+  await again;
+  assert.equal(c.rec.unindexed.has(c.id), false);
 });
 
 test('the coach waits for the missed lines too, with summaries off', async (t) => {

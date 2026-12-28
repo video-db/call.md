@@ -7392,7 +7392,7 @@ async function shutdownAndExit(why) {
   // The last events (the recording stopped, the quit) go now if they can, within 2 s; else at the next launch.
   await analytics.shutdown().catch(() => {});
   // A call that got stuck while Call.md was closing isn't saved: its update waits too.
-  const stuck = recorder?.holdsUpdate('quit').includes('unfinished') && !held.includes('unfinished');
+  const stuck = recorder?.notSavedCalls().length && !held.includes('unfinished');
   await updateOnQuit(why, stuck ? [...held, 'unfinished'] : held);
   await analytics.saveWaiting(); // an update that could not start is only known now
   exitNow();

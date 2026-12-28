@@ -828,6 +828,11 @@ class Recorder {
     return this.callWrites?.stuckCalls() ?? [];
   }
 
+  /** Those, and the ones whose last lines still wait to be written. */
+  notSavedCalls() {
+    return [...new Set([...this.stuckCalls(), ...[...(this.unfinished || [])].map((m) => m.id)])];
+  }
+
   notReady(options) {
     const stuck = this.stuckCalls(); // waiting can't finish these
     return [...this.pendingWork(options).keys()].filter(id => !stuck.includes(id));
@@ -858,7 +863,7 @@ class Recorder {
   holdsUpdate(mode) {
     const held = this.busyWith().filter((what) => what !== 'export' && what !== 'delivery');
     if (this.delivery.holdsUpdate(mode)) held.push('delivery');
-    if (this.stuckCalls().length || this.unfinished?.size) held.push('unfinished');
+    if (this.notSavedCalls().length) held.push('unfinished');
     if (mode === 'restart' && !held.includes('saving') && [...(this.outcomeWaits || [])].some(({ until }) => performance.now() < until)) held.push('saving');
     return held;
   }
@@ -9356,12 +9361,12 @@ class Recorder {
 
   /** The words of a call that isn't saved survive a power cut too: the next launch finishes it from its log. */
   async flushLogs() {
-    const ids = new Set([...this.stuckCalls(), ...[...this.unfinished].map(m => m.id)]);
+    const ids = this.notSavedCalls();
     const flush = async id => {
       const log = await fs.promises.open(path.join(P.meetingDir(this.d.dataDir, id), 'events.jsonl'), 'r+');
       try { await log.sync(); } finally { await log.close(); }
     };
-    if (ids.size) await Promise.race([Promise.allSettled([...ids].map(flush)), sleep(QUIT_LOG_FLUSH_MS)]);
+    if (ids.length) await Promise.race([Promise.allSettled(ids.map(flush)), sleep(QUIT_LOG_FLUSH_MS)]);
   }
 }
 

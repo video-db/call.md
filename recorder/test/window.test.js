@@ -961,6 +961,8 @@ test('Cancel on the picker while a recording starts calls it off: nothing record
 test('nobody answers the picker: the recording goes ahead with audio only, and says why', async () => {
   const ctx = setup({ timing: { windowPickMs: 60 } });
   ctx.rec.start({ title: 'Forgotten picker', window: true });
+  // The picker's own time limit does not keep the test process alive; until does.
+  await until(() => ctx.rec.status === 'recording', 2000, 'the recording');
   await ctx.rec.startPromise;
   assert.equal(ctx.rec.status, 'recording');
   assert.equal(startCall()[1].channels.length, 2);

@@ -2519,6 +2519,7 @@ class Recorder {
       captureDown: false, // the capture process ended; a restart is under way
       captureRestarts: 0,
       fileBegun: false, // its file was seen to begin
+      fileAgain: () => {}, // a pause or a sleep ended: look for the file now, and count from now (followFile)
       fileMissing: false, // the capture says it records, and nothing of the call is kept in a file (followFile)
       screen: null, // the window recorded with the audio: { app, state, note }, no title (see the window section)
       window: null, // the window the video shows, in memory only: { token, app, bundleId, title }; never written anywhere
@@ -3353,8 +3354,8 @@ class Recorder {
     terminate(ws);
   }
 
-  /** Waits ms, or less when the computer wakes up or the meeting ends. */
-  pauseFor(m, ms) {
+  /** Waits ms, or less when the computer wakes up or the meeting ends. hold: gets what ends this wait alone. */
+  pauseFor(m, ms, hold = null) {
     return new Promise((resolve) => {
       let timer = null;
       const done = () => {
@@ -3365,6 +3366,7 @@ class Recorder {
       timer = setTimeout(done, ms);
       if (timer.unref) timer.unref();
       m.wakers.add(done);
+      if (hold) hold(done);
     });
   }
 
@@ -3590,6 +3592,7 @@ class Recorder {
     if (!m || !m.live || m.stopping) return this.notRecording();
     if (!m.paused) return { ok: false, status: this.status, message: 'Already recording.' };
     m.paused = false;
+    m.fileAgain();
     m.clock.resume();
     if (m.limit.asking) this.renderAsk(m);
     m.lastCaptureAction = 'resume';
@@ -3797,6 +3800,7 @@ class Recorder {
     if (m.paused && SIDES.some((s) => m.captureOn[s])) {
       // The pause did not take: still recording.
       m.paused = false;
+      m.fileAgain();
       m.clock.resume(now);
       this.append(m, { t: 'resumed', reason: 'capture' });
       this.status = 'recording';
@@ -3967,6 +3971,12 @@ class Recorder {
     let waited = 0; // how long the capture ran with nothing begun, without a break
     let last = since;
     let pace = this.t.fileLookMs;
+    let again = false; // a pause or a sleep ended since the last look
+    let look = () => {};
+    m.fileAgain = () => {
+      again = true;
+      look();
+    };
     while (mine()) {
       const state = await recordingBegan(this.recordingsRoot, capture.recordingId);
       if (!mine()) break;
@@ -3978,9 +3988,12 @@ class Recorder {
       }
       const step = now - last;
       last = now;
-      // Nothing has to begin while paused, and a computer that slept starts the count again.
-      if (state !== 'waiting' || m.paused || m.sleptAt || step < 0 || step > pace + 3000) waited = 0;
+      // Nothing has to begin while paused, and a computer that slept starts the count again. The look right after that only
+      // restarts it: the time before it was paused, up to fileRestMs of it.
+      const rests = state !== 'waiting' || m.paused || Boolean(m.sleptAt);
+      if (rests || again || step < 0 || step > pace + 3000) waited = 0;
       else waited += step;
+      again = false;
       if (waited >= this.t.fileBeginMs && !m.fileMissing) {
         this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
         if (this.d.platform !== 'win32' || !screen) return;
@@ -3989,8 +4002,8 @@ class Recorder {
         this.d.notify({ title: 'Call.md', body: m.segments.length ? `${NOT_RECORDED_TEXT} The transcript so far is kept.` : NOT_RECORDED_TEXT });
         this.publish();
       }
-      pace = m.fileMissing ? this.t.fileMissingLookMs : waited === 0 && now - since > 60_000 ? this.t.fileRestMs : this.t.fileLookMs;
-      await this.pauseFor(m, pace);
+      pace = m.fileMissing ? this.t.fileMissingLookMs : rests && now - since > 60_000 ? this.t.fileRestMs : this.t.fileLookMs;
+      await this.pauseFor(m, pace, (done) => { look = done; });
     }
     // It began after all, or the capture ended and starts again. At Stop it stays so, until the last look.
     if (!m.fileMissing || this.m !== m || m.stopping || m.closed) return;
@@ -4615,6 +4628,7 @@ class Recorder {
     // Nothing is captured while the computer sleeps: clip times leave the stretch out, as they do a pause.
     if (slept !== null && !m.paused) this.append(m, { t: 'slept', from: m.sleptAt, to: now });
     m.sleptAt = null;
+    m.fileAgain();
     m.lastTickAt = now;
     if (!m.paused) m.clock.resume(now);
     this.log('info', 'the computer woke up during a recording', { slept_ms: slept });
@@ -5461,7 +5475,7 @@ class Recorder {
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
     }, { sessionId });
-    if (record.partial) this.log('warn', 'the delivered recording stopped early', { meetingId, reason: record.partial });
+    if (record.partial) this.log('warn', record.partial === 'missing_audio_sources' ? "a side's sound is not in the delivered recording" : 'the delivered recording stopped early', { meetingId, reason: record.partial });
     return ready;
   }
 

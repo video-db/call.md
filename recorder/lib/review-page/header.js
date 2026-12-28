@@ -88,6 +88,9 @@ function copyLinkButton(model) {
   return `<span class="copy-wrap"><button class="btn btn-ask top-open" type="button" data-copy="${esc(link)}" aria-describedby="copy-tip">${ICONS.link}${ICONS.copied}<span class="lbl-copy">Copy recording link</span><span class="lbl-done" aria-hidden="true">Copied</span></button><span class="tip tip-r copy-tip" id="copy-tip" role="tooltip">Anyone with this link can play the recording</span></span><span class="sr-only" id="link-copy-status" role="status"></span>`;
 }
 
+/** What a recording that isn't whole lacks: a side's sound, or else its end. */
+const partialNote = (recording) => (recording.partial ? recording.missingSound || 'It stopped early, so the end of the call may be missing.' : '');
+
 function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
   let action = '';
   if (shared) {
@@ -101,20 +104,22 @@ function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
       const player = model.recording.status === 'ready' ? playerLink(model.recording.playerUrl, model.servers) : null;
       if (player) {
         const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
-        // The early-stop warning stays when the player note hides (the link to copy then replaces only the note).
-        const early = model.recording.partial ? '<span class="btn-note" data-player-early hidden>It stopped early, so the end of the call may be missing.</span>' : '';
+        // The warning about what is missing stays when the player note hides (the link to copy then replaces only the note).
+        const lacks = partialNote(model.recording);
+        const early = lacks ? `<span class="btn-note" data-player-early hidden>${esc(lacks)}</span>` : '';
         action = `<a class="btn" href="${esc(player)}" target="_blank" rel="noopener noreferrer" data-player="${model.video ? 'watch' : 'listen'}" hidden>${ICONS.play}<span>${verb}</span></a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player.</span>${early}<p class="play-copy" id="play-copy" hidden><span class="play-hint" role="status" aria-live="polite"></span><span class="play-url"></span></p>`;
       }
     }
   } else if (model.recording.status === 'ready') {
     const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
-    const early = model.recording.partial ? ' It stopped early, so the end of the call may be missing.' : '';
+    const lacks = partialNote(model.recording);
+    const early = lacks ? ` ${lacks}` : '';
     if (model.embed) {
       const coachNote = model.pending.coach ? " The coach's take is still being written: reload this page in a minute to see it." : '';
       const note = `${early}${coachNote}`.trim();
       action = `<div class="player"><p class="player-msg" id="player-msg" role="status"></p><iframe src="${esc(model.embed)}" title="${esc(verb)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe></div>${note ? `<span class="btn-note">${esc(note)}</span>` : ''}`;
     } else {
-      action = `<a class="btn" href="${esc(model.recording.playerUrl)}" target="_blank" rel="noopener noreferrer">${ICONS.play}<span>${verb}</span></a><span class="btn-note">Opens in the VideoDB player.${early}</span>`;
+      action = `<a class="btn" href="${esc(model.recording.playerUrl)}" target="_blank" rel="noopener noreferrer">${ICONS.play}<span>${verb}</span></a><span class="btn-note">Opens in the VideoDB player.${esc(early)}</span>`;
     }
   } else if (model.recording.status === 'pending' && model.pending.recording && model.recording.delivery) {
     // The player's place, while it processes: the page swaps the player in by itself.

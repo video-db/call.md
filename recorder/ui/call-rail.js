@@ -63,6 +63,7 @@
 
   function partialWarning({ recording, video }) {
     if (!recording?.partial) return null;
+    if (recording.missingSound) return recording.missingSound;
     // A general writer failure can also cut off the audio.
     if (video && recording.partialReason === 'video_dropout') {
       return 'The video stopped partway. The audio runs to the end.';

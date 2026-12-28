@@ -105,7 +105,9 @@ async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, fr
     timing: FAST, deliveryTiming: { ...SEND_FAST, finishWaitMs },
   });
   clearInterval(rec.ticker);
+  const awake = setInterval(noop, 1000); // the app's own timers don't keep a test process alive
   t.after(async () => {
+    clearInterval(awake);
     vm.runInContext('quitting = true', context);
     clearTimeout(context.waitingStart?.timer);
     clearTimeout(context.waitingCall?.timer);

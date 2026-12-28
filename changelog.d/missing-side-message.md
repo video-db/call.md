@@ -1,0 +1,1 @@
+- Calls says when a side's sound is missing, not that the recording ended early

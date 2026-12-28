@@ -12,7 +12,7 @@
  */
 
 const { captureRuns, clockFor } = require('./mix');
-const { headGap } = require('./transcript');
+const { segmentsFrom } = require('./transcript');
 
 const FIT_SEC = 3; // two lengths this close are the same: stopping takes a moment
 const EARLY_SEC = 15; // a call's first file begins at most this long before the call's start (1.8 to 4.8 s measured)
@@ -22,19 +22,21 @@ const EDGE_SEC = 2; // a moment this little outside the file is its first or las
 /**
  * The file's clock: { began, length, sleeps, lostFrom, headTo }, { unknown: true } when one of several files was sent and its
  * start could not be read, or null when the recording is no such file or its length doesn't show how it fits the call.
- * sleeps: those the file doesn't have. lostFrom: from here on a sleep makes the place uncertain. headTo: up to here the
- * call has only the opening lines filled in from the recording (transcript.js headLines), whose times are the file's own.
+ * sleeps: those the file doesn't have. lostFrom: from here on a sleep makes the place uncertain. headTo: before it come
+ * only the opening lines filled in from the recording (transcript.js headLines), whose times are the file's own.
  */
 function fileClock(raw) {
   const clock = clockOf(raw);
-  if (!clock || clock.unknown || !(raw.info.transcript_head?.lines > 0)) return clock;
+  if (!clock || clock.unknown) return clock;
   const { events, startedAt } = clockFor(raw);
-  const first = headGap(events, startedAt); // the first live line
-  if (first === null) return clock;
-  // A clip or a summary names that line by its whole second, unless an opening line begins in the same second.
+  const lines = segmentsFrom(events, startedAt); // in order
+  const first = lines.find((s) => !s.filled)?.start ?? Infinity; // the first live line
+  const head = lines.filter((s) => s.filled && s.start < first);
+  if (!head.length) return clock;
+  // A clip or a summary names the live line by its whole second, unless an opening line begins in the same second.
   const second = Math.floor(first);
-  const shared = events.some((e) => e?.filled && (e.start - startedAt) / 1000 >= second && (e.start - startedAt) / 1000 < first);
-  return { ...clock, headTo: shared ? first : second };
+  const live = head.some((s) => s.start >= second) ? first : second;
+  return { ...clock, headTo: Math.min(live, Math.max(...head.map((s) => s.end)) + 0.001) };
 }
 
 function clockOf(raw) {

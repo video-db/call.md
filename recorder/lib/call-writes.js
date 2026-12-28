@@ -272,13 +272,14 @@ class CallWrites {
 
   /**
    * At launch: the rows an earlier launch could not add, and what a crash left of a save. One try each: the next
-   * launch goes on. ids: every call; inside: those with something left in their own folder.
+   * launch goes on. ids: every call; inside: those with something left in their own folder; rows: those whose record says that
+   * the row is missing, also when the hint of it (call-files.js) was lost.
    */
-  tidy(ids, inside = []) {
+  tidy(ids, inside = [], rows = []) {
     const once = (name, job) => Promise.resolve().then(() => this.run(name, job, { waitMs: 0 }))
       .catch(error => this.log('info', 'something left of a save waits for the next launch', { step: name, error: error.code || error.name }));
     try {
-      for (const id of F.waiting()) once('waitingRow', { id });
+      for (const id of new Set([...F.waiting(), ...rows])) once('waitingRow', { id });
       for (const id of new Set([...inside, ...Gate.leftovers(ids)])) {
         const info = store.readInfo(path.join(P.meetingsRoot(), id, 'info.json'));
         if (info && info !== store.READ_BUSY) once('sweep', { id, ...Info.caller(info), source: Gate.look(id) });

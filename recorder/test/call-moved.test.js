@@ -416,6 +416,26 @@ test('A recording mark that could not be removed from a finished call goes with 
   await until(() => !fs.existsSync(mark), 2000, 'the mark to go');
   assert.deepEqual([info(m.dir).status, words(m.dir)], ['processing', ['One.']]);
 });
+
+test('A finished call that still waits for its row gets it at the next launch, also when nothing else says so', async t => {
+  const a = app();
+  const m = await recording(a);
+  await a.rec.stop();
+  assert.equal(await a.rec.writes.settled(2000), true, 'nothing waits any more');
+  await a.rec.shutdown();
+  const list = path.join(a.calls, 'index.md'), file = path.join(m.dir, 'info.json');
+  assert.ok(fs.readFileSync(list, 'utf8').includes(m.id));
+  // What a power cut can leave: neither the row nor the hint of it (index-pending.json).
+  fs.writeFileSync(list, 'notes\n');
+  fs.writeFileSync(file, JSON.stringify({ ...info(m.dir), index_pending: true }));
+  assert.deepEqual(store.readJson(path.join(a.dataDir, 'index-pending.json'), { ids: [] }).ids, []);
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  b.rec.resumeExportPolls();
+  await until(() => fs.readFileSync(list, 'utf8').includes(m.id) && !info(m.dir).index_pending, 2000, 'the row');
+  assert.equal(fs.readFileSync(list, 'utf8').split('](' + m.id + ')').length, 2);
+});
+
 test('What a small save left in a call when Call.md was cut off goes at the next launch', async t => {
   const a = app();
   const m = await recording(a);

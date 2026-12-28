@@ -655,6 +655,7 @@ class Recorder {
     this.heldCalls = new Map(); // calls somebody may still record -> when to look again
     this.recoveredCalls = []; // finished by the call thread and not said yet
     this.leftSaves = []; // calls in whose folder a crash left a save, for the sweep at launch
+    this.leftRows = []; // calls whose record still waits for the row in index.md, for the same launch
     this.pendingRenames = new Map();
     this.openWhenReady = new Set();
     this.deletes = new CallDeletes(this);
@@ -7285,7 +7286,7 @@ class Recorder {
       else if (result) this.resumedLater(id, result);
     }
     if (recovered.length) this.announceRecovered(recovered);
-    this.writes.tidy(ids, this.leftSaves.splice(0));
+    this.writes.tidy(ids, this.leftSaves.splice(0), this.leftRows.splice(0));
     return recovered;
   }
 
@@ -7320,6 +7321,7 @@ class Recorder {
   resumeMeeting(id, index, info) {
     if (this.deletes.state(id)) return;
     if (store.sweepTemps(P.meetingDir(this.d.dataDir, id), () => pinWriting(this, id, info)?.read)) this.leftSaves.push(id);
+    if (info.index_pending && info.status !== 'recording') this.leftRows.push(id);
     this.indexRecording(id, info);
     // Registration must survive a signed-out launch, even when legacy page
     // recovery has to wait for evidence of capture ownership.

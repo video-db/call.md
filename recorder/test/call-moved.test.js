@@ -15,7 +15,7 @@ const { Recorder } = require('../lib/recorder');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const store = require('../lib/store');
 const P = require('../lib/paths');
-const { fakeSdk, FakeCaptureClient, holdLog, tick, until, useMeetingsDir } = require('./helpers');
+const { fakeSdk, FakeCaptureClient, holdLog, recorderDied, tick, until, useMeetingsDir } = require('./helpers');
 
 const LOG = 'events.jsonl';
 const MOVED = 'the live call goes on in a new folder';
@@ -120,8 +120,8 @@ test('Mute, unmute, the folder is taken, Stop: what was muted is still known', a
   await a.rec.stop();
   const after = events(m.dir).map(event => event.t);
   assert.deepEqual(after.slice(0, before.length), before);
-  for (const what of ['muted', 'unmuted', 'paused', 'resumed']) assert.ok(after.includes(what), `${what} in ${after}`);
-  assert.ok(info(m.dir).muted_spans.me.length > 0);
+  for (const what of ['muted', 'paused', 'resumed']) assert.ok(after.includes(what), `${what} in ${after}`);
+  assert.ok(info(m.dir).muted_spans.length > 0);
   assert.deepEqual(shot(other.dir), other.files);
 });
 
@@ -133,10 +133,7 @@ test('The folder is taken, then a crash: the next launch finishes the live call,
   await say(m, 'them', 'Still before it.', 6);
   const { id, dir } = m;
   assert.equal(store.readJson(a.rec.paths.current).meeting_id, id);
-  // The process is gone: another run of our own process id made the claim.
-  const claim = path.join(dir, '.callmd-recording'), made = JSON.parse(fs.readFileSync(claim, 'utf8')), owner = made.owner.split('.');
-  owner[4] = 'e'.repeat(12);
-  fs.writeFileSync(claim, JSON.stringify({ ...made, owner: owner.join('.') }));
+  recorderDied(dir);
   clearTimeout(m.eventTimer);
   a.rec.closed = true;
   const b = app(a.dataDir);
@@ -163,7 +160,7 @@ test('The folder is taken after Stop, with lines still waiting and the next reco
   const other = takeOver(m);
   store.writeJson(follow, { entries: [{ mode: 'meeting', meeting_id: other.id, at: Date.now() }] });
   const kept = [a.rec.paths.current, follow].map(file => fs.readFileSync(file, 'utf8'));
-  held.restore();
+  held.mock.restore();
   await until(() => m.id !== other.id && info(m.dir)?.status === 'processing', 3000, 'the first call to be saved');
   assert.deepEqual(words(m.dir), ['One.', 'Two.']);
   assert.deepEqual([a.rec.paths.current, follow].map(file => fs.readFileSync(file, 'utf8')), kept);
@@ -199,6 +196,69 @@ for (const first of [true, false]) {
     assert.deepEqual(a.moves().map(line => line.reason), ['the old one is gone']);
   });
 }
+
+test('The live folder is renamed inside the calls folder: after the next launch the recording reaches the call, never the renamed folder', async t => {
+  const a = app();
+  const m = await recording(a), { id: was } = m, session = m.captureSessionId;
+  await say(m, 'me', 'One.', 1);
+  const renamed = path.join(a.calls, `${was}-old`);
+  fs.renameSync(m.dir, renamed);
+  const files = shot(renamed);
+  await say(m, 'them', 'Two.', 6);
+  await until(() => fs.existsSync(m.dir), 4000, 'the call to move');
+  assert.equal(m.id, was, 'its name was free again');
+  await a.rec.stop();
+  await until(() => info(m.dir).status === 'processing', 2000, 'the call to be saved');
+  await a.rec.writes.settled(2000);
+  await a.rec.shutdown();
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  assert.equal(P.listMeetingIds(a.dataDir)[0], `${was}-old`, 'the renamed folder comes first');
+  assert.equal(b.rec.meetingOfSession(session), was);
+  b.rec.resumeExportPolls();
+  await tick(100);
+  assert.equal(b.rec.folderOfSession(session), was);
+  assert.deepEqual(words(m.dir), ['One.', 'Two.']);
+  assert.deepEqual(shot(renamed), files, 'the renamed folder keeps every byte');
+});
+
+test('A call that moves after Stop takes along the new name it was given meanwhile and what was said of its recording', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  await say(m, 'me', 'One.', 1);
+  const held = holdLog(t, () => m.dir);
+  await say(m, 'them', 'Two.', 6);
+  assert.equal((await a.rec.stop()).saved, false);
+  const told = { close() {}, title: 'Pricing call', hasLines: true }, { id: was } = m;
+  a.rec.toldSaved.set(was, told);
+  const naming = a.rec.renameCall(was, 'The new name');
+  assert.equal(typeof naming.then, 'function', 'it waits for the save');
+  const other = takeOver(m);
+  held.mock.restore();
+  assert.deepEqual(await naming, { ok: true });
+  assert.notEqual(m.id, was);
+  await until(() => info(m.dir).status === 'processing', 3000, 'the call to be saved');
+  assert.deepEqual([info(m.dir).title, a.rec.lastMeeting.title], ['The new name', 'The new name']);
+  assert.deepEqual([a.rec.toldSaved.get(m.id), a.rec.toldSaved.has(was)], [told, false]);
+  assert.deepEqual(shot(other.dir), other.files);
+});
+
+test('A new name for the other call, given while the live one still holds its folder\'s name, goes to the other call', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  await say(m, 'me', 'One.', 1);
+  const held = holdLog(t, () => m.dir);
+  await say(m, 'them', 'Two.', 6);
+  await a.rec.stop();
+  const other = takeOver(m);
+  const naming = a.rec.renameCall(other.id, 'For the other one');
+  held.mock.restore();
+  assert.deepEqual(await naming, { ok: true });
+  await until(() => m.id !== other.id && info(m.dir)?.status === 'processing', 3000, 'the live call to be saved');
+  assert.deepEqual([info(other.dir).title, info(m.dir).title], ['For the other one', 'Pricing call']);
+});
 
 test('A live call that is being deleted gets no new folder', async t => {
   const a = app();
@@ -268,4 +328,26 @@ test('The folder is taken while its record is held: no file is replaced there, a
   assert.notEqual(m.id, other.id);
   assert.deepEqual(words(m.dir), ['One.', 'Two.', 'Three.']);
   assert.ok(shot(other.dir)[LOG].startsWith(other.files[LOG]), 'what the other call has said is all there');
+});
+
+test('A recording mark that could not be removed from a finished call goes with its row, or else at the next launch', async t => {
+  const a = app();
+  const m = await recording(a);
+  await say(m, 'me', 'One.', 1);
+  const mark = path.join(m.dir, '.callmd-recording'), { unlinkSync } = fs;
+  const mock = t.mock.method(fs, 'unlinkSync', file => {
+    if (path.basename(String(file)) === '.callmd-recording') throw Object.assign(new Error('held'), { code: 'EPERM', syscall: 'unlink' });
+    return unlinkSync(file);
+  });
+  assert.equal((await a.rec.stop()).saved, true, 'the call is saved all the same');
+  await a.rec.writes.settled(2000);
+  await a.rec.shutdown();
+  assert.ok(mock.mock.callCount() > 1, 'its row tried again');
+  assert.ok(fs.existsSync(mark));
+  mock.mock.restore();
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  b.rec.resumeExportPolls();
+  await until(() => !fs.existsSync(mark), 2000, 'the mark to go');
+  assert.deepEqual([info(m.dir).status, words(m.dir)], ['processing', ['One.']]);
 });

@@ -2712,9 +2712,13 @@ class Recorder {
     }
     next.log.record = () => m.info;
     Object.assign(m, next, { eventPart: false, transcriptDirty: true });
-    if (was !== id) this.writes.letGo(was);
+    this.writes.moved(was, m.job);
     if (m.captureSessionId) this.sessions.set(m.captureSessionId, id);
     this.log('warn', 'the live call goes on in a new folder', { reason: why === 'gone' ? 'the old one is gone' : 'another call is in the old one' });
+    if (was !== id && this.toldSaved.has(was)) { // what was said of it is taken back under its new name
+      this.toldSaved.set(id, this.toldSaved.get(was));
+      this.toldSaved.delete(was);
+    }
     if (this.m !== m) { // after Stop: what follows may belong to the next recording
       if (this.lastMeeting?.id === was) this.lastMeeting = { ...this.lastMeeting, id, dir: m.dir };
       return;
@@ -5918,7 +5922,8 @@ class Recorder {
     if (this.strangers.has(sessionId)) return null;
     for (const id of P.listMeetingIds(this.d.dataDir).slice(0, SESSION_SCAN)) {
       const info = store.readJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), null);
-      if (info && info.capture_session_id === sessionId) {
+      // A folder somebody renamed, or copied, names another one. The call itself may be there too, in a folder of its own.
+      if (info && info.capture_session_id === sessionId && (info.meeting_id ?? id) === id) {
         this.sessions.set(sessionId, id);
         return id;
       }
@@ -8385,6 +8390,7 @@ class Recorder {
       if (this.lastMeeting?.id === id) this.lastMeeting = { ...this.lastMeeting, title };
       if (!this.deletes.state(id)) {
         if (done.page) this.pages.update(id);
+      id = this.sessions.get(info.capture_session_id) || id; // it may have moved while this waited (moveCall)
         if (done.video) {
           this.pendingRenames.set(id, done.video);
           this.labelVideo(id, done.video, { renameOnly: true });

@@ -134,7 +134,7 @@ class CallWrites {
     if (this.mode === 'inline' && !this.queue.some(task => task.job.id === job.id) && (first || !this.holds.has(job.id))) {
       try {
         const value = F.step(name, job);
-        if (first) this.holds.delete(job.id);
+        if (first && !value?.another) this.holds.delete(job.id);
         return value;
       } catch (error) {
         if (!mayPass(error)) throw error;
@@ -164,6 +164,15 @@ class CallWrites {
     this.next();
   }
 
+  /**
+   * The call that was held under this name goes on in another folder (moveCall). job: its name and folder now. A new name
+   * given between Stop and the save goes with it. Nothing else of the call waits then: it all comes after the save.
+   */
+  moved(id, job) {
+    const same = other => other.id === id && other.session === job.session && other.started === job.started;
+    for (const task of this.queue) if (task.name === 'rename' && same(task.job)) task.job = { ...task.job, ...job };
+    if (job.id !== id) this.letGo(id);
+  }
   next() {
     clearTimeout(this.timer);
     if (this.current || !this.mode || (this.mode === 'thread' && !this.thread)) return;
@@ -237,7 +246,7 @@ class CallWrites {
 
   settle(task, how, value) {
     this.queue = this.queue.filter(other => other !== task);
-    if (task.first) this.holds.delete(task.job.id);
+    if (task.first && !value?.another) this.holds.delete(task.job.id); // another call's folder: this one moves first
     task[how](value);
     this.answer();
   }

@@ -4,6 +4,7 @@
 
 const { assertFixturePaths } = require('./temp.cjs');
 const T = require('../lib/transcript');
+const P = require('../lib/paths');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -977,7 +978,7 @@ async function until(check, ms = 2000, what = 'the condition') {
 /**
  * Refuses what is written into one call's events.jsonl, through the very file Call.md has opened for it. No other file
  * is touched. dir: gives the call's folder once it is known. match: only these lines. cut: how much of the first
- * refused write still gets in. restore() fails when nothing was ever refused, so a hold that misses can't pass.
+ * refused write still gets in ('line': its first line). restore() fails when nothing was ever refused, so a hold that misses can't pass.
  */
 function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
   const { openSync, closeSync, writeFileSync } = fs;
@@ -997,7 +998,7 @@ function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
     }),
     t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
       if (!opened.has(file) || !match.test(String(data))) return writeFileSync(file, data, ...rest);
-      if (cut && !refused) writeFileSync(file, String(data).slice(0, cut), ...rest);
+      if (cut && !refused) writeFileSync(file, String(data).slice(0, cut === 'line' ? String(data).indexOf('\n') + 1 : cut), ...rest);
       refused++;
       throw Object.assign(new Error('held'), { code, syscall: 'write' });
     }),
@@ -1013,4 +1014,18 @@ function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
   };
 }
 
-module.exports = { holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };
+/** What main.js does at launch, before anything is written: it finds out how calls are saved on the drive they are on. */
+function atLaunch(rec) {
+  fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true });
+  require('../lib/drive').take(null); // no answer from before
+  rec.writes.tryDrive();
+}
+
+/** The process that recorded this call has ended without finishing it. In one test process its recording mark would still count. */
+function recorderDied(dir) {
+  const file = path.join(dir, '.callmd-recording'), claim = JSON.parse(fs.readFileSync(file, 'utf8')), owner = claim.owner.split('.');
+  owner[4] = 'e'.repeat(12); // another run of our own process number
+  fs.writeFileSync(file, JSON.stringify({ ...claim, owner: owner.join('.') }));
+}
+
+module.exports = { atLaunch, recorderDied, holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };

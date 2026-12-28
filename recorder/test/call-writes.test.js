@@ -220,7 +220,7 @@ test('While a process that never exits holds the list, calls are saved, their ro
   holder.kill('SIGKILL');
   await once(holder, 'exit');
   writes.tidy([A, B]); // as the next launch does
-  await until(() => !writes.busy);
+  await until(() => !F.waiting().length && !writes.busy); // its commands are queued a moment later
   assert.match(index(), /alpha/);
   assert.match(index(), /beta/);
   assert.deepEqual(F.waiting(), []);
@@ -243,6 +243,23 @@ test('Where no thread can start, the main thread does its work for the whole lau
   await writes.run('finish', finishing(call));
   await writes.run('row', call.job);
   assert.match(index(), /alpha/);
+});
+
+test('A call that turns out to be in another call\'s folder keeps its commands back until it has moved, and its new name goes along', async t => {
+  const { writes } = await app(t);
+  const a = record(A), same = { capture_session_id: a.job.session, started_at: a.job.started };
+  const b = record(B, { info: same });
+  await writes.run('finish', finishing(b));
+  const end = finishing(a);
+  fs.writeFileSync(a.file('info.json'), JSON.stringify({ ...a.read(), title: 'Another', capture_session_id: 'somebody-else' }));
+  writes.hold(A);
+  const naming = writes.run('rename', { ...a.job, title: 'Mine', titleRevision: 'r' });
+  assert.deepEqual(await writes.run('finish', { ...end, tell: true }, { first: true }), { another: true });
+  await soon(50);
+  assert.deepEqual([writes.holds.has(A), writes.busy], [true, true], 'the new name still waits');
+  writes.moved(A, b.job);
+  assert.equal((await naming).info.title, 'Mine');
+  assert.deepEqual([b.read().title, a.read().title, writes.holds.has(A)], ['Mine', 'Another', false]);
 });
 
 test('Without a thread a test gets its answers at once, and a held file still waits', t => {

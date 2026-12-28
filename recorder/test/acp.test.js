@@ -185,9 +185,23 @@ test('a config.toml that can\'t be read or understood: nothing is sent where Cod
     const agent = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig, platform: 'darwin' });
     const logs = [];
     const fork = () => assert.fail('nothing starts');
-    assert.deepEqual(await acp.ask({ agent, folder: dir, prompt: 'x', fork, log: (...a) => logs.push(a) }), { ok: false, reason: 'failed' });
+    assert.deepEqual(await acp.ask({ agent, folder: dir, prompt: 'x', fork, log: (...a) => logs.push(a) }), { ok: false, reason: 'settings unread' });
     assert.deepEqual(logs, [['warn', "Codex's config.toml could not be read or understood: nothing was sent"]], 'the log says why, and nothing of the file');
     for (const platform of ['win32', 'linux']) assert.ok(!('unclear' in acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig, platform })));
+  }
+});
+
+test('on Windows and Linux too: servers in every form are off, and a file that can\'t be understood is read by its lines, as before', () => {
+  const off = (toml, platform) => {
+    const agent = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml, platform });
+    assert.deepEqual([agent.mode, agent.unclear, agent.env.CALL_MD_CODEX_ARGS], [undefined, undefined, undefined], 'read-only mode as before: the question is sent');
+    return JSON.parse(agent.env.CODEX_CONFIG);
+  };
+  const config = (...names) => ({ features: { apps: false, plugins: false }, mcp_servers: Object.fromEntries(names.map((n) => [n, { enabled: false }])) });
+  for (const platform of ['win32', 'linux']) {
+    assert.deepEqual(off('mcp_servers.mail.command = "a"', platform), config('mail'), `${platform}: dotted`);
+    assert.deepEqual(off('mcp_servers = { mail = { command = "a" }, chat = { url = "b" } }', platform), config('mail', 'chat'), `${platform}: inline`);
+    assert.deepEqual(off('[mcp_servers.mail]\ncommand = "a"\n[mcp_servers]\nchat = { url = "b" }\nbroken = =', platform), config('mail', 'chat', 'broken'), `${platform}: not understood`);
   }
 });
 

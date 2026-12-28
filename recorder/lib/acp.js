@@ -354,7 +354,7 @@ function refusal(options) {
  *   recording: whether a call is being recorded (never during one)
  *   fork:   how a module adapter starts (utilityFork in the app)
  * Resolves { ok: true, stopReason, text } or { ok: false, reason: 'signed out' | 'not found' | 'not allowed' | 'no adapter' |
- * 'busy' | 'recording' | 'no limit' | 'failed' | 'timeout' | 'cancelled' }. A time limit cancels, then the process is killed.
+ * 'busy' | 'recording' | 'no limit' | 'settings unread' | 'failed' | 'timeout' | 'cancelled' }. A time limit cancels, then the process is killed.
  * Only the answer streams. An agent such as Codex first says what it will do ("I'll read the transcript…"), uses a tool,
  * then answers: a message's first line is held back until it is clearly more than that, and text before the agent's
  * last tool is dropped (onReset, should it have shown). Separate messages are paragraphs.
@@ -367,7 +367,7 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
   if (typeof folder !== 'string' || !path.isAbsolute(folder)) return Promise.resolve({ ok: false, reason: 'failed' });
   if (agent.unclear) {
     log('warn', "Codex's config.toml could not be read or understood: nothing was sent");
-    return Promise.resolve({ ok: false, reason: 'failed' });
+    return Promise.resolve({ ok: false, reason: 'settings unread' });
   }
   if (agent.mode) {
     // The folder's real path: reached through a link (the calls folder on another drive), Codex would refuse itself its own

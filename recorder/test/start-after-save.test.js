@@ -459,6 +459,56 @@ test('signed out, a call that would be recorded by itself opens no sign-in page,
   await until(() => a.seen.signIns === 1, 1000, 'the sign-in page');
 });
 
+for (const [what, account, stillBlocked, body] of [
+  ['a free account has used its recordings', { status: 'free_limit_reached', plan: { action: 'capture_session', limit: 4 } },
+    { plan: { limited: true, recordings: { limit: 4, remaining: 0 } } }, 'Free accounts include 4 recordings. Upgrade to record more.'],
+  ['the credit has run out', { status: 'insufficient_credit' }, { usage: { credit_balance: 0 } }, 'Out of VideoDB credits. Add credits to keep recording. No subscription needed.'],
+]) {
+  test(`${what}: a call that would be recorded by itself opens no billing page, only a press does`, async (t) => {
+    const a = await app(t, { call_action: 'record' });
+    const opened = [];
+    const notes = [];
+    const events = [];
+    Object.assign(a.context, { ui: () => {}, sectionOf: () => '', trackPermissions: () => {}, askMicrophoneFirst: async () => {}, tipStartFrom: null, BILLING_URL: 'https://console.example/billing', openWeb: (url) => opened.push(url), upgrade: { clicked: () => {} } });
+    for (const fn of ['recordActionNow', 'creditsBack']) vm.runInContext(main.match(new RegExp(`async function ${fn}\\([\\s\\S]*?\\n\\}`))[0], a.context);
+    a.context.recordAction = a.context.recordActionNow;
+    a.rec.d.notify = (n) => notes.push(n);
+    a.rec.d.openExternal = (url) => opened.push(url);
+    a.rec.d.track = (name) => events.push(name);
+    await a.rec.stop('user');
+    closeFile(a);
+    await until(() => a.rec.startable(), 2000, 'the first call to be saved');
+    notes.length = events.length = a.seen.flashes.length = 0;
+    // What VideoDB answers when it is asked again.
+    let blocked = true;
+    a.rec.readPlan = async () => (blocked ? stillBlocked.plan : { limited: false, recordings: null });
+    const client = a.rec.client.bind(a.rec);
+    a.rec.client = async () => { const vdb = await client(); const usage = vdb.usage.bind(vdb); vdb.usage = async () => (blocked && stillBlocked.usage) || usage(); return vdb; };
+    a.rec.account = { ...account, console_url: 'https://console.example/billing' };
+
+    for (let call = 1; call <= 2; call += 1) {
+      a.context.onMeeting({ kind: 'detected', ...DETECTED }, { busy: false });
+      await until(() => notes.length === call, 2000, 'the notification');
+      await tick(20);
+      assert.deepEqual([opened, a.seen.starts, a.seen.flashes, a.rec.status], [[], [], [], 'idle'], `call ${call}`);
+    }
+    assert.deepEqual(notes.map((n) => n.body), [body, body], 'one for each call');
+    assert.equal(events.filter((e) => e === 'callmd_recording_start_failed').length, 2);
+    assert.equal(events.filter((e) => e === 'callmd_upgrade_prompt_shown').length, account.plan ? 2 : 0);
+
+    notes[0].onClick();
+    assert.equal(opened.length, 1, 'pressed: the notification');
+    assert.equal(await a.context.recordAction('widget'), 'billing');
+    assert.equal(opened.length, 2, 'pressed: Record');
+    assert.deepEqual(a.seen.starts, []);
+
+    blocked = false; // upgraded or topped up meanwhile: the next detected call is recorded
+    a.context.onMeeting({ kind: 'detected', ...DETECTED }, { busy: false });
+    await until(() => a.rec.status === 'recording', 2000, 'the detected call to be recorded');
+    assert.equal(opened.length, 2);
+  });
+}
+
 for (const [how, then] of [['signs in', signInThere], ['opens the page', () => {}], ['cancels it', (a) => a.context.cancelSignIn()]]) {
   test(`the start that waited has begun, its own sign-in page is not open yet, and the person ${how} by themselves: nothing starts`, async (t) => {
     const a = await waitSignedOut(t);

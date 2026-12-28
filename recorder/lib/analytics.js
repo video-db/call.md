@@ -52,6 +52,7 @@ const SETUP_PAGES = ['setup_welcome', 'setup_connect', 'setup_permissions', 'set
 const APP_PAGES = ['calls', 'call', 'connect', 'settings', 'home', 'whats-new'];
 const START_SOURCES = ['widget', 'hotkey', 'app', 'menu', 'tray', 'dock', 'call_card', 'call_detected', 'reminder', 'coming_up', 'setup', 'cli', 'codex', 'other'];
 const START_ERRORS = ['permission_needed', 'insufficient_credit', 'free_limit', 'disk', 'auth', 'network', 'microphone', 'system_audio', 'session_restart', 'videodb_refused', 'not_installed', 'other'];
+// 'recordings' is clicked where the button says Upgrade; Record pressed again opens billing too, without a click.
 const UPGRADE_PLACES = ['summary', 'recordings']; // above a summary, or where a free account's recordings are used up
 const STOP_REASONS = ['user', 'ended', 'call_ended', 'quit', 'limit', 'idle', 'slept', 'failed', 'other'];
 const FAIL_REASONS = ['capture_stopped', 'timeout', 'failed', 'no_audio', 'mix_failed', 'file_failed', 'file_missing', 'delivery_failed', 'interrupted', 'other'];

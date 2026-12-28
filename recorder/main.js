@@ -2402,7 +2402,8 @@ function startWaiting() {
 
 /**
  * Out of credits: the balance is checked again first (credits may have been
- * added since); the billing page opens only if it is still empty.
+ * added since); the billing page opens only if it is still empty, and only for a press: a call that would be
+ * recorded by itself gets the notification alone, as when VideoDB refuses the start.
  */
 async function creditsBack(source) {
   let r = null;
@@ -2416,6 +2417,11 @@ async function creditsBack(source) {
   if (r && r.ok) {
     setPill('credits', null);
     return true;
+  }
+  if (source === 'call-detected') {
+    log('info', 'a detected call was not recorded automatically: the account has to be upgraded or topped up');
+    if (recorder.account && !recorder.m) recorder.blockAccount(recorder.account);
+    return false;
   }
   const url = (r && r.console_url) || (recorder.account && recorder.account.console_url) || BILLING_URL;
   recorder.billingOpened();

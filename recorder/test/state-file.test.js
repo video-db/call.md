@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 const { StateFile } = require('../lib/state-file');
 const { harness } = require('./state-harness.cjs');
@@ -324,3 +324,88 @@ for (const end of ['crash', 'quit']) {
     assert.equal(read(next.stateFile).last_meeting, null);
   });
 }
+
+test('Once Quit has closed the file, a Delete is told so: the name is still there, and the next launch takes it out', async t => {
+  const app = await harness(t);
+  const call = await app.record('Secret plan');
+  await app.rec.stop('user');
+  await app.written();
+  await app.close();
+  const from = performance.now();
+  await assert.rejects(app.rec.forgetLast(call.id), { code: 'EBUSY' });
+  assert.ok(performance.now() - from < 1000, 'at once: no later try could write it');
+  assert.equal(read(app.stateFile).last_meeting.title, 'Secret plan');
+  const next = await harness(t, { dataDir: app.dataDir });
+  await next.rec.forgetLast(call.id);
+  assert.ok(!fs.readFileSync(next.stateFile, 'utf8').includes('Secret plan'));
+});
+
+test('A Delete that waits while Quit closes the file: done only when the name is off the disk', async t => {
+  for (const ms of [5000, 1]) {
+    const app = await harness(t, { fakes: { every: 10 } });
+    const call = await app.record('Secret plan');
+    await app.rec.stop('user');
+    await app.written();
+    app.rec.publish(); // under way
+    const forgetting = app.rec.forgetLast(call.id, { waitMs: 1500 }).then(() => 'done', error => error.code);
+    await app.close(ms);
+    const answer = await forgetting;
+    assert.equal(answer, fs.readFileSync(app.stateFile, 'utf8').includes('Secret plan') ? 'EBUSY' : 'done');
+  }
+});
+
+test('A write cut off in the middle leaves its temporary file, and the next launch removes it', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-state-'));
+  const child = spawnSync(process.execPath, ['-e', `
+    const { StateFile } = require(${JSON.stringify(path.join(__dirname, '../lib/state-file.js'))});
+    const flags = new Int32Array(new SharedArrayBuffer(16)), dataDir = ${JSON.stringify(dataDir)};
+    const state = new StateFile({ dataDir, test: { file: ${JSON.stringify(path.join(__dirname, 'thread-fakes.cjs'))}, flags, wake: dataDir + '/wake', block: 'state.json' } });
+    state.start().then(() => {
+      state.save({ last_meeting: { title: 'Secret plan' } });
+      setInterval(() => { if (Atomics.load(flags, 0) === 1) process.kill(process.pid, 'SIGKILL'); }, 5);
+    });`], { encoding: 'utf8', timeout: 30_000 });
+  const left = () => fs.readdirSync(dataDir).filter(name => name.endsWith('.tmp'));
+  assert.equal(left().length, 1, child.stderr);
+  assert.ok(fs.readFileSync(path.join(dataDir, left()[0]), 'utf8').includes('Secret plan'));
+  const state = new StateFile({ dataDir });
+  t.after(() => state.close());
+  await state.start();
+  assert.deepEqual(left(), []);
+  state.save({ n: 1 });
+  assert.equal(await state.written(5000), true);
+  assert.equal(read(path.join(dataDir, 'state.json')).n, 1);
+});
+
+test('Only temporary files of state.json go, and never one of a copy that still runs', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-state-'));
+  const over = spawnSync(process.execPath, ['-e', '']).pid;
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => other.kill());
+  const goes = [`state.json.${over}.1766900000000.tmp`, `state.json.${process.pid}.1766900000000.tmp`];
+  const stays = ['state.json', `state.json.${other.pid}.1766900000000.tmp`, `state.json.${over}.tmp`, `state.json.${over}.1766900000000.tmp.txt`, `state.json.x${over}.1766900000000.tmp`,
+    `my-state.json.${over}.1766900000000.tmp`, `state-json.${over}.1766900000000.tmp`, `settings.json.${over}.1766900000000.tmp`, 'state.json.0.1766900000000.tmp'];
+  for (const name of [...goes, ...stays]) fs.writeFileSync(path.join(dataDir, name), '{}');
+  const folder = `state.json.${over}.1766900000001.tmp`;
+  fs.mkdirSync(path.join(dataDir, folder));
+  const state = new StateFile({ dataDir });
+  t.after(() => state.close());
+  await state.start();
+  assert.deepEqual(fs.readdirSync(dataDir).sort(), [...stays, folder].sort());
+});
+
+test('Leftovers that can\'t be read or removed hold up no launch', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-state-'));
+  const over = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(path.join(dataDir, `state.json.${over}.1766900000000.tmp`), '{}');
+  const held = () => { throw Object.assign(new Error('held'), { code: 'EBUSY' }); };
+  for (const name of ['unlinkSync', 'readdirSync']) {
+    const real = fs[name], mock = t.mock.method(fs, name, (at, ...rest) => (String(at).startsWith(dataDir) ? held() : real(at, ...rest)));
+    const state = new StateFile({ dataDir });
+    await state.start();
+    state.save({ name });
+    assert.equal(await state.written(5000), true);
+    assert.equal(read(path.join(dataDir, 'state.json')).name, name);
+    await state.close();
+    mock.mock.restore();
+  }
+});

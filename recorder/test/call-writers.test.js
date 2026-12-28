@@ -131,7 +131,7 @@ const DIRECT = {
   'recorder/lib/private-config.js': [4, DATA],
   'recorder/lib/profile-lock.js': [5, DATA],
   'recorder/lib/settings.js': [1, DATA],
-  'recorder/lib/state-file.js': [1, DATA],
+  'recorder/lib/state-file.js': [2, DATA],
   'recorder/lib/tidy.js': [1, DATA],
   'recorder/main.js': [18, DATA],
   'scripts/callmd.mjs': [2, DATA],

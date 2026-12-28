@@ -944,18 +944,21 @@ class Recorder {
 
   /**
    * A deleted call leaves state.json. Resolves once the file without it is flushed to the drive: what remembers the Delete
-   * ends after this. Throws EBUSY when that isn't so in time; the Delete then stays unfinished and asks again.
+   * ends after this. Throws EBUSY when that isn't so in time, or once Quit has closed the file; the Delete then stays
+   * unfinished and asks again.
    */
   async forgetLast(id, { waitMs = FORGET_WAIT_MS } = {}) {
     const until = mono() + waitMs;
+    const failed = () => Object.assign(new Error('state.json could not be written'), { code: 'EBUSY' });
     for (;;) {
+      if (this.stateFile.closed) throw failed(); // save() would do nothing, and written() tell of an earlier one
       if (this.lastMeeting?.id === id) this.lastMeeting = null;
       const snap = this.snapshot();
       if (snap.last_meeting?.id === id) snap.last_meeting = null;
       this.savedLast = snap.last_meeting;
       this.stateFile.save(snap, { flush: true });
       if (await this.stateFile.written(Math.max(0, until - mono()))) return;
-      if (mono() + FORGET_RETRY_MS >= until) throw Object.assign(new Error('state.json could not be written'), { code: 'EBUSY' });
+      if (mono() + FORGET_RETRY_MS >= until) throw failed();
       await sleep(FORGET_RETRY_MS);
     }
   }

@@ -29,6 +29,27 @@ function write({ file, text, flush }) {
   }
 }
 
+const TEMP = /^state\.json\.([1-9]\d*)\.\d+\.tmp$/; // the names writeFileAtomic gives it, with the process that writes
+
+/** Whether that process still runs, so the file may be in use. Before the first save, one with this process's number is an earlier one's. */
+function writing(pid) {
+  if (pid === process.pid) return false;
+  try { process.kill(pid, 0); } catch (error) { return error.code !== 'ESRCH'; }
+  return true;
+}
+
+/** At launch: a write that was cut off (Quit with a stuck disk, a crash) leaves its temporary file, with the last call's title in it. */
+function sweep(dir) {
+  try {
+    for (const name of fs.readdirSync(P.userPath(dir))) {
+      const pid = Number(TEMP.exec(name)?.[1]), file = path.join(dir, name);
+      try {
+        if (pid && !writing(pid) && fs.lstatSync(P.userPath(file)).isFile()) fs.unlinkSync(P.userPath(file));
+      } catch { /* held: the next launch tries again */ }
+    }
+  } catch { /* no folder yet, or it can't be read */ }
+}
+
 class StateFile {
   constructor({ dataDir, file = P.layout(dataDir).state, log = () => {}, test = null }) {
     Object.assign(this, { dataDir, file, log, test });
@@ -43,6 +64,7 @@ class StateFile {
 
   /** Once per launch. Resolves when it is known who writes. */
   start() {
+    sweep(this.dataDir);
     return new Promise((resolve) => {
       try {
         this.worker = new Worker(path.join(__dirname, 'call-thread.js'), {

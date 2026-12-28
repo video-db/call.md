@@ -15,6 +15,11 @@ const { Recorder } = require('../lib/recorder');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const store = require('../lib/store');
 const P = require('../lib/paths');
+const D = require('../lib/app-data');
+const drive = require('../lib/drive');
+const Info = require('../lib/meeting-info');
+const { step } = require('../lib/call-files');
+const { summaryBodyHash } = require('../lib/summary-ai');
 const { CAPTURE_DOWN_NOTICE } = require('../lib/mix');
 const { fakeSdk, FakeCaptureClient, holdLog, recorderDied, restedLong, tick, until, useMeetingsDir } = require('./helpers');
 
@@ -410,4 +415,65 @@ test('A recording mark that could not be removed from a finished call goes with 
   b.rec.resumeExportPolls();
   await until(() => !fs.existsSync(mark), 2000, 'the mark to go');
   assert.deepEqual([info(m.dir).status, words(m.dir)], ['processing', ['One.']]);
+});
+/** An ended call whose folder got another name by hand, with a summary that has one action item. */
+async function renamedCall() {
+  const a = app();
+  const m = await recording(a), session = m.captureSessionId;
+  await say(m, 'me', 'One.', 1);
+  await a.rec.stop();
+  await a.rec.writes.settled(2000);
+  await a.rec.shutdown();
+  const id = `${m.id}-old`, dir = path.join(a.calls, id);
+  fs.renameSync(m.dir, dir);
+  const markdown = '# Pricing call\n\n## Overview\nShip it.\n';
+  fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
+  fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ status: 'ready', markdown_hash: summaryBodyHash(markdown), summary: { overview: [{ text: 'Ship it.', at: 1 }], actionItems: [{ text: 'Send the deck', at: 3 }] } }));
+  return { ...a, id, dir, session };
+}
+const WRITES = {
+  tick: ({ dataDir, id }) => D.setTick(dataDir, id, 'Send the deck', true).ok,
+  recap: ({ id, dir }) => {
+    const info = store.readInfo(path.join(dir, 'info.json'));
+    return step('recap', { id, ...Info.caller(info), text: '## Overview\n\nTen seats.\n' }) === true;
+  },
+  tokens: ({ rec, session }) => { rec.keepTokensHanded(session, 'rec-a', 1); return true; },
+  row: ({ id, dir }) => {
+    const info = store.readInfo(path.join(dir, 'info.json'));
+    return step('row', { id, ...Info.caller(info) }) === true;
+  },
+};
+const SAVED = { tick: ['actions.json', /Send the deck/], recap: ['summary.md', /Ten seats\./], tokens: ['delivery-tokens.json', /"rec-a": 1/], row: ['../index.md', /-old/] };
+for (const [name, write] of Object.entries(WRITES)) test(`In a folder somebody renamed, this is saved, and refused once another call is in it: ${name}`, async t => {
+  const a = await renamedCall();
+  await drive.ask(a.calls);
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  const call = { ...a, rec: b.rec }, [file, words] = SAVED[name];
+  assert.equal(write(call), true);
+  assert.match(fs.readFileSync(path.join(a.dir, file), 'utf8'), words);
+
+  // The same write again, and the folder is swapped right after its record was read.
+  for (const change of [{ capture_session_id: 'cap-of-another' }, { started_at: '2026-01-01T10:10:00.000Z' }]) {
+    const own = fs.readFileSync(path.join(a.dir, 'info.json'), 'utf8');
+    if (name !== 'row') fs.rmSync(path.join(a.dir, file), { force: true });
+    if (name === 'recap') fs.writeFileSync(path.join(a.dir, file), '# Another call\n');
+    let swapped = null;
+    const read = name === 'tick' ? 'readJsonStrict' : 'readInfo', real = store[read];
+    const mock = t.mock.method(store, read, at => {
+      const info = real(at);
+      if (!swapped && path.basename(at) === 'info.json') {
+        fs.writeFileSync(at, JSON.stringify({ ...JSON.parse(own), ...change }));
+        swapped = shot(a.dir);
+      }
+      return info;
+    });
+    let saved = false;
+    try { saved = write(call); } catch (error) { assert.equal(error.code, 'EANOTHER'); }
+    mock.mock.restore();
+    assert.ok(swapped, 'the folder was swapped');
+    assert.equal(saved, false);
+    assert.deepEqual(shot(a.dir), swapped, 'the other call keeps every byte');
+    fs.writeFileSync(path.join(a.dir, 'info.json'), own);
+  }
 });

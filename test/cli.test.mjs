@@ -209,6 +209,17 @@ test('recap saves its sections under the header lines summary.md has now, and re
   assert.deepEqual(fs.readdirSync(dir).sort(), ['events.jsonl', 'info.json', 'summary.md', 'transcript.md']);
 });
 
+test('recap is saved in a call folder somebody renamed', () => {
+  const data = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.'] });
+  const renamed = `${dir}-old`;
+  fs.renameSync(dir, renamed);
+  const r = cli(['recap', '--from', '-', '--meeting', path.basename(renamed)], { data, input: '## Overview\n\nThey agreed on ten seats.\n' });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(fs.readFileSync(path.join(renamed, 'summary.md'), 'utf8'), /They agreed on ten seats\./);
+  assert.equal(fs.existsSync(dir), false);
+});
+
 test('recap changes nothing without sections, during the recording, or for a call that is being deleted', () => {
   const data = tmp();
   const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z' });
@@ -231,9 +242,6 @@ test('recap changes nothing without sections, during the recording, or for a cal
   assert.equal(cli(['recap', '--from', input], { data }).code, 1);
   assert.equal(fs.existsSync(input), false, 'the words of a deleted call go too');
   fs.rmSync(path.join(dir, '.callmd-deleting'));
-  // Another call's record: trying again would never help.
-  fs.writeFileSync(info, JSON.stringify({ ...JSON.parse(saved), meeting_id: '2026-10-30-1100-another-call' }));
-  refused('## Overview\n\nx', /that call was deleted, or another call is in its folder now/);
   fs.writeFileSync(info, '{"title": "Pric');
   refused('## Overview\n\nx', /no whole info\.json/);
   // Held by a program that is still running: that passes.

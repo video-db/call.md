@@ -6853,7 +6853,7 @@ class Recorder {
 
   /** Which call a step of the call thread is for: the one this record was read from. */
   jobOf(id, info) {
-    return { id, called: info.meeting_id, source: Info.witness(info), ...Gate.whoIs(info) };
+    return { id, ...Info.caller(info) };
   }
 
   // Once info.json holds the outcome nothing asks for these files again, so the call thread waits for each of
@@ -7318,7 +7318,7 @@ class Recorder {
    */
   recoverInterrupted(id, index, info) {
     const job = {
-      id, called: this.ownsSession(id, info) ? info.meeting_id : undefined, source: Info.witness(info), ...Gate.whoIs(info),
+      ...this.jobOf(id, info), ...(this.ownsSession(id, info) ? {} : { called: undefined }),
       // A recording written to a file: the capture program kept what it had, and sends it once it runs again.
       exported: info.capture_local ? this.deliveringRecord(info.capture_session_id, Date.now(), 'waiting') : { status: 'pending' },
       page: !info.page_removed && !Pages.readOnlyPage(info),

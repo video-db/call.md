@@ -114,7 +114,7 @@ function reserve(dir, name, reclaim = true) {
 function reserveRequest(dir, name, info) {
   const id = path.basename(dir);
   try {
-    return Gate.withMutation(id, () => reserve(dir, name), { ...Gate.whoIs(info), source: Info.witness(info) });
+    return Gate.withMutation(id, () => reserve(dir, name), Info.caller(info));
   } catch (error) {
     return error.code === 'EANOTHER' || Gate.gone(id) ? SUPERSEDED : store.READ_BUSY;
   }
@@ -277,7 +277,7 @@ function retireStage(dir, id, info, file, current) {
         const identity = pageIdentity(id, info);
         if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
       } else fs.unlinkSync(file);
-    }, { ...Gate.whoIs(info), source: Info.witness(info) });
+    }, Info.caller(info));
   } catch {
     // Failed cleanup leaves the same verified evidence available to readers.
   }

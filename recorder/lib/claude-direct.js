@@ -6,19 +6,23 @@
  * unmodified binary themselves; Call.md never touches a credential, offers no Claude login, and doesn't pay for or
  * relay the usage). No ACP adapter and no Agent SDK.
  *
- * An answer about a call: `claude -p` in the call's folder, its tools limited to reading (Read, Grep, Glob), every
- * tool that could change or send anything disallowed, the person's own MCP servers off (--strict-mcp-config), no
- * session saved, streamed (stream-json with partial messages). The same rules as Codex's answers (lib/acp.js): what
+ * An answer about a call: `claude -p` in the call's folder with only the reading tools (Read, Grep, Glob), which Claude
+ * Code itself keeps inside that folder, links included (--restricted, Claude Code 2.1.295 or newer; an older one is
+ * never asked). Nothing else is allowed (--permission-mode dontAsk), MCP servers and the person's customizations are off,
+ * no session is saved, and the answer streams (stream-json with partial messages). --restricted also leaves out the
+ * person's settings file, so a provider, proxy or key helper set there isn't used: the person is told before the
+ * first question (lib/answer-here.js agreed), and when an answer fails, the reason is 'own settings'. The same rules as Codex's answers (lib/acp.js): what
  * Claude says before it uses a tool is progress, not the answer; separate messages are paragraphs; an error is never
  * shown as the answer. Resolves the same results as acp.ask.
  */
 
 const fs = require('fs');
-const { userPath } = require('./paths');
+const { userPath, claudeConfigDir } = require('./paths');
 const path = require('path');
 const readline = require('readline');
 const { spawn: spawnProcess, execFile } = require('child_process');
 const { findProgram } = require('./agent-programs');
+const { answersNeedUpdate } = require('./local-agents');
 
 // What Claude Code on this computer is used for, each its own switch, shipped on in 2.0.10 (the person's own
 // unmodified Claude Code, signed in by them, as Anthropic's terms allow). Turning one off is a one-line change here:
@@ -50,18 +54,36 @@ const claudeHere = (env = process.env) => {
 const ANSWER_LIMIT_MS = 3 * 60 * 1000;
 const HOLD_CHARS = 200;
 const READ_TOOLS = Object.freeze(['Read', 'Grep', 'Glob']);
+// Tools that could change or send anything, turned off by name for the meetings job (lib/meetings-job.js).
 const NO_TOOLS = Object.freeze(['Bash', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'TodoWrite', 'KillShell', 'BashOutput', 'SlashCommand']);
 
-/** The arguments for one answer. */
+/** The arguments for one answer: only the reading tools, and only in the folder it runs in. */
 function answerArgs(prompt) {
   return [
     '-p', String(prompt),
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
-    '--allowedTools', ...READ_TOOLS,
-    '--disallowedTools', ...NO_TOOLS,
+    '--restricted', '--safe-mode',
+    '--tools', READ_TOOLS.join(','),
+    '--permission-mode', 'dontAsk',
+    '--disallowedTools', 'mcp__*',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--no-session-persistence',
   ];
+}
+
+// How a person's Claude Code settings reach Anthropic another way than its own sign-in: a key helper, or these in env.
+const OWN_KEYS = Object.freeze(['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh']);
+const OWN_ENV = /^(ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN|CUSTOM_HEADERS|UNIX_SOCKET|PROFILE|FEDERATION_RULE_ID)|CLAUDE_CODE_(OAUTH_TOKEN|CLIENT_CERT|CLIENT_KEY|CERT_STORE|USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD))|HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i;
+/** Whether the person's Claude Code settings hold such a setting: true, false or null (can't tell), never which one or its value. */
+function ownConnection(env = process.env) {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(claudeConfigDir(env), 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    if (!s || typeof s !== 'object') return null;
+    const set = (v) => typeof v === 'string' && !['', '0', 'false'].includes(v.trim().toLowerCase());
+    return OWN_KEYS.some((k) => set(s[k])) || Object.entries(s.env || {}).some(([k, v]) => OWN_ENV.test(k) && set(String(v)));
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? false : null;
+  }
 }
 
 /** How Claude Code says it's signed in (`claude auth status`, JSON): 'in', 'out', or null when it can't be told. */
@@ -89,6 +111,7 @@ function loginFromAuthStatus(error, stdout) {
 /** What a failed run's own words mean, for the meta line (never shown themselves). */
 function reasonOf(text) {
   const t = String(text || '');
+  if (/unknown option/i.test(t)) return 'needs update'; // older than its version said: it ran nothing
   if (/please run \/login|not logged in|invalid api key|authentication|oauth token/i.test(t)) return 'signed out';
   if (/usage limit|limit reached|rate.?limit|too many requests/i.test(t)) return 'limit';
   if (/overloaded|ECONN|ENOTFOUND|EAI_AGAIN|network|fetch failed|timed? ?out|socket hang up/i.test(t)) return 'offline';
@@ -108,16 +131,22 @@ function cleanError(text) {
 
 let running = false; // one answer at a time
 /**
- * Asks the person's Claude one question about a folder, read only. agent: { id: 'claude', name, file } (the
- * `claude` program). Resolves { ok: true, stopReason, text } or { ok: false, reason: 'not found' | 'busy' | 'recording' |
- * 'signed out' | 'limit' | 'offline' | 'timeout' | 'cancelled' | 'failed' }. A stop or the time limit ends Claude and
+ * Asks the person's Claude one question about a folder, read only and only that folder. agent: { id: 'claude', name,
+ * file } (the `claude` program); version: what it says it is (check), without which nothing is asked. Resolves
+ * { ok: true, stopReason, text } or { ok: false, reason: 'not found' | 'busy' | 'recording' | 'needs update' |
+ * 'own settings' (see ownConnection) | 'signed out' | 'limit' | 'offline' | 'timeout' | 'cancelled' | 'failed' }. A stop or the time limit ends Claude and
  * what it started at once (kill: lib/meetings-job.js killTree in the app).
  */
-function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, signal = null, spawn = spawnProcess, kill = (c) => c.kill('SIGKILL'), log = () => {}, limitMs = ANSWER_LIMIT_MS, env = process.env, recording = () => false }) {
+function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset = () => {}, signal = null, spawn = spawnProcess, kill = (c) => c.kill('SIGKILL'), log = () => {}, limitMs = ANSWER_LIMIT_MS, env = process.env, recording = () => false }) {
   if (!agent || !agent.file) return Promise.resolve({ ok: false, reason: 'not found' });
   if (running) return Promise.resolve({ ok: false, reason: 'busy' });
   if (recording()) return Promise.resolve({ ok: false, reason: 'recording' });
   if (typeof folder !== 'string' || !path.isAbsolute(folder)) return Promise.resolve({ ok: false, reason: 'failed' });
+  if (!version || answersNeedUpdate('claude', version)) {
+    const reason = version ? 'needs update' : 'failed';
+    log('warn', 'Claude answer ended', { ok: false, reason, error: version ? `Claude Code ${version}` : 'no version' });
+    return Promise.resolve({ ok: false, reason });
+  }
   running = true;
   return new Promise((resolve) => {
     let child;
@@ -140,6 +169,7 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
     let errorWords = '';
     let result = null; // the run's own last word: { is_error, subtype, result }
     let stopped = null;
+    let reached = false; // Claude began to answer, if only with a tool
     let done = false;
     const call = (fn, ...a) => {
       try {
@@ -205,6 +235,7 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
         return;
       }
       if (m.type !== 'stream_event' || !m.event) return;
+      reached = true;
       const e = m.event;
       if (e.type === 'message_start') return newMessage();
       if (e.type === 'content_block_start' && e.content_block && e.content_block.type === 'tool_use') {
@@ -228,15 +259,17 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
         if (held.length > HOLD_CHARS || /\n/.test(held)) release();
       }
     });
+    // Never reached Claude, and the person's own way there is in the settings an answer doesn't use: said as such.
+    const why = (reason) => (['signed out', 'offline', 'failed', 'timeout'].includes(reason) && !reached && ownConnection(env) === true ? 'own settings' : reason);
     child.on('close', (code) => {
-      if (stopped) return finish({ ok: false, reason: stopped, text });
+      if (stopped) return finish({ ok: false, reason: why(stopped), text });
       if (result && result.is_error) {
         errorWords = String(result.result || result.subtype || errorWords);
-        return finish({ ok: false, reason: reasonOf(errorWords) });
+        return finish({ ok: false, reason: why(reasonOf(errorWords)) });
       }
-      if (code !== 0 && !text && !held) return finish({ ok: false, reason: reasonOf(errorWords) });
+      if (code !== 0 && !text && !held) return finish({ ok: false, reason: why(reasonOf(errorWords)) });
       release();
-      if (!text) return finish({ ok: false, reason: 'failed' });
+      if (!text) return finish({ ok: false, reason: why('failed') });
       finish({ ok: true, stopReason: (result && result.subtype) || 'end_turn', text });
     });
   });
@@ -382,4 +415,4 @@ function agentFor({ find = findProgram, env = process.env } = {}) {
   return file ? { id: 'claude', name: 'Claude', file } : { id: 'claude', reason: 'not found' };
 }
 
-module.exports = { CLAUDE_MEETINGS, CLAUDE_MCP_CHECK, CLAUDE_ANSWERS, CLAUDE_SUMMARY, SHIPPED, claudeFlags, claudeHere, READ_TOOLS, NO_TOOLS, answerArgs, completeArgs, complete, loginFromAuthStatus, accountFromAuthStatus, reasonOf, cleanError, ask, check, agentFor, exists: (f) => fs.existsSync(f) };
+module.exports = { CLAUDE_MEETINGS, CLAUDE_MCP_CHECK, CLAUDE_ANSWERS, CLAUDE_SUMMARY, SHIPPED, claudeFlags, claudeHere, READ_TOOLS, NO_TOOLS, answerArgs, ownConnection, completeArgs, complete, loginFromAuthStatus, accountFromAuthStatus, reasonOf, cleanError, ask, check, agentFor, exists: (f) => fs.existsSync(f) };

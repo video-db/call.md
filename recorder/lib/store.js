@@ -259,7 +259,7 @@ function tryWriteCall(file, value, { writer, base, requires, strict, intent, cap
     else {
       const Gate = require('./meeting-guard');
       Gate.withMutation(path.basename(path.dirname(file)), c => Gate.replace(c, userPath(file), `${JSON.stringify(value, null, 2)}\n`, undefined, intent, !intent),
-        { ...Gate.whoIs(info), source: Info.witness(info), reply });
+        { ...Info.caller(info), reply });
     }
   } catch (error) {
     if (capture && error.code === 'EANOTHER') return false;
@@ -302,6 +302,22 @@ function readJson(file, fallback = null, busy = fallback) {
     return readJsonStrict(file);
   } catch (error) {
     return TRANSIENT_IO.has(error?.code) ? busy : fallback;
+  }
+}
+
+/** The file is there but the system refuses to read it, for whatever reason (Windows gives some holds the code UNKNOWN). */
+const refusedRead = (error) => Boolean(error?.syscall) && error.code !== 'ENOENT';
+
+/**
+ * A file that decides a later write: read again for a moment while another program holds it. READ_BUSY when it is still
+ * held then, or can't be read for any other reason, so the caller doesn't take it for an empty one; null when it is
+ * missing or damaged.
+ */
+function readJsonHeld(file, { tries } = {}) {
+  try {
+    return retrying(() => readJsonStrict(file), { tries });
+  } catch (error) {
+    return refusedRead(error) ? READ_BUSY : null;
   }
 }
 
@@ -377,7 +393,7 @@ function appendToCall(file, value, { writer, info, reply }) {
     } finally {
       fs.closeSync(fd);
     }
-  }, { ...Gate.whoIs(info), source: require('./meeting-info').witness(info), reply }));
+  }, { ...require('./meeting-info').caller(info), reply }));
 }
 
 /**
@@ -450,6 +466,8 @@ module.exports = {
   freshFiles,
   ensureDir,
   retrying,
+  refusedRead,
+  readJsonHeld,
   renameRetrying,
   sleepSync,
   writeFileAtomic,

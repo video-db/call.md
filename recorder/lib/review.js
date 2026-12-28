@@ -362,6 +362,10 @@ function claudeAppHere() {
   return Boolean(appPath({ id: 'claude' }));
 }
 
+// The published page is read by everyone it is shared with, so it says the second one for either (review-page/header.js).
+const NO_MICROPHONE = "Your microphone isn't in this recording.";
+const NO_SIDE = "One side's sound isn't in this recording.";
+
 /**
  * What to say when the capture program reports missing_audio_sources: a side it was to record has no sound in the file.
  * It reports a side that was muted all the way through too, and that is no fault: null. On Windows only the microphone
@@ -386,7 +390,7 @@ function missingSound(events, stretches, spanSec, platform) {
   const meant = platform === 'win32' ? recorded.filter((side) => side === 'me') : recorded;
   if (!meant.length || meant.some(mutedThroughout)) return null;
   if (recorded.length === 1) return 'This recording has no sound.';
-  return platform === 'win32' ? "Your microphone isn't in this recording." : "One side's sound isn't in this recording.";
+  return platform === 'win32' ? NO_MICROPHONE : NO_SIDE;
 }
 
 /**
@@ -909,6 +913,8 @@ module.exports = {
   SPEAKER,
   NO_COACH,
   NO_SPEECH,
+  NO_MICROPHONE,
+  NO_SIDE,
   clip,
   clockOf,
   dur,

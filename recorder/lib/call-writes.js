@@ -15,6 +15,7 @@ const { Worker } = require('node:worker_threads');
 const { AddonGate, shared, OPERATION, RECORDING } = require('./addon-gate');
 const F = require('./call-files');
 const Gate = require('./meeting-guard');
+const Info = require('./meeting-info');
 const drive = require('./drive');
 const { realPath } = require('./file-id');
 const lock = require('./meeting-lock');
@@ -274,7 +275,7 @@ class CallWrites {
       for (const id of F.waiting()) once('waitingRow', { id });
       for (const id of new Set([...inside, ...Gate.leftovers(ids)])) {
         const info = store.readInfo(path.join(P.meetingsRoot(), id, 'info.json'));
-        if (info && info !== store.READ_BUSY) once('sweep', { id, source: Gate.look(id), ...Gate.whoIs(info) });
+        if (info && info !== store.READ_BUSY) once('sweep', { id, ...Info.caller(info), source: Gate.look(id) });
       }
     } catch (error) {
       this.log('info', 'what is left of earlier saves waits for the next launch', { error: error.code || error.name });

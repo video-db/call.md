@@ -5,20 +5,27 @@ on:
 permissions: {}
 jobs:
   type:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
     steps:
+      # A label is often added a moment after the pull request is opened, so the present labels are read, for up to a minute.
       - name: Require one release type
         env:
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ github.token }}
+          LABELS_PATH: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
         run: |
-          node <<'JS'
-          const types = ['breaking', 'feature', 'fix', 'improvement', 'docs', 'chore'];
-          const labels = JSON.parse(process.env.LABELS);
-          if (types.filter(type => labels.includes(type)).length !== 1) {
-            throw Error('Apply exactly one label from ' + types.join(', '));
-          }
-          JS
+          for attempt in 1 2 3 4 5 6 7; do
+            [ "$attempt" = 1 ] || sleep 10
+            count=$(gh api "$LABELS_PATH" --jq '[.[].name | select(IN("breaking", "feature", "fix", "improvement", "docs", "chore"))] | length') || count='?'
+            echo "Release types on this pull request: $count"
+            [ "$count" != 1 ] || exit 0
+          done
+          echo '::error::Apply exactly one label from breaking, feature, fix, improvement, docs, chore'
+          exit 1
   naming:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

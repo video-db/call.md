@@ -1,20 +1,23 @@
 name: Tests
 
 # macOS only for now: Linux has five known failures because of GNU tar.
+# A draft gets no run by itself. For a branch or a draft: gh workflow run tests.yml --ref <branch>
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   tests:
     name: Recorder and root tests (macOS)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:

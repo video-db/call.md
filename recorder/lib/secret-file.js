@@ -62,23 +62,31 @@ function open(key, buffer) {
   }
 }
 
-/** The key in the file, or null when the file is missing or is not a key (not exactly 32 bytes). */
+/**
+ * The key in the file, or null when the file is missing or is not a key (not exactly 32 bytes). A file another program
+ * holds just now is neither: that error is thrown, so the caller can read again.
+ */
 function loadKey(file) {
   try {
     const key = fs.readFileSync(userPath(file));
     return isKey(key) ? key : null;
-  } catch {
+  } catch (error) {
+    if (store.refusedRead(error)) throw error;
     return null;
   }
 }
 
 /**
- * The key in the file, made first when there is none or the file is damaged: 32 random bytes,
+ * The key in the file, made first when there is none, the file is damaged or it can't be read: 32 random bytes,
  * written whole (a temp file, then a rename) and readable only by the person's account.
  */
 function loadOrCreateKey(file) {
-  const saved = loadKey(file);
-  if (saved) return saved;
+  try {
+    const saved = store.retrying(() => loadKey(file));
+    if (saved) return saved;
+  } catch {
+    // Still not readable: what is about to be saved is sealed whole, so a new key serves it.
+  }
   const key = crypto.randomBytes(KEY_BYTES);
   store.writeFileAtomic(file, key, store.FILE_MODE);
   return key;

@@ -8,6 +8,7 @@ const path = require('path');
 const P = require('../lib/paths');
 const D = require('../lib/app-data');
 const { summaryBodyHash } = require('../lib/summary-ai');
+const { holdReads } = require('./held-file');
 const root = P.meetingsRoot();
 const id = '2026-12-09-0900-design';
 const dir = P.meetingDir('', id);
@@ -83,6 +84,44 @@ test('action item ticks are kept in the call’s folder, only for items of its o
   fs.writeFileSync(path.join(dir, 'summary.md'), '# Call\n\nMy own notes.\n');
   assert.deepEqual(D.callDetail('', id).ticks, []);
   fs.rmSync(file); fs.rmSync(path.join(dir, 'summary.md')); fs.rmSync(path.join(dir, 'summary.json'));
+});
+test('a tick never erases the others while another program holds the file', (t) => {
+  const markdown = '# Call\n\n## Overview\nShip it.\n';
+  const texts = ['one', 'two', 'three'];
+  fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
+  fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ status: 'ready', markdown_hash: summaryBodyHash(markdown), summary: { overview: [{ text: 'Ship it.', at: 1 }], actionItems: texts.map((text) => ({ text, at: 1 })) } }));
+  const file = path.join(dir, 'actions.json');
+  const read = fs.readFileSync;
+  const saved = () => JSON.parse(read(file, 'utf8')).done;
+  fs.writeFileSync(file, JSON.stringify({ done: ['one', 'two'] }));
+  assert.deepEqual(D.callDetail('', id).ticks, ['one', 'two']);
+  // Held for a moment: it is read again, and all are kept.
+  let hold = holdReads(t, file, { times: 2 });
+  assert.deepEqual(D.setTick('', id, 'three', true), { ok: true });
+  assert.equal(hold.refused(), 2);
+  assert.deepEqual(saved(), ['one', 'two', 'three']);
+  // Held longer: not saved, said so, and the file is as it was. Unticking too.
+  const before = read(file, 'utf8');
+  hold = holdReads(t, file, { code: 'UNKNOWN' }); // as Windows says at times
+  assert.deepEqual(D.setTick('', id, 'three', false), { ok: false });
+  assert.equal(hold.refused(), 1, 'an error that repeating rarely mends: said at once');
+  hold.release();
+  hold = holdReads(t, file);
+  assert.deepEqual(D.setTick('', id, 'three', false), { ok: false });
+  assert.equal(read(file, 'utf8'), before);
+  // The page keeps the ticks it last showed, and reads the file again once it is free, though it hasn't changed.
+  assert.deepEqual(D.callDetail('', id).ticks, ['one', 'two']);
+  hold.release();
+  assert.deepEqual(D.callDetail('', id).ticks, ['one', 'two', 'three']);
+  // A held summary isn't one without that item.
+  hold = holdReads(t, path.join(dir, 'summary.json'));
+  assert.deepEqual(D.setTick('', id, 'one', false), { ok: false });
+  hold.release();
+  // A damaged file still counts as none ticked.
+  fs.writeFileSync(file, '{"done": ["on');
+  assert.deepEqual(D.setTick('', id, 'two', true), { ok: true });
+  assert.deepEqual(saved(), ['two']);
+  for (const name of ['actions.json', 'summary.md', 'summary.json']) fs.rmSync(path.join(dir, name));
 });
 test('seek rejects nonnumeric, nonfinite and out-of-recording offsets', () => {
   for (const at of [-1, Infinity, NaN, '2', null, 60, {}]) assert.equal(D.seekTime(at, 60), null);

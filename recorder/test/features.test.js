@@ -39,6 +39,8 @@ test('each state with its fix', () => {
   assert.deepEqual([s({ checking: true }).state, s({ checking: true }).fix], ['checking', null]);
   assert.deepEqual([s({ card: { state: 'signed-out' } }).state, s({ card: { state: 'signed-out' } }).fix], ['signed-out', { action: 'sign-in' }]);
   assert.deepEqual(s({ card: { state: 'needs-update' } }).fix, { action: 'update', url: 'https://u/claude' });
+  const chatOnly = { chatCard: { state: 'needs-update' } };
+  assert.deepEqual([s(chatOnly).state, s(chatOnly, 'meetings').state, s(chatOnly, 'summary').state], ['needs-update', 'ready', 'ready'], 'too old for chat alone');
   const cal = s({}, 'meetings', { calendar: { 'claude-code': false } });
   assert.deepEqual([cal.state, cal.fix], ['needs-calendar', { action: 'connect-calendar', url: 'https://c/claude', account: 'alex@example.com' }]);
   assert.equal(s({}, 'chat', { calendar: { 'claude-code': false } }).state, 'ready', 'a calendar matters to meetings only');
@@ -95,7 +97,7 @@ test('main: features in Settings and the app, the messages, and the calendar fro
   assert.match(main, /features: featuresState\(s, \{ forSettings: true \}\), \/\/ Inside Call\.md/);
   assert.match(main, /features: featuresState\(\), \/\/ Inside Call\.md/);
   for (const t of ['engines-check', 'feature-on', 'feature-engine', 'engine-consent', 'engine-fix']) assert.ok(main.includes(`'${t}'`), t);
-  assert.match(main, /needsConsent: \{ feature, engine, text: answerHere\.consentText\(agent\) \}/);
+  assert.match(main, /needsConsent: \{ feature, engine, text: askConsent\(agent\) \}/);
   assert.match(main, /chosen: \{ feature, engine \}/);
   assert.ok(main.includes('calendar: r.calendar, email: r.email || null, checkedAt'), "Codex's calendar and account from its app-server");
   assert.doesNotMatch(main, /log\([^)]*account/i, 'no account in the log');
@@ -111,7 +113,8 @@ test('the messages: consent asked once per engine before a transcript goes out, 
     features: F,
     featuresState: () => F.build({ settings, agents: { codex: { card: ready, consented: Boolean((settings.answer_here_consent || {}).codex) }, 'claude-code': { card: ready, consented: Boolean((settings.answer_here_consent || {}).claude) } }, flags, urls }),
     answerConsent: () => settings.answer_here_consent || {},
-    answerHere: { consentText: (id) => `consent ${id}` },
+    answersAgreed: (id) => Boolean((settings.answer_here_consent || {})[id]), askConsent: (id) => `consent ${id}`,
+    saveConsent: (id) => context.trySettings({ answer_here_consent: { ...settings.answer_here_consent, [id]: 'now' } }),
     summaryEngines: { chooseEngine: (id) => (id === 'claude' || id === 'codex' ? { summary_engine: id } : null) },
     getSettings: () => settings, settingsData: () => ({ data: true }), settingsSender: () => true,
     setSettings: (p) => (settings = { ...settings, ...p }),

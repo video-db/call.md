@@ -13,6 +13,10 @@ const AGENTS = Object.freeze({
   codex: Object.freeze({
     name: 'Codex',
     minVersion: '0.175.0', // the oldest the ACP adapter was tested with
+    // Where an answer or a summary runs with Codex limited to its folder (lib/acp.js folderOnlyArgs), and the permission
+    // says so (lib/answer-here.js). Codex's own sandbox does it, another one on each system, so a system is added here
+    // once the real Codex has been checked on it. Elsewhere Codex works in read-only mode.
+    folderOnlyOn: Object.freeze(['darwin']),
     // OpenAI's Codex documentation; updating is its install step again
     urls: Object.freeze({ install: 'https://developers.openai.com/codex/cli', signin: 'https://developers.openai.com/codex/auth', update: 'https://developers.openai.com/codex/cli' }),
   }),

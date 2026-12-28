@@ -10,10 +10,10 @@
  *   Claude  the same client, but only when CLAUDE_ALLOWED (Anthropic's confirmation that an app may run the person's
  *           own Claude Code on their plan) or in development with CALL_MD_CLAUDE_ACP naming an adapter.
  *
- * One session: Call.md offers no file or shell access of its own, Codex starts limited to reading the call's folder
- * (folderOnlyArgs; the meetings job, which needs the person's connectors, in read-only mode instead), its connectors and
- * MCP servers are off for it, every permission it asks for is refused, the answer streams to onText, and a signal or a
- * time limit cancels. Prompts and answers are never logged.
+ * One session: Call.md offers no file or shell access of its own, Codex starts limited to reading the call's folder where
+ * that was checked (folderOnlyArgs, local-agents.js folderOnlyOn) and works in read-only mode elsewhere and for the
+ * meetings job, its connectors and MCP servers are off for an answer, every permission it asks for is refused, the answer
+ * streams to onText, and a signal or a time limit cancels. Prompts and answers are never logged.
  */
 
 const crypto = require('crypto');
@@ -25,6 +25,7 @@ const P = require('./paths');
 const { EventEmitter } = require('events');
 const { spawn: spawnProcess, execFile } = require('child_process');
 const { findProgram, searchFolders } = require('./agent-programs');
+const localAgents = require('./local-agents');
 
 const CLAUDE_ALLOWED = false;
 const CODEX_ADAPTER = path.join(__dirname, '..', 'vendor', 'codex-acp', 'codex-acp.mjs');
@@ -146,7 +147,7 @@ function folderOnlyArgs(file, profile, { realpath = fs.realpathSync } = {}) {
  * How to start an agent's adapter: { id, name, module, env, mode } (a Node module, run by lib/acp-host.js; mode: the one
  * the agent has to start in) or { id, reason } when it can't be used here.
  */
-function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig, realpath } = {}) {
+function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig, realpath, folderOnly = localAgents.AGENTS.codex.folderOnlyOn.includes(platform) } = {}) {
   const a = AGENTS.find((x) => x.id === id);
   if (!a) return { id, reason: 'unknown' };
   if (id === 'claude') {
@@ -171,10 +172,12 @@ function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome
   // about a call has them off.
   if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file } };
   const config = quietCodexConfig({ env, home, ...(readConfig ? { read: readConfig } : {}) });
+  const base = { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config) };
+  if (!folderOnly) return { id, name: a.name, namesMessages: true, module: adapter, env: base };
   const profile = `callmd-${crypto.randomBytes(6).toString('hex')}`;
   const start = JSON.stringify(folderOnlyArgs(file, profile, { realpath }));
   // INITIAL_AGENT_MODE empty: one in the person's environment would start the adapter in another mode.
-  return { id, name: a.name, namesMessages: true, module: adapter, mode: folderMode(profile), env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config), CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
+  return { id, name: a.name, namesMessages: true, module: adapter, mode: folderMode(profile), env: { ...base, CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
 }
 
 /**

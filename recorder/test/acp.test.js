@@ -100,11 +100,15 @@ test('signed out, crashed, missing or not allowed: a plain reason, never an answ
 
 test('which agents: Codex through the vendored adapter and the person\'s own codex; Claude only when allowed or in development', () => {
   const find = (id) => (id === 'codex' ? '/u/.local/bin/codex' : id === 'claude' ? '/u/.local/bin/claude' : null);
-  const codex = acp.adapterFor('codex', { find, env: {}, readConfig: () => '' });
+  const codex = acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform: 'darwin' });
   const profile = codex.mode.replace('permission-profile:', '');
   assert.match(profile, /^callmd-[0-9a-f]{12}$/);
-  assert.notEqual(acp.adapterFor('codex', { find, env: {}, readConfig: () => '' }).mode, codex.mode, 'a new name each time: one in the person\'s config can\'t widen it');
+  assert.notEqual(acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform: 'darwin' }).mode, codex.mode, 'a new name each time: one in the person\'s config can\'t widen it');
   assert.deepEqual(codex, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, mode: acp.folderMode(profile), env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false }, mcp_servers: {} }), CALL_MD_CODEX_ARGS: JSON.stringify(acp.folderOnlyArgs('/u/.local/bin/codex', profile)), INITIAL_AGENT_MODE: '' } });
+  for (const platform of ['win32', 'linux']) {
+    const { mode, env } = acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform });
+    assert.deepEqual([mode, Object.keys(env)], [undefined, ['CODEX_PATH', 'CODEX_CONFIG']], `${platform}: read-only mode as before, until the limit has been checked there`);
+  }
   assert.ok(!('ELECTRON_RUN_AS_NODE' in codex.env), 'never Electron as Node: the built app has that fuse off');
   assert.ok(fs.existsSync(acp.CODEX_ADAPTER), 'the adapter ships with Call.md');
   assert.match(fs.readFileSync(path.join(path.dirname(acp.CODEX_ADAPTER), 'LICENSE'), 'utf8'), /Apache License/);

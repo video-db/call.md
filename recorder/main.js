@@ -5555,7 +5555,7 @@ async function featureMessage(event, msg) {
       return { ...settingsData(), needsConfirm: { feature, from: current, to: engine, account: offered.account || null } };
     }
     if (msg.type === 'engine-consent') {
-      // The person agreed once to what this engine reads and where it goes: a call's transcript (chat, summary), or
+      // The person agreed once to what this engine reads and where it goes: a call's transcript (chat; the summary never asks), or
       // the calendar (meetings, Claude Code's own one-line consent).
       if (feature === 'meetings') {
         if (agent !== 'claude') return refused();

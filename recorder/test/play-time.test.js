@@ -15,6 +15,7 @@ const path = require('path');
 const MIX = require('../lib/mix');
 const { fileClock, clipOf, playShown } = require('../lib/play-time');
 const { recordingStart } = require('../lib/recording-file');
+const T = require('../lib/transcript');
 const { buildReview } = require('../lib/review');
 
 const [OUTSIDE, UNKNOWN] = ['outside', 'unknown'];
@@ -52,6 +53,67 @@ test('a pause and a mute stay in the file: a line plays, and a clip is cut, wher
   both(call(105.277, measured, { length_sec: 110.08 }), real); // an earlier version didn't save the start: the length proves it
   const { model } = places(call(105.277, measured, { length_sec: 110.08 }));
   assert.deepEqual(model.segments.map((l) => Math.round(l.start)), [13, 36, 73], 'the shown times still leave the pause out');
+});
+
+test('opening lines filled in from the recording play where they are in it, and so does a clip of them', () => {
+  const word = (text, at) => ({ word: text, start: at + 4.803, end: at + 5.103 }); // as VideoDB indexes the file
+  const live = [...measured.slice(0, 2), says(13.089), says(55.955)];
+  const filled = T.headLines([word('Good', 3), word('morning.', 4.2), word('hello', 13.1), word('there', 13.4)], live, t0);
+  assert.deepEqual(filled.map((l) => l.text), ['Good morning.']);
+  for (const saved of [{ began_at: iso(-4.803) }, {}]) { // an earlier call too
+    const raw = call(105.277, [...live, ...filled], { length_sec: 110.08, ...saved });
+    both(raw, [7.8, 17.9, 60.8]);
+    const clock = fileClock(raw);
+    assert.deepEqual(clipOf(clock, 7.803, 15).from, 7.803);
+    assert.ok(Math.abs(clipOf(clock, 7.803, 15).to - 19.803) < 0.01, 'the end is a live line');
+    // The first live line is said at 13.089 s. A clip and a summary name it by its whole second, and mean the same line.
+    for (const sec of [13, 13.089]) {
+      assert.ok(Math.abs(clipOf(clock, sec, 15).from - (sec + 4.803)) < 0.01, `clip from ${sec}`);
+      assert.ok(Math.abs(playShown({ clock: { ...clock, skips: [] } }, sec).at - (sec + 4.803)) < 0.01, `click at ${sec}`);
+    }
+    // A tip after the last opening line has the call's time.
+    assert.ok(Math.abs(playShown({ clock: { ...clock, skips: [] } }, 10).at - 14.803) < 0.01);
+    const { from, to } = clipOf(clock, 13, 16); // 0:13 to 0:16
+    assert.deepEqual([from, to].map((v) => Math.round(v * 10) / 10), [17.8, 20.8]);
+  }
+});
+
+test('an opening line in the same second as the first live line keeps its own place', () => {
+  const live = [says(13.9)];
+  const filled = { ...says(13.2, 'good morning'), filled: true };
+  const raw = call(60, [...live, filled], { length_sec: 64.8, began_at: iso(-4.8) });
+  both(raw, [13.2, 18.7]);
+});
+
+test('opening lines that run up to the first live line leave its whole second to it', () => {
+  const words = Array.from({ length: 20 }, (_, i) => ({ word: `w${i}`, start: 8 + i * 0.3, end: 8.4 + i * 0.3 }));
+  const live = [says(13.4)];
+  const filled = T.headLines(words, live, t0);
+  assert.ok(filled.length && (filled.at(-1).end - t0) / 1000 > 13, 'the last opening line ends after 0:13');
+  const clock = fileClock(call(60, [...live, ...filled], { length_sec: 64.8, began_at: iso(-4.8) }));
+  assert.deepEqual([12, 13, 13.4].map((sec) => Math.round(playShown({ clock: { ...clock, skips: [] } }, sec).at * 10) / 10), [12, 17.8, 18.2]);
+});
+
+test('opening lines keep their place in a call without a live line, with a pause or with a restart before the first one', () => {
+  // This version fills in no line in these calls. One that is there all the same, from an earlier version, has the file's time.
+  const opening = { ...says(8, 'good morning'), filled: true };
+  const pause = [{ t: 'paused', ts: ms(10) }, { t: 'resumed', ts: ms(20) }];
+  const words = [{ word: 'good', start: 8, end: 8.4 }, { word: 'morning', start: 8.5, end: 9 }];
+  assert.deepEqual([[], [...pause, says(30)]].map((events) => T.headLines(words, events, t0)), [[], []]);
+  assert.equal(T.beginsWithCall([...crash(10, 12), says(30)], { duration_sec: 60, export: { source: 'file', length_sec: 64.8 } }), false);
+  both(call(60, [opening], { length_sec: 64.8, began_at: iso(-4.8) }), [8]);
+  both(call(60, [opening, ...pause, says(30)], { length_sec: 64.8, began_at: iso(-4.8) }), [8, 34.8]);
+  both(call(60, [opening, ...crash(10, 12), says(30)], { length_sec: 53, began_at: iso(7) }), [8, 23]);
+});
+
+test("without an opening line every time is the call's, also with a line filled in later or fetched after a loss", () => {
+  const later = { ...says(30), filled: true };
+  const pause = [{ t: 'paused', ts: ms(6) }, { t: 'resumed', ts: ms(8) }];
+  for (const events of [[], [says(13)], [says(13), later], [{ ...says(4), backfill: true }, says(13)], [...pause, says(13)], [...crash(6, 8), says(13)]]) {
+    const clock = fileClock(call(60, events, { length_sec: 64.8, began_at: iso(-4.8) }));
+    assert.equal(clock.headTo, undefined);
+    assert.ok(Math.abs(playShown({ clock: { ...clock, skips: [] } }, 5).at - 9.8) < 0.01);
+  }
 });
 
 test('a length that does not show the pauses, and a recording that is no file: as before', () => {

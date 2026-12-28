@@ -689,9 +689,10 @@ test("a plan's limit that refuses a step is in the log, once for each kind", asy
   for (let n = 0; n < 3; n += 1) {
     assert.equal(ctx.rec.guardCredit(refused('usage_limit_reached', { action: 'clip_edit', limit: 5 })), true);
     assert.equal(ctx.rec.guardCredit(refused('feature_requires_pro', { feature: 'download' })), true);
+    assert.equal(ctx.rec.guardCredit(refused('feature_requires_pro', { feature: 'Words of a call' })), true);
   }
   const said = ctx.logs.filter((l) => /plan's limit/.test(l.msg)).map((l) => [l.action, l.limit]);
-  assert.deepEqual(said, [['clip_edit', 5], [null, null]]);
+  assert.deepEqual(said, [['clip_edit', 5], ['download', null], [null, null]]);
   await ctx.rec.shutdown();
 });
 

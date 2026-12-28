@@ -3771,3 +3771,20 @@ test('a call whose folder was renamed by hand opens and gets its recording', asy
   assert.equal(store.readJson(path.join(path.dirname(dir), renamed, 'info.json')).export.status, 'ready');
   assert.equal(fs.existsSync(dir), false);
 });
+
+test('a clip after the last certain line of a log that lost lines, or across it, is refused with the reason and never asked for', async (t) => {
+  const f = fixture(t), startedAt = Date.parse(f.read().started_at), at = (sec) => startedAt + sec * 1000;
+  const asked = [];
+  f.rec.client = async () => ({ apiKey: 'a1', clip: async (collection, videoId, from, to) => { asked.push([from, to].map(Math.round)); throw new Error('far enough'); } });
+  for (const e of [{ t: 'transcript', src: 'me', ts: at(42), start: at(40), end: at(42), text: 'The last line' }, { t: 'ended', ts: at(120), kept: true }]) store.appendJsonLine(path.join(path.dirname(f.info), 'events.jsonl'), e);
+  const save = (length) => store.writeJson(f.info, { ...f.read(), status: 'complete', ended_at: new Date(at(120)).toISOString(), export: { status: 'ready', source: 'file', video_id: 'video-a', stream_url: stream, length_sec: length, began_at: new Date(at(-5)).toISOString() } });
+  const clip = async (start, end) => { const n = asked.length; const answer = await f.rec.clip({ meeting: id, start, end }).catch((error) => { assert.equal(error.message, 'far enough'); }); return asked.length > n ? asked.at(-1) : answer; };
+  save(110); // 15 s of the call are not in the file
+  const why = { ok: false, message: "Can't find that moment in the recording." };
+  assert.deepEqual(await clip('01:00', '01:10'), why);
+  assert.deepEqual(await clip('00:30', '01:00'), why, 'not cut short');
+  assert.deepEqual(asked, []);
+  assert.deepEqual(await clip('00:30', '00:42'), [35, 47]);
+  save(125); // it ends with the call
+  assert.deepEqual(await clip('00:30', '01:00'), [35, 65]);
+});

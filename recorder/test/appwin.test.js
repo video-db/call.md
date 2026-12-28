@@ -167,7 +167,9 @@ test("a click plays the moment's own place in the file, and says why when there 
   const found = await click({ began: -4.8 });
   assert.equal(found.answer.ok, true);
   assert.match(found.executions[0], /v\.currentTime = 49\.8;/);
-  for (const [clock, message] of [[{ began: 50 }, 'That moment is outside the recording.'], [{ unknown: true }, "Can't find that moment in the recording."]]) {
+  assert.match((await click({ began: -4.8, lostFrom: 46 })).executions[0], /v\.currentTime = 49\.8;/, 'before the place where the log lost a line');
+  for (const [clock, message] of [[{ began: 50 }, 'That moment is outside the recording.'], [{ unknown: true }, "Can't find that moment in the recording."],
+    [{ began: -4.8, lostFrom: 40 }, "Can't find that moment in the recording."]]) {
     const { answer, executions } = await click(clock);
     assert.deepEqual({ ...answer }, { ok: false, message });
     assert.deepEqual(executions, []);

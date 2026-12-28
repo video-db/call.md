@@ -177,9 +177,44 @@ test('a call cut off by a crash: its file goes on after the last saved moment, s
   both(crashed(148.5, restarted, { length_sec: 93, recording_id: 'live-1' }), [21.8, OUTSIDE, OUTSIDE]);
 });
 
+const unsure = (raw, at = 1) => { Object.defineProperty(raw.events, 'unsure', { value: at }); return raw; }; // as readLog says it
+/** The log's last lines never reached it: what comes from "at" on is from the marks file. */
+const kept = (raw, at = -1) => { raw.events = raw.events.map((e, i) => (i >= at && at >= 0) || e.t === 'ended' ? { ...e, kept: true } : e); return raw; };
+
+test('a lost line can be a sleep: what was said after the last certain one has no place, unless the file has all of the call', () => {
+  // Asleep from 40 to 50 s. The line that said so is lost, and the file doesn't have the sleep.
+  const lines = [says(13), says(30), says(55), says(80)];
+  const file = { began_at: iso(-4.8), length_sec: 94.8 };
+  for (const [how, raw] of [['unsure', (exp, reason) => { const c = call(100, lines, exp); if (reason) c.events.at(-1).reason = reason; return unsure(c, 3); }],
+    ['kept', (exp) => kept(call(100, lines, exp))]]) {
+    const at = how === 'kept' ? [17.8, 34.8, 59.8, 84.8] : [17.8, 34.8, UNKNOWN, UNKNOWN];
+    both(raw(file), at); // the last certain line whole
+    const clock = fileClock(raw(file));
+    const sure = how === 'kept' ? 82 : 32; // the last event before the lost ones
+    assert.ok(Math.abs(clock.lostFrom - sure) < 0.01, how);
+    assert.deepEqual(clipOf(clock, sure - 10, sure - 1), { from: sure - 5.2, to: sure + 3.8 }, 'before it: cut as ever');
+    assert.deepEqual(clipOf(clock, sure - 5, sure + 5), { none: UNKNOWN }, 'across it: refused, not cut short');
+    assert.deepEqual(clipOf(clock, sure + 5, sure + 9), { none: UNKNOWN });
+    // Nothing is missing: the file ends with the call.
+    both(raw({ ...file, length_sec: 104.8 }), [17.8, 34.8, 59.8, 84.8]);
+  }
+  // After a crash nobody knows when the call ended, so its length says nothing.
+  assert.equal(fileClock(unsure((() => { const c = call(100, lines, { ...file, length_sec: 104.8 }); c.events.at(-1).reason = 'interrupted'; return c; })(), 3)).lostFrom, 32.001);
+  // A known sleep before the lost line, and one that is lost: nobody can say which of them the file has.
+  const slept = { t: 'slept', ts: ms(25), from: ms(20), to: ms(25) };
+  assert.equal(fileClock(unsure(call(100, [slept, ...lines], file), 4)).lostFrom, 20);
+  // The other way round: the lost one was at 20 s, and one from 60 to 65 s is in the log. Nothing between them has a place.
+  const later = { t: 'slept', ts: ms(65), from: ms(60), to: ms(65) };
+  both(unsure(call(100, [says(13), says(30), later, says(70)], { ...file, length_sec: 99.8 }), 2), [17.8, UNKNOWN, UNKNOWN]); // as long as the logged sleep: no proof
+  assert.equal(fileClock(unsure(call(100, [says(13), later, says(70)], { ...file, length_sec: 99.8 }), 2)).lostFrom, 15.001);
+  // The last line before the lost one counts by its place in the log, also when an earlier one has a later time.
+  const back = call(100, lines, file); back.events[1].ts = ms(90);
+  assert.equal(fileClock(unsure(back, 3)).lostFrom, 32.001);
+  assert.equal(fileClock(unsure(call(100, lines, file), 0)).lostFrom, 0);
+  assert.equal(fileClock(call(100, lines, file)).lostFrom, undefined, 'a log that lost nothing');
+});
+
 test('a log that lost a line: its file\'s length proves nothing, as a sleep or a restart can be what is missing', () => {
-  const unsure = (raw, at = 1) => { Object.defineProperty(raw.events, 'unsure', { value: at }); return raw; }; // as readLog says it
-  const kept = (raw) => { raw.events = raw.events.map((e) => (e.t === 'ended' ? { ...e, kept: true } : e)); return raw; };
   for (const [how, lost] of [['unsure', unsure], ['kept', kept]]) {
     // Asleep for 5 s, not in the file and not in the log. It began at -4.8 s, and its length would say 0.2 s.
     const p = places(lost(call(100, [says(13), says(55)], { length_sec: 99.8 })));
@@ -187,12 +222,12 @@ test('a log that lost a line: its file\'s length proves nothing, as a sleep or a
     assert.deepEqual(p.play, [13, 55], `${how}: as before`);
     // Two sleeps of 10 s: the file has the one in the log and lacks the lost one. Its length would say the reverse.
     const slept = { t: 'slept', ts: ms(40), from: ms(30), to: ms(40) };
-    both(lost(call(100, [says(13), slept, says(55)], { length_sec: 94.8, began_at: iso(-4.8) })), [17.8, UNKNOWN]);
+    both(lost(call(100, [says(13), slept, says(55)], { length_sec: 94.8, began_at: iso(-4.8) }), 3), [17.8, UNKNOWN]);
   }
   // The first of two files, with a sleep: the log says when it ended, but not when a line can be missing anywhere.
   const first = () => call(148.5, [...restarted, { t: 'slept', ts: ms(40), from: ms(30), to: ms(40) }], { length_sec: 95.5, recording_id: 'live-1', began_at: iso(-4.8) });
   for (const raw of [first(), kept(first())]) assert.equal(fileClock(raw).lostFrom, undefined);
-  assert.equal(fileClock(unsure(first())).lostFrom, 30);
+  assert.equal(fileClock(unsure(first(), 3)).lostFrom, 30);
 });
 
 test('an earlier call that does not say which file was sent: as before', () => {

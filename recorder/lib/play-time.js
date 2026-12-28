@@ -61,6 +61,13 @@ function clockOf(raw) {
 
   const saved = (Date.parse(exp.began_at) - startedAt) / 1000;
   if (saved >= -START_EARLY_SEC && saved < endSec) {
+    const sure = certainTo(events, startedAt, sent >= 0 && sent < runs.length - 1);
+    if (sure < Infinity) {
+      // A lost line can be a sleep. A file that ends with a call that was stopped has all of it.
+      const stopped = events.some((e) => e?.t === 'ended') && !events.some((e) => e?.t === 'ended' && e.reason === 'interrupted');
+      if (stopped && Math.abs(endSec - saved - length) <= FIT_SEC) return { began: saved, length, sleeps: [] };
+      return { began: saved, length, sleeps: [], lostFrom: Math.min(sure, ...asleep(saved).map((s) => s.from)) };
+    }
     const sleeps = asleep(saved);
     if (!sleeps.length) return { began: saved, length, sleeps };
     // The length says whether the file has the sleep, when it is known where the file ends.
@@ -79,6 +86,21 @@ function clockOf(raw) {
   if (sleeps.length && fits(kept) === fits(left)) return null;
   if (fits(kept)) return { began: kept, length, sleeps: [] };
   return fits(left) ? { began: left, length, sleeps } : null;
+}
+
+/**
+ * Up to when the log is known to have every line, in seconds since the start: its last event before the place where one can be
+ * missing, by its place in the log and not by its time (as transcript.js unsureFrom). Infinity when none is. earlier: an earlier file was sent, whose end is in the log, so lost last lines are after it.
+ */
+function certainTo(events, startedAt, earlier) {
+  const kept = earlier ? -1 : events.findIndex((e) => e?.kept);
+  const place = Math.min(events.unsure ?? Infinity, kept < 0 ? Infinity : kept);
+  if (place === Infinity) return Infinity;
+  const ended = events.some((e) => e?.t === 'ended'); // without it, lines added after the call can't be told by their place
+  const last = events.slice(0, place).filter((e) => !e?.filled && (ended || !e?.backfill)).at(-1);
+  if (!Number.isFinite(last?.ts)) return 0;
+  const to = last.t === 'transcript' && Number.isFinite(last.end) ? Math.max(last.ts, last.end) : last.ts; // that line, whole
+  return Math.max(0, (to - startedAt) / 1000) + 0.001;
 }
 
 /** The place of a moment in the file, in seconds, also outside it; null when it isn't known. */

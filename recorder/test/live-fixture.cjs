@@ -15,13 +15,13 @@ const { fakeSdk, FakeCaptureClient, until, useMeetingsDir } = require('./helpers
 const FAST = { wsConnectMs: 500, permissionsMs: 500, listChannelsMs: 500, startMs: 500, startSilenceMs: 300, startSlowMs: 0, captureCommandMs: 200, captureStopMs: 200, captureExitMs: 50, socketCloseMs: 50,
   rtstreamWaitMs: 200, rtstreamPollMs: 10, transcriptSettleMs: 5, transcriptEndMs: 5, exportPollMs: 60_000, indexReadMs: [10], eventStopMs: [10, 20] };
 
-async function setup(t, { timing, thread = true, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-live-')) } = {}) {
+async function setup(t, { timing, hold, thread = true, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-live-')) } = {}) {
   dataDir = fs.realpathSync.native(dataDir);
   const root = useMeetingsDir(path.join(dataDir, 'Call.md'));
   fs.mkdirSync(root, { recursive: true });
-  const flags = new Int32Array(new SharedArrayBuffer(24)), logs = [], flashes = [], notes = [];
+  const flags = new Int32Array(new SharedArrayBuffer(24)), held = new Int32Array(new SharedArrayBuffer(16)), logs = [], flashes = [], notes = [];
   const log = (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) });
-  const writes = new CallWrites({ dataDir, log, test: { file: path.join(__dirname, 'thread-fakes.cjs'), flags: new Int32Array(4),
+  const writes = new CallWrites({ dataDir, log, test: { file: path.join(__dirname, 'thread-fakes.cjs'), hold, flags: held,
     live: { file: thread ? path.join(__dirname, 'live-fakes.cjs') : path.join(dataDir, 'none.cjs'), root, flags } } });
   await writes.start();
   const settings = path.join(dataDir, 'settings.json');
@@ -33,10 +33,12 @@ async function setup(t, { timing, thread = true, dataDir = fs.mkdtempSync(path.j
     ui: { state() {}, pill() {}, flash: (f) => flashes.push(f), caption() {}, tipNice() {} },
     notify: (note) => { notes.push(note); return () => { note.closed = true; }; }, openExternal() {}, openReview() {}, fetch: async () => ({ ok: true, json: async () => ({ id: 'example' }) }),
     platform: 'darwin', arch: 'arm64', macMajor: 14, meetingWatch: false, timing: { ...FAST, ...timing } });
-  const ctx = { rec, writes, dataDir, root, flags, logs, flashes, notes, state };
+  const ctx = { rec, writes, dataDir, root, flags, held, logs, flashes, notes, state };
   t.after(async () => {
     flags.fill(0);
+    held.fill(0);
     Atomics.notify(flags, 1);
+    if (!rec.closed) await rec.shutdown(); // as at Quit: what still waits for a file ends with it, so nothing keeps the test open
     await writes.close(5000);
   });
   await rec.start({ title: 'Price talk' });

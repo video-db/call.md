@@ -286,11 +286,26 @@ test('A drive that answers after that: the message is taken back, and the call i
   await rec.stop('user');
   await until(() => saidOf(ctx).length, 3000, 'the message');
   stick(flags, false);
-  await until(() => flashes.at(-1).kind === 'saved', 5000, 'the Saved card');
-  assert.ok(flashes.some((f) => f.clear && f.slot === saidOf(ctx)[0].slot), 'it leaves the controls');
+  const place = (match) => flashes.findIndex(match), taken = () => place((f) => f.clear && f.slot === saidOf(ctx)[0].slot);
+  await until(() => place((f) => f.kind === 'saved') >= 0, 5000, 'the Saved card');
+  assert.ok(taken() >= 0 && taken() < place((f) => f.kind === 'saved'), 'it leaves the controls first');
   assert.equal(notes.find((n) => /couldn't be saved/.test(n.body)).closed, true);
   assert.deepEqual(kinds(events(m)).slice(-2), ['muted', 'ended']);
   await until(() => !left(dataDir).length, 2000, 'nothing kept');
+});
+
+test('A file of the call that another program holds after Stop: the person hears it then too, and it is finished once it is free', async (t) => {
+  const ctx = await setup(t, { hold: ['metrics.md'], timing: { finishWaitMs: 100, tellWaitsMs: 400 } });
+  const { rec, m, held, flashes } = ctx;
+  Atomics.store(held, 2, 1e6);
+  Atomics.store(held, 1, 1);
+  assert.equal((await rec.stop('user')).saved, false);
+  await until(() => saidOf(ctx).length, 3000, 'the message');
+  assert.match(saidOf(ctx)[0].text, /Call\.md finishes them the next time it starts\.$/);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'recording');
+  Atomics.store(held, 1, 0);
+  await until(() => flashes.some((f) => f.kind === 'saved'), 5000, 'the Saved card');
+  assert.ok(flashes.some((f) => f.clear && f.slot === saidOf(ctx)[0].slot), 'the message goes');
 });
 
 test('Where not even the marks can be kept, the person hears that the end of the transcript may be missing', async (t) => {

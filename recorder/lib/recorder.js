@@ -3202,7 +3202,7 @@ class Recorder {
       // The call shows as processing and Record works again. What comes after the save, comes then.
       this.log('info', 'the files of the call are still being saved', { meeting: m.id });
       const told = setTimeout(() => {
-        if (this.unfinished.has(m) && !this.quitting && !m.refused) this.sayInterrupted(m, { waits: true });
+        if ((this.unfinished.has(m) || m.filesHeld) && !this.quitting && !m.refused) this.sayInterrupted(m, { waits: true });
       }, Math.max(0, this.t.tellWaitsMs - this.t.finishWaitMs));
       told.unref?.();
       finishing.then(() => {
@@ -4257,6 +4257,7 @@ class Recorder {
     // A held file is waited for as long as Call.md runs. The next launch finishes what is left.
     const onHeld = (error) => {
       const code = error.system || error.code;
+      m.filesHeld = true;
       if (m.refused || store.TRANSIENT_IO.has(code) || ['ENOENT', store.NOT_OURS].includes(code)) return;
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: code });
       m.onRefused?.();

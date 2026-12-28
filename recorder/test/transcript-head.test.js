@@ -56,6 +56,15 @@ test('there is nothing to fill when the live transcript began at once, never beg
   assert.deepEqual(T.headLines(words(['Hello', 14, 14.5], ['later.', 15, 15.5]), [live(13, 16, 'x')], START), [], 'words after the first live line are not head');
 });
 
+test('several words the index could not tell apart are left out, and no opening line runs over the live ones', () => {
+  const events = [live(9, 12, 'Then we can start.')];
+  const lines = T.headLines(words(['Hello', 1, 1.4], ['everyone.', 1.5, 2.1], ['103104105106', 5, 46], ['Ready?', 7, 7.5]), events, START);
+  assert.deepEqual(text(lines), ['Hello everyone.', 'Ready?']);
+  assert.ok(lines.every((l) => l.end <= START + 9000));
+  // A slow word is still a word.
+  assert.deepEqual(text(T.headLines(words(['Sooo', 1, 3.9], ['hello.', 4, 4.5]), events, START)), ['Sooo hello.']);
+});
+
 test('a long silence or a long run of words starts a new filled line', () => {
   const run = Array.from({ length: 35 }, (_, i) => [`w${i}`, 1 + i * 0.2, 1.15 + i * 0.2]);
   const lines = T.headLines(words(['One', 1, 1.2], ['two', 1.3, 1.5], ['three', 4, 4.3], ...run.map(([w, s, e]) => [w, s + 10, e + 10])), [live(30, 33, 'x y')], START);

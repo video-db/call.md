@@ -346,7 +346,8 @@ function bothMutedBefore(events, beforeMs) {
  * Transcript events for the seconds a call said before its live transcript began, from the words VideoDB indexed
  * from the recording (the same words, no new request): [{ t: 'transcript', src, text, start, end, ts, filled: true }],
  * times in epoch ms. words: [{ word, start, end }] in seconds of the recording. The words of the first live lines
- * that the recording's clock still reaches are dropped, so a line is never said twice. The recording does not say
+ * that the recording's clock still reaches are dropped, so a line is never said twice. A "word" too long to be
+ * one is left out: its text is a guess, and its line would run over the live ones. The recording does not say
  * who spoke, so a filled line belongs to the other side.
  */
 function headLines(words, events, startedAtMs) {
@@ -355,7 +356,7 @@ function headLines(words, events, startedAtMs) {
   let head = words
     .filter((w) => w && typeof w.word === 'string' && Number.isFinite(Number(w.start)) && Number.isFinite(Number(w.end)))
     .map((w) => ({ word: w.word.trim(), start: Number(w.start), end: Number(w.end), ...(typeof w.speaker === 'string' && w.speaker ? { speaker: w.speaker } : {}) }))
-    .filter((w) => plainWord(w.word) && w.start < first - HEAD_CUT_SEC)
+    .filter((w) => plainWord(w.word) && w.start < first - HEAD_CUT_SEC && w.end - w.start <= WORD_MAX_SEC)
     .sort((a, b) => a.start - b.start);
   // Words the live transcript has too: the end of the head that is the start of the first live lines.
   const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);

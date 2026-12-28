@@ -1890,7 +1890,7 @@
     if (notes.length) {
       const sec = el('section', 'wn-notes');
       sec.id = 'all-changes';
-      sec.append(el('h2', 'wn-notes-head', `All changes in ${version}`));
+      sec.append(el('h2', 'wn-notes-head', `Also in ${version}`));
       const ul = el('ul', 'wn-notes-list');
       for (const line of notes) ul.append(el('li', 'wn-note-item', line));
       sec.append(ul);

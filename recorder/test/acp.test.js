@@ -100,8 +100,15 @@ test('signed out, crashed, missing or not allowed: a plain reason, never an answ
 
 test('which agents: Codex through the vendored adapter and the person\'s own codex; Claude only when allowed or in development', () => {
   const find = (id) => (id === 'codex' ? '/u/.local/bin/codex' : id === 'claude' ? '/u/.local/bin/claude' : null);
-  const codex = acp.adapterFor('codex', { find, env: {}, readConfig: () => '' });
-  assert.deepEqual(codex, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false }, mcp_servers: {} }) } });
+  const codex = acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform: 'darwin' });
+  const profile = codex.mode.replace('permission-profile:', '');
+  assert.match(profile, /^callmd-[0-9a-f]{12}$/);
+  assert.notEqual(acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform: 'darwin' }).mode, codex.mode, 'a new name each time: one in the person\'s config can\'t widen it');
+  assert.deepEqual(codex, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, mode: acp.folderMode(profile), env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false, hooks: false, memories: false }, mcp_servers: {}, skills: { include_instructions: false } }), CALL_MD_CODEX_ARGS: JSON.stringify(acp.folderOnlyArgs('/u/.local/bin/codex', profile, { platform: 'darwin' })), INITIAL_AGENT_MODE: '' } });
+  for (const platform of ['win32', 'linux']) {
+    const agent = acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform });
+    assert.deepEqual(agent, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false }, mcp_servers: {} }) } }, `${platform}: read-only mode as before, until the limit has been checked there`);
+  }
   assert.ok(!('ELECTRON_RUN_AS_NODE' in codex.env), 'never Electron as Node: the built app has that fuse off');
   assert.ok(fs.existsSync(acp.CODEX_ADAPTER), 'the adapter ships with Call.md');
   assert.match(fs.readFileSync(path.join(path.dirname(acp.CODEX_ADAPTER), 'LICENSE'), 'utf8'), /Apache License/);
@@ -145,15 +152,57 @@ test('Codex\'s own connectors and MCP servers are off for an answer, each of the
     '[mcp_servers]', 'calendar = { command = "cal" }',
     '[profiles.work]', 'mcp_servers = "not a server"',
   ].join('\n');
-  assert.deepEqual(acp.mcpServerNames(toml), ['gmail', 'team slack', 'calendar']);
+  assert.deepEqual(acp.mcpServerNames(toml), { names: ['gmail', 'team slack', 'calendar'], clear: true });
   let read = null;
   const codexHome = folder();
-  const config = acp.quietCodexConfig({ env: { CODEX_HOME: codexHome }, read: (f) => ((read = f), toml) });
+  assert.deepEqual(acp.codexServers({ env: { CODEX_HOME: codexHome }, read: (f) => ((read = f), toml) }).names, ['gmail', 'team slack', 'calendar']);
   assert.equal(read, path.join(codexHome, 'config.toml'), 'CODEX_HOME when set');
-  assert.deepEqual(config, { features: { apps: false, plugins: false }, mcp_servers: { gmail: { enabled: false }, 'team slack': { enabled: false }, calendar: { enabled: false } } });
-  assert.deepEqual(acp.quietCodexConfig({ env: {}, home: '/u', read: () => { throw new Error('none'); } }).mcp_servers, {}, 'no config: nothing to name');
-  const codex = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml });
-  assert.deepEqual(JSON.parse(codex.env.CODEX_CONFIG), config);
+  assert.deepEqual(acp.codexServers({ env: { CODEX_HOME: codexHome } }), { names: [], clear: true }, 'no config: nothing to name');
+  const off = { gmail: { enabled: false }, 'team slack': { enabled: false }, calendar: { enabled: false } };
+  assert.deepEqual(acp.quietCodexConfig(['gmail', 'team slack', 'calendar']), { features: { apps: false, plugins: false }, mcp_servers: off });
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const codex = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml, platform });
+    assert.deepEqual(JSON.parse(codex.env.CODEX_CONFIG).mcp_servers, off);
+    // Off as Codex starts too, where it is limited to the folder: otherwise it starts their programs before the session.
+    assert.equal(Boolean(codex.env.CALL_MD_CODEX_ARGS), platform === 'darwin');
+    if (codex.env.CALL_MD_CODEX_ARGS) assert.ok(JSON.parse(codex.env.CALL_MD_CODEX_ARGS).includes('mcp_servers={"gmail"={enabled=false},"team slack"={enabled=false},"calendar"={enabled=false}}'));
+  }
+});
+
+test('an MCP server is found in every form config.toml allows', () => {
+  for (const toml of ['mcp_servers.x.command = "a"', 'mcp_servers = { x = { command = "a" } }', '"mcp_servers"."x" = { command = "a" }', '"mcp\\u005fservers".x.command = "a"', '\ufeff[mcp_servers.x]\ncommand = "a"', '[ mcp_servers . x ]\r\ncommand = "a"\r\n']) {
+    assert.deepEqual(acp.mcpServerNames(toml), { names: ['x'], clear: true }, toml);
+  }
+  assert.deepEqual(acp.mcpServerNames('model = "gpt-5"'), { names: [], clear: true });
+  assert.deepEqual(acp.mcpServerNames('[mcp_servers.x]\ncommand = "a"\nbroken = ='), { names: ['x'], clear: false }, 'not understood: what its lines say, and that it may not be all');
+  assert.equal(acp.mcpServerNames('mcp_servers = 1').clear, false);
+});
+
+test('a config.toml that can\'t be read or understood: nothing is sent where Codex is limited to the folder, elsewhere as before', async () => {
+  const dir = folder();
+  const refused = () => { throw Object.assign(new Error('held'), { code: 'EACCES' }); };
+  for (const readConfig of [() => '[mcp_servers.x]\nbroken = =', refused]) {
+    const agent = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig, platform: 'darwin' });
+    const logs = [];
+    const fork = () => assert.fail('nothing starts');
+    assert.deepEqual(await acp.ask({ agent, folder: dir, prompt: 'x', fork, log: (...a) => logs.push(a) }), { ok: false, reason: 'settings unread' });
+    assert.deepEqual(logs, [['warn', "Codex's config.toml could not be read or understood: nothing was sent"]], 'the log says why, and nothing of the file');
+    for (const platform of ['win32', 'linux']) assert.ok(!('unclear' in acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig, platform })));
+  }
+});
+
+test('on Windows and Linux too: servers in every form are off, and a file that can\'t be understood is read by its lines, as before', () => {
+  const off = (toml, platform) => {
+    const agent = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml, platform });
+    assert.deepEqual([agent.mode, agent.unclear, agent.env.CALL_MD_CODEX_ARGS], [undefined, undefined, undefined], 'read-only mode as before: the question is sent');
+    return JSON.parse(agent.env.CODEX_CONFIG);
+  };
+  const config = (...names) => ({ features: { apps: false, plugins: false }, mcp_servers: Object.fromEntries(names.map((n) => [n, { enabled: false }])) });
+  for (const platform of ['win32', 'linux']) {
+    assert.deepEqual(off('mcp_servers.mail.command = "a"', platform), config('mail'), `${platform}: dotted`);
+    assert.deepEqual(off('mcp_servers = { mail = { command = "a" }, chat = { url = "b" } }', platform), config('mail', 'chat'), `${platform}: inline`);
+    assert.deepEqual(off('[mcp_servers.mail]\ncommand = "a"\n[mcp_servers]\nchat = { url = "b" }\nbroken = =', platform), config('mail', 'chat', 'broken'), `${platform}: not understood`);
+  }
 });
 
 test('in the app, the adapter runs in Electron\'s utility process: stdin as messages, sent once it has started', async () => {
@@ -199,6 +248,96 @@ test('Windows short path: cmd gets the quotes as written (verbatim), and nothing
   assert.equal(found, null, 'a short path that isn\'t there (not on this computer) is none');
   const spaced = { platform: 'win32', find: () => 'C:\\Users\\Jane Doe\\codex.exe', exists: () => true, env: {} };
   assert.deepEqual(acp.adapterFor('codex', { ...spaced, shortPath: () => undefined }), { id: 'codex', reason: 'checking' }, 'while it is looked up');
+});
+
+test('Codex starts limited to reading its working folder: nothing else of the person\'s, no way out, no web', () => {
+  const link = path.join(folder(), 'codex');
+  const args = acp.folderOnlyArgs(link, 'callmd-x', { platform: 'darwin', realpath: (f) => (assert.equal(f, link), 'C:\\Program "x"\\codex.exe') });
+  assert.ok(args.every((a, i) => (i % 2 ? a.includes('=') : a === '-c')));
+  assert.deepEqual(args.filter((a) => a !== '-c'), [
+    'default_permissions="callmd-x"',
+    'permissions.callmd-x.filesystem={":minimal"="read","C:\\\\Program \\"x\\"\\\\codex.exe"="read",":tmpdir"="deny",":slash_tmp"="deny","/private/var/tmp"="deny",":workspace_roots"={"."="read"}}',
+    'permissions.callmd-x.network.enabled=false',
+    'approval_policy="never"',
+    'approvals_reviewer="user"',
+    'web_search="disabled"',
+    'features.hooks=false',
+    'features.memories=false',
+    'notify=[]',
+    'skills.include_instructions=false',
+    'developer_instructions=""',
+    'project_doc_max_bytes=0',
+    'shell_environment_policy.inherit="core"',
+    'shell_environment_policy.include_only=["PATH","HOME","SHELL","USER","LOGNAME","TMPDIR","TEMP","TMP","LANG","LC_*"]',
+  ], 'only the folder and Codex\'s own file are readable, nothing is writable, and nothing else of the person\'s runs or goes along');
+  assert.ok(acp.folderOnlyArgs('/no/such/codex', 'callmd-x').some((a) => a.includes('"/no/such/codex"="read"')));
+});
+
+test('"allow" rules the person saved in Codex don\'t lift the limit: the profile keeps a refused path', () => {
+  // Codex runs a command such a rule allows (~/.codex/rules) without its sandbox, so also outside the folder, unless the
+  // profile refuses a path. Checked with the real Codex 0.175.0 and 0.180.0; without the refused paths it read outside.
+  const rules = acp.folderOnlyArgs('/u/codex', 'callmd-x').find((a) => a.startsWith('permissions.callmd-x.filesystem='));
+  assert.match(rules, /":tmpdir"="deny"/);
+  assert.match(rules, /":slash_tmp"="deny"/);
+  assert.doesNotMatch(rules, /"write"/);
+});
+
+test('the question is sent only when Codex started in the folder-only mode, and no other mode is set after it', async () => {
+  const dir = folder();
+  const folderMode = acp.folderMode('callmd-x');
+  const run = async (modes) => {
+    const log = path.join(dir, `${modes.length}-${modes.at(-1).length}.json`);
+    const agent = agentFor('ok', log, { mode: folderMode });
+    const r = await acp.ask({ agent: { ...agent, env: { ...agent.env, FAKE_MODES: modes.join(',') } }, folder: dir, prompt: 'x' });
+    return [r, seenBy(log).seen.map((s) => s.method)];
+  };
+  assert.deepEqual(await run(['read-only', 'agent', folderMode]), [{ ok: true, stopReason: 'end_turn', text: 'We agreed on $40 a seat.' }, ['initialize', 'session/new', 'session/prompt']]);
+  // A session of its own for each question, so the mode is looked at before each one, also after one that was fine.
+  for (const modes of [['read-only', 'agent'], [folderMode, 'read-only'], ['permission-profile:other']]) {
+    assert.deepEqual(await run(modes), [{ ok: false, reason: 'no limit' }, ['initialize', 'session/new']], `${modes}: nothing is sent`);
+  }
+});
+
+test('a calls folder reached through a link: a limited Codex works in the real folder, another agent in the one given', async () => {
+  const dir = folder();
+  const real = path.join(dir, 'real');
+  const link = path.join(dir, 'link');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, link, 'junction');
+  const mode = acp.folderMode('callmd-x');
+  for (const limited of [true, false]) {
+    const log = path.join(dir, `${limited}.json`);
+    const agent = agentFor('ok', log, limited ? { mode } : {});
+    const r = await acp.ask({ agent: { ...agent, env: { ...agent.env, ...(limited ? { FAKE_MODES: mode } : {}) } }, folder: link, prompt: 'x' });
+    assert.equal(r.ok, true);
+    assert.equal(seenBy(log).seen.find((m) => m.method === 'session/new').params.cwd, limited ? real : link);
+  }
+  assert.deepEqual(await acp.ask({ agent: agentFor('ok', null, { mode }), folder: path.join(dir, 'gone'), prompt: 'x' }), { ok: false, reason: 'failed' }, 'gone: nothing starts');
+});
+
+test('the host gives Codex its start settings, whichever way the adapter starts it, the vendored one too', async () => {
+  const { spawn } = require('child_process');
+  const preload = (name) => ['-r', path.join(__dirname, 'fixtures', name)];
+  const start = async (adapter, count) => {
+    const env = { PATH: process.env.PATH, CODEX_PATH: '/u/bin/codex', CALL_MD_CODEX_ARGS: JSON.stringify(['-c', 'limit="on"']) };
+    const child = spawn(process.execPath, [...preload('windows-stdin-preload.cjs'), ...preload('spawn-recorder.cjs'), acp.HOST, adapter], { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env });
+    const lines = [];
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 10000);
+      require('readline').createInterface({ input: child.stdout }).on('line', (l) => {
+        lines.push(JSON.parse(l));
+        if (lines.length === count) resolve(clearTimeout(timer));
+      });
+    });
+    child.kill();
+    assert.ok(lines.every((l) => l.leftover === null), 'the setting itself isn\'t handed on');
+    return lines.map((l) => [l.file, l.args]);
+  };
+  const limited = ['-c', 'limit="on"', 'app-server'];
+  assert.deepEqual(await start(path.join(__dirname, 'fixtures', 'fake-starter.mjs'), 4), [
+    ['/u/bin/codex', [...limited, '-c', 'x=1']], ['/u/bin/codex', limited], ['/u/bin/codex', ['--version']], ['/u/bin/other', ['app-server']],
+  ]);
+  assert.deepEqual(await start(acp.CODEX_ADAPTER, 1), [['/u/bin/codex', limited]]);
 });
 
 test('the vendored adapter is the reviewed file: SHA-256, version and licence as its README says', () => {
@@ -264,6 +403,7 @@ test('the meetings job keeps the person\'s own connectors (its calendar is read 
   const find = () => '/u/codex';
   const own = acp.adapterFor('codex', { find, env: {}, ownTools: true });
   assert.deepEqual(own.env, { CODEX_PATH: '/u/codex' }, 'no CODEX_CONFIG turning them off');
+  assert.equal(own.mode, undefined, 'and stays in read-only mode');
   assert.ok(acp.adapterFor('codex', { find, env: {}, readConfig: () => '' }).env.CODEX_CONFIG);
 });
 

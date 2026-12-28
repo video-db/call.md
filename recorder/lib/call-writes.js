@@ -386,9 +386,14 @@ class CallWrites {
 
   /**
    * Waits until every command is settled. Whether that was in time. quit: a command that has met a held file, or waits
-   * behind one, is waited for only when it finishes a call or is the name a person gave. Call.md can do without the others.
+   * behind one, is waited for only when it finishes a call or is the name a person gave. The others get one more try now,
+   * and Call.md can do without them.
    */
   async settled(ms, { quit = false } = {}) {
+    if (quit) {
+      for (const task of this.queue) if (task.held && (task.first || !this.holds.has(task.job.id))) Object.assign(task, { held: false, at: 0 });
+      this.next();
+    }
     const left = () => {
       const held = new Set();
       return this.queue.some(task => {

@@ -305,6 +305,21 @@ test('Lines VideoDB stored are added once, without those said while muted, and n
   assert.deepEqual([...call.text('transcript.md').matchAll(/(First|Second|Third|Said|Too)/g)].map(m => m[0]), ['First', 'Second', 'Third']);
 });
 
+test('A call left pending by an earlier version, with late lines only in its log, gets them into transcript.md and metrics.md', () => {
+  for (const last of [{ side: 'me', lines: [], status: 'read' }, { status: 'failed' }]) {
+    folders();
+    const call = record(A), at = T0 + 40_000;
+    F.step('finish', finishing(call));
+    store.writeJson(call.file('info.json'), { ...call.read(), stored_lines: { status: 'pending' } });
+    const before = call.text('metrics.md');
+    fs.appendFileSync(call.file('events.jsonl'), JSON.stringify({ t: 'transcript', ts: Date.now(), src: 'me', text: 'Only in the log.', start: at, end: at + 9000, backfill: true }) + '\n');
+    F.step('stored', { ...call.job, edgeMs: 1000, ...last });
+    assert.match(call.text('transcript.md'), /Only in the log\./);
+    assert.notEqual(call.text('metrics.md').split('---')[1], before.split('---')[1]);
+    assert.equal(call.read().stored_lines.status, last.status);
+  }
+});
+
 test('Lines nobody can say who spoke stay in the transcript when a later step writes it again', () => {
   setup();
   const call = record(A, { events: [line(10, 'me', 'First.'), { ...line(20, null, 'Somebody said this.'), t: 'unnamed', filled: true }] });

@@ -766,6 +766,49 @@ test('after Stop, Quit ends the wait for a held file, and the next launch reads 
   assert.equal(await c.rec.readStoredLines(c.m.id, { last: true }), 1);
 });
 
+const share = (c) => [...fs.readFileSync(path.join(c.m.dir, 'metrics.md'), 'utf8').matchAll(/^- \*\*(?:You|Them):\*\* (\d+)%/gm)].map((found) => Number(found[1]));
+
+test('after Stop, metrics.md counts the lines that came late, with the same talk share as the page', async (t) => {
+  const c = await call(t);
+  c.server.say('them', 'Good morning to you.');
+  await until(() => c.texts().length === 1, 10_000, 'the live line');
+  c.server.gone('me');
+  c.server.say('me', 'Nobody sent this one.');
+  await c.rec.stop('user');
+  await until(() => c.info().stored_lines.status === 'read', 10_000, 'the stored lines');
+  assert.ok(c.transcript().includes('Nobody sent this one.'));
+  const { talkRatio } = buildReview(loadMeeting(c.m.dir, c.info())).metrics;
+  assert.ok(talkRatio.me > 0);
+  assert.deepEqual(share(c), [talkRatio.me, talkRatio.them].map((part) => Math.round(part * 100)));
+});
+
+test('after Stop, Quit between the two sides: transcript.md and metrics.md have the first side at once', async (t) => {
+  const c = await call(t);
+  c.server.say('them', 'Good morning to you.');
+  await until(() => c.texts().length === 1, 10_000, 'the live line');
+  c.server.gone('me');
+  c.server.say('me', 'Nobody sent this one.');
+  const read = c.state.getTranscriptOn;
+  let second;
+  c.state.getTranscriptOn = async (id, config) => {
+    if (id === 'rts-sys' && !second) await new Promise((resolve) => { second = resolve; });
+    return read(id, config);
+  };
+  await c.rec.stop('user');
+  const reading = c.rec.storedReads.get(c.m.id);
+  await until(() => second, 10_000, 'the question for the second side');
+  c.rec.quitting = true;
+  second();
+  await reading;
+  assert.equal(c.info().stored_lines.status, 'pending');
+  assert.ok(c.transcript().includes('Nobody sent this one.'));
+  assert.ok(share(c)[0] > 0);
+  c.rec.quitting = false;
+  c.state.getTranscriptOn = read;
+  await c.rec.readStoredLines(c.m.id, { last: true });
+  assert.equal(count(c.transcript(), 'Nobody sent this one.'), 1);
+});
+
 /** A finished call whose first live line comes 20 s after its start, with a recording that has words before it. */
 function withHead(c) {
   const events = c.events().map((e) => (e.t === 'transcript' ? { ...e, start: e.start + 20_000, end: e.end + 20_000 } : e));

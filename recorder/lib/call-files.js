@@ -167,6 +167,14 @@ function transcript(info, lines, durationSec = Number(info.duration_sec) || 0) {
   return T.renderTranscriptMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec, live: false }, lines);
 }
 
+/** transcript.md and metrics.md, always both and from the same lines. False when they were kept (put). */
+function talk(c, info, log, { durationSec = Number(info.duration_sec) || 0, ended_at = info.ended_at } = {}) {
+  if (!put(c, 'transcript.md', transcript(info, log.lines, durationSec), { log })) return false;
+  const startedAt = Date.parse(info.started_at), endedAt = Date.parse(ended_at) || startedAt + durationSec * 1000;
+  const metrics = computeMetrics(log.segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(log.events, startedAt, endedAt) });
+  return put(c, 'metrics.md', md.renderMetricsMarkdown({ title: info.title, startedAt, durationSec }, metrics), { log });
+}
+
 // ------------------------------------------------------------------ the list
 
 let hintFile = null;
@@ -222,11 +230,7 @@ function finishLocked(c, info, { ended, exported, page, log }) {
   const startedAt = Date.parse(info.started_at);
   const durationSec = ended.duration_sec;
   const meta = { title: info.title, startedAt, durationSec, attendees: info.attendees || [], recordingPending: true };
-  if (log.text !== null && put(c, 'transcript.md', transcript(info, log.lines, durationSec), { log })) {
-    const endedAt = Date.parse(ended.ended_at);
-    const metrics = computeMetrics(log.segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(log.events, startedAt, endedAt) });
-    put(c, 'metrics.md', md.renderMetricsMarkdown(meta, metrics), { log });
-  }
+  if (log.text !== null) talk(c, info, log, { durationSec, ended_at: ended.ended_at });
   if (textOf(c, 'summary.md') === null) put(c, 'summary.md', md.renderSummaryMarkdown(meta), { was: null });
   hint(c.id, true);
   const next = { ...info, ...ended, status: 'processing', index_pending: true };
@@ -315,7 +319,7 @@ function event(job) {
     if (missing?.looks >= LOOKS && missing.ms >= EVENT_LOG_MS) refuse('The log is gone'); // a person may wait for this. The line stays owed
     const log = wholeLog(c, info, [job.event]);
     if (job.once && log.text.includes(`"t":"${job.event.t}"`)) return true;
-    if (job.event.t === 'transcript' && info.status !== 'recording') put(c, 'transcript.md', transcript(info, log.lines), { log });
+    if (job.event.t === 'transcript' && info.status !== 'recording') talk(c, info, log);
     addEvents(c, log.text, [job.event]); // last: until the line is in the log, all of this is done again
     return true;
   });
@@ -340,7 +344,7 @@ function fill(job) {
       const now = wholeLog(c, info);
       const saved = new Set(now.events.filter(e => e?.filled).map(keyOf));
       if (!lines.every(line => saved.has(keyOf(line)))) refuse('The filled lines were not all saved');
-      put(c, 'transcript.md', transcript(info, now.lines), { log: now });
+      talk(c, info, now);
     }
     return { info: commit(c, info, { ...info, transcript_head: { at: new Date().toISOString(), lines: lines.length } }), lines: lines.length,
       missed: gaps ? { lines: missed.lines.length, unplaced: missed.unplaced, why: missed.why } : null };
@@ -382,9 +386,9 @@ function stored(job) {
       }
       none = job.whole && !job.lines.length && events.some(e => e?.t === 'transcript' && e.src === side);
     }
-    // Also for lines that are in the log already: an earlier version could end between the log and the transcript.
+    // Also for lines that are in the log already: an earlier version could end between the log and the files made from it.
     const now = add.length ? wholeLog(c, info, add) : log;
-    if (now.text !== null && now.events.some(e => e?.backfill)) put(c, 'transcript.md', transcript(info, now.lines), { log: now });
+    if (now.text !== null && now.events.some(e => e?.backfill)) talk(c, info, now);
     if (add.length) addEvents(c, text, add); // last: until the lines are in the log, all of this is done again
     const answer = { added: had + add.length, leftOut, none };
     if (!status || none) return answer;

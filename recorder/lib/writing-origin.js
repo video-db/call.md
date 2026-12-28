@@ -3,6 +3,7 @@
 const path = require('node:path');
 const store = require('./store');
 const P = require('./paths');
+const { witness } = require('./meeting-info');
 
 // A meeting name can be reused, so late work asks before every write whether its folder still holds the call it was
 // made for. The call's own record says so. It is compared with itself, never with the folder's name: a person can
@@ -18,7 +19,7 @@ function identity(info) {
 function pinWriting(rec, id, known) {
   const dir = P.meetingDir(rec.d.dataDir, id);
   const file = path.join(dir, 'info.json');
-  let capture, ended = false;
+  let capture, source, ended = false; // source: the folder's number then, for a record in which something is missing
   // Said once for this work, never with the call's title. A call being deleted ends its work on purpose.
   const end = reason => {
     if (!ended && !rec.deletes?.state(id)) rec.log?.('warn', 'work on a call ended early', { reason });
@@ -32,8 +33,10 @@ function pinWriting(rec, id, known) {
     // A call held by another program is still there: the first read that gets through (see read) fixes the capture.
     // Nothing of the folder is used before that.
     if (info !== store.READ_BUSY || known) {
-      capture = identity(info === store.READ_BUSY ? known : info);
-      if (!capture || (known && capture !== identity(known))) return end(why(info === store.READ_BUSY ? known : info));
+      const from = info === store.READ_BUSY ? known : info;
+      capture = identity(from);
+      source = witness(from);
+      if (!capture || (known && capture !== identity(known))) return end(why(from));
     }
   } catch (error) {
     return end(String(error.code || error.name));
@@ -46,7 +49,7 @@ function pinWriting(rec, id, known) {
       const info = store.readInfo(file);
       if (info === store.READ_BUSY) return info;
       const now = identity(info);
-      if (capture === undefined) capture = now;
+      if (capture === undefined) [capture, source] = [now, witness(info)];
       return now && capture === now ? info : end(why(info));
     } catch (error) {
       return store.TRANSIENT_IO.has(error.code) ? store.READ_BUSY : end(String(error.code || error.name));
@@ -56,7 +59,7 @@ function pinWriting(rec, id, known) {
   // Only another call's record, or none, ends the work. A busy read proves
   // neither, and every write checks read() again before it saves anything.
   const current = () => read() !== null;
-  return { capture: () => capture, end, get key() { return dir + '\0' + capture; }, dir, file, read, current };
+  return { capture: () => capture, source: () => source, end, get key() { return dir + '\0' + capture; }, dir, file, read, current };
 }
 
 // Whether two pins are of the same call. One that is still waiting for its first read is told by its folder.

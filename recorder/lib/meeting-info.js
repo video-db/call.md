@@ -66,7 +66,6 @@ function commit(file, value, { base = value, requires = [], strict = false, cont
   const before = JSON.parse(saved.raw);
   const after = JSON.parse(JSON.stringify(value));
   const id = path.basename(path.dirname(file));
-  if (before.meeting_id && before.meeting_id !== id) fail('EINVAL');
   const run = c => {
     const current = read(file);
     const raw = reads.get(current)?.raw;
@@ -79,7 +78,7 @@ function commit(file, value, { base = value, requires = [], strict = false, cont
     reads.set(value, reads.get(merged));
     return value;
   };
-  return context ? run(context) : gate.withMutation(id, run, { ...gate.whoIs(before), source: saved.source, claim, person });
+  return context ? run(context) : gate.withMutation(id, run, { ...gate.whoIs(before), called: before.meeting_id, source: saved.source, claim, person });
 }
 
 /** What a value was read from, to send with a change made elsewhere; restore() makes a base of it again. */

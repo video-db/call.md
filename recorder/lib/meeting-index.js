@@ -5,6 +5,7 @@
 const path = require('node:path');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
+const Claim = require('./recording-owner');
 const T = require('./transcript');
 const md = require('./export-md');
 
@@ -50,6 +51,7 @@ function addRow(job) {
       const { index_pending, ...rest } = info;
       Info.commit(file, rest, { base: info, context: c });
     }
+    try { Claim.clear(c, info); } catch { /* the next launch */ }
     return true;
   }, job);
 }

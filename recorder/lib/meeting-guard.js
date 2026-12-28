@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const P = require('./paths');
+const store = require('./store');
 const lock = require('./meeting-lock');
 const drive = require('./drive');
 const { stageRoot, stageRoots } = require('./meeting-stage');
@@ -66,6 +67,14 @@ function gone(id) {
 /** The identity of a call's folder now, for a caller that has none. */
 function look(id) { return fingerprint(paths(id).dir); }
 
+/** Whether the call is being deleted, or was moved away for that. For who would only be told that it is held. */
+function deleted(id) {
+  try {
+    const c = paths(id);
+    return Boolean(stat(c.tombstone) || stat(c.marker));
+  } catch { return false; }
+}
+
 /** Throws while the call is being deleted. For the few writes that don't come through the check below. */
 function notDeleting(id) {
   let c;
@@ -79,10 +88,14 @@ function tombstonePath(id) { return paths(id).tombstone; }
 /** What a record says about which recording it is. An empty value is a missing one. */
 const given = value => typeof value === 'string' && value ? value : null;
 const whoIs = info => ({ session: given(info.capture_session_id), started: given(info.started_at) });
-/** Whether a record is the one of this recording: 'same', 'another', or how much is missing to say so: 'one' or 'both'. */
+/**
+ * Whether a record is the one of this recording: 'same', 'another', or how much is missing to say so: 'one' or 'both'.
+ * who.called: the name in the record the caller read. A person can rename a folder, and its record then still has the old
+ * name. Only for work that goes on with what it read there. Without it the record has to name its folder.
+ */
 function compare(id, who, info) {
   const now = whoIs(info), named = info.meeting_id ?? null;
-  if ((named !== null && named !== id) || now.session !== given(who.session) || now.started !== given(who.started)) return 'another';
+  if ((named !== null && named !== id && named !== who.called) || now.session !== given(who.session) || now.started !== given(who.started)) return 'another';
   if (!now.session && !now.started) return 'both';
   return now.session && now.started && named !== null ? 'same' : 'one';
 }
@@ -217,6 +230,13 @@ function privateStat(file, directory) {
   return stamp(s);
 }
 
+/** Throws when the file made for a save is gone from its name, or another one took it. */
+function own(file, saved) {
+  const s = stat(file);
+  if (!s || stamp(s) !== saved) throw store.notOurs(file);
+  if (privateStat(file, false) !== saved) fail();
+}
+
 function flush(dir) {
   if (process.platform === 'win32') return;
   const fd = fs.openSync(dir, 'r');
@@ -307,6 +327,15 @@ function sweepStages(id) {
 // call's key, so whoever holds the call's gate next may remove one a crash left.
 const plainName = c => '.callmd-save-' + c.key + '-';
 const tempName = (c, dir) => path.join(dir, plainName(c) + randomUUID());
+/**
+ * A move that reported an error. One that went through all the same counts, except before a request is sent: that is
+ * called off, and never tried again, because the next try would find its own mark and send it.
+ */
+function landed(error, intent, through) {
+  if (!through) throw error;
+  if (intent) throw Object.assign(new Error('Not sure that it was saved', { cause: error }), { code: 'EUNSURE' });
+}
+
 function replacePlainly(c, file, data, before, intent) {
   const temp = tempName(c, path.dirname(file));
   try {
@@ -318,8 +347,9 @@ function replacePlainly(c, file, data, before, intent) {
     } finally { fs.closeSync(fd); }
     before();
     standing(c);
+    if (stat(temp)?.size !== BigInt(Buffer.byteLength(data))) throw store.notOurs(file); // numbers say nothing here
     try { fs.renameSync(temp, file); }
-    catch (error) { if (intent || stat(temp) || !fs.readFileSync(file).equals(Buffer.from(data))) throw error; }
+    catch (error) { landed(error, intent, !stat(temp) && fs.readFileSync(file).equals(Buffer.from(data))); }
   } catch (error) {
     try { fs.unlinkSync(temp); } catch { /* Swept under the same gate. */ }
     throw error;
@@ -344,8 +374,11 @@ function standing(c) {
 // Never admit an unbound directory to the sweep. No private payload bytes
 // exist until both the record and the directory move have been verified.
 // before: what else has to hold right before the move.
-function replace(c, file, data, before = () => {}, intent = false) {
+function replace(c, ...save) {
   if (active.get(c.key) !== c) fail();
+  store.freshFiles(() => replaceOnce(c, ...save));
+}
+function replaceOnce(c, file, data, before = () => {}, intent = false) {
   if (!c.steady) return replacePlainly(c, file, data, before, intent);
   // Skip only byte-identical private Markdown. On Windows, rewrite to
   // establish the owner-only ACL through the private staging directory.
@@ -373,13 +406,14 @@ function replace(c, file, data, before = () => {}, intent = false) {
     let saved;
     try { saved = stamp(fs.fstatSync(empty, { bigint: true })); }
     finally { fs.closeSync(empty); }
-    if (privateStat(payload, false) !== saved) fail();
+    own(payload, saved);
     fs.writeFileSync(record, JSON.stringify({ owner, nonce, key: c.key }), { mode: 0o600, flag: 'wx', flush: true });
     control = privateStat(record, false);
     flush(temp);
     move(temp, dir, folder);
     const bound = path.join(dir, 'payload');
-    if (privateStat(bound, false) !== saved || privateStat(path.join(dir, 'control'), false) !== control) fail();
+    own(bound, saved);
+    if (privateStat(path.join(dir, 'control'), false) !== control) fail();
     // Reopen without truncation and prove this is still the bound empty file.
     const fd = fs.openSync(bound, 'r+');
     try {
@@ -389,20 +423,22 @@ function replace(c, file, data, before = () => {}, intent = false) {
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     before();
-    if (privateStat(bound, false) !== saved) fail();
+    own(bound, saved);
     standing(c);
     try { fs.renameSync(bound, file); }
-    catch (error) { if (intent || stat(bound) || !stat(file) || privateStat(file, false) !== saved) throw error; }
+    catch (error) { landed(error, intent, !stat(bound) && stat(file) && privateStat(file, false) === saved); }
     if (privateStat(file, false) !== saved || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
   } finally {
-    // Cleanup cannot change the result of an already committed replacement.
+    // Cleanup cannot change the result of an already committed replacement. However it went, this save is over:
+    // what can't be removed now is swept under the same gate, by the next step or a deletion.
+    finished.add(owner);
+    unremoved.add(temp);
     try {
       if (stat(temp)) clear(temp);
-      else if (control) {
-        finished.add(owner);
-        retire(c, dir, { owner, nonce }, folder, control);
-      }
-    } catch { /* Swept under the same gate on retry or deletion. */ }
+      else if (control) retire(c, dir, { owner, nonce }, folder, control);
+      unremoved.delete(temp);
+      finished.delete(owner);
+    } catch { /* swept later */ }
   }
 }
 
@@ -428,5 +464,5 @@ function updateIndexLocked(c, transform) {
   return next;
 }
 
-module.exports = { GONE_MS, investigate, listHeldElsewhere, gone, look, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
+module.exports = { GONE_MS, investigate, listHeldElsewhere, gone, look, deleted, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
   sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, check, replace };

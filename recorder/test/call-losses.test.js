@@ -77,7 +77,8 @@ for (const [what, name, args] of [
   const call = ended(talk(1, 6));
   const before = made(call), info = call.text('info.json');
   fs.unlinkSync(call.file(LOG));
-  assert.throws(() => F.step(name, { ...call.job, ...args }), { code: 'EBUSY' }, 'it waits');
+  if (name === 'review') assert.equal(F.step(name, { ...call.job, ...args }).written, false, 'the call still opens');
+  else assert.throws(() => F.step(name, { ...call.job, ...args }), { code: 'EBUSY' }, 'it waits');
   assert.deepEqual(made(call), before);
   assert.equal(call.text('info.json'), info);
   assert.equal(fs.existsSync(call.file(LOG)), false, 'no new log is started');
@@ -201,7 +202,7 @@ test('A pause and a mute before the log was deleted count as in a call nobody di
     if (disturb) fs.unlinkSync(call.file(LOG));
     for (const event of talk(41, 45)) call.log.append(JSON.stringify(event));
     F.step('finish', finishing(call));
-    return call.text('metrics.md');
+    return call.text('metrics.md').replace(/\*Exported on .*/, '');
   };
   assert.equal(metrics(true), metrics(false));
 });

@@ -111,7 +111,7 @@ function sweepTemps(dir, pin) {
   try {
     const all = fs.readdirSync(userPath(dir));
     names = all.filter((entry) => TEMP_NAME.test(entry));
-    others = all.some((entry) => entry.startsWith('.callmd-save-'));
+    others = all.some((entry) => entry.startsWith('.callmd-save-') || entry === '.callmd-recording');
   } catch {
     return false; // unreadable: the next launch looks again
   }
@@ -343,7 +343,7 @@ function readText(file, fallback = '', { strict = false } = {}) {
 // A copy can take the name while the file is open, and the line then went into the file that moved away.
 // Only a clear "not there" writes the line again: a file that can't be read now would get it twice.
 // Then the answer is UNREAD.
-function holdsLine(file, line, from) {
+function holdsLine(file, line, from, tries = 5) {
   try {
     return retrying(() => {
       const fd = fs.openSync(file, 'r');
@@ -355,7 +355,10 @@ function holdsLine(file, line, from) {
       }
     });
   } catch (error) {
-    return error.code === 'ENOENT' ? false : UNREAD;
+    if (error.code !== 'ENOENT') return UNREAD;
+    // One "not there" can come from a file that is just being replaced: then the one that took its place is read.
+    try { if (require('./file-id').absent(userPath(file))) return false; } catch { return UNREAD; }
+    return tries > 1 ? holdsLine(file, line, from, tries - 1) : UNREAD;
   }
 }
 
@@ -443,6 +446,8 @@ module.exports = {
   TRANSIENT,
   TRANSIENT_IO,
   NOT_OURS,
+  notOurs,
+  freshFiles,
   ensureDir,
   retrying,
   renameRetrying,

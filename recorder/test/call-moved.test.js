@@ -15,7 +15,7 @@ const { Recorder } = require('../lib/recorder');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const store = require('../lib/store');
 const P = require('../lib/paths');
-const { fakeSdk, FakeCaptureClient, holdLog, recorderDied, tick, until, useMeetingsDir } = require('./helpers');
+const { fakeSdk, FakeCaptureClient, holdLog, recorderDied, restedLong, tick, until, useMeetingsDir } = require('./helpers');
 
 const LOG = 'events.jsonl';
 const MOVED = 'the live call goes on in a new folder';
@@ -220,6 +220,49 @@ test('The live folder is renamed inside the calls folder: after the next launch 
   assert.equal(b.rec.folderOfSession(session), was);
   assert.deepEqual(words(m.dir), ['One.', 'Two.']);
   assert.deepEqual(shot(renamed), files, 'the renamed folder keeps every byte');
+});
+
+test('A renamed folder of a call that has one of its own is left alone, also long after', async t => {
+  const a = app();
+  const m = await recording(a), { id: was } = m, session = m.captureSessionId;
+  await say(m, 'me', 'One.', 1);
+  const renamed = path.join(a.calls, `${was}-old`);
+  fs.renameSync(m.dir, renamed);
+  await say(m, 'them', 'Two.', 6);
+  await until(() => fs.existsSync(m.dir), 4000, 'the call to move');
+  await a.rec.stop();
+  await until(() => info(m.dir).status === 'processing', 2000, 'the call to be saved');
+  await a.rec.writes.settled(2000);
+  await a.rec.shutdown();
+  recorderDied(renamed);
+  restedLong(renamed);
+  const files = shot(renamed);
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  b.rec.resumeExportPolls();
+  b.rec.deliveryStep(`${was}-old`, { ...info(renamed), export: { status: 'pending', stage: 'delivering' } });
+  await tick(200);
+  assert.equal(b.rec.folderOfSession(session), was);
+  assert.deepEqual(shot(renamed), files);
+});
+
+test('A call whose only folder was renamed still gets its recording, but not while another record cannot be read', async t => {
+  const a = app();
+  const m = await recording(a), session = m.captureSessionId;
+  await say(m, 'me', 'One.', 1);
+  await a.rec.stop();
+  await a.rec.writes.settled(2000);
+  await a.rec.shutdown();
+  const renamed = `${m.id}-old`;
+  fs.renameSync(m.dir, path.join(a.calls, renamed));
+  const other = path.join(a.calls, '2026-01-05-0900-other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'info.json'), '{ cut');
+  const b = app(a.dataDir);
+  t.after(() => b.rec.shutdown());
+  assert.equal(b.rec.meetingOfSession(session), null);
+  fs.writeFileSync(path.join(other, 'info.json'), '{}');
+  assert.equal(b.rec.meetingOfSession(session), renamed);
 });
 
 test('A call that moves after Stop takes along the new name it was given meanwhile and what was said of its recording', async t => {

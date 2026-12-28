@@ -62,7 +62,7 @@ const UNNAMED = {
   'recorder/lib/recording-owner.js writeJson proofFile': [2, 'what current.json said at launch, in the data folder'],
   'recorder/lib/clip-attempt.js writeJson file': [1, "a clip's receipt under media/ in the data folder: the line above it takes info.json"],
   'recorder/lib/media-job.js writeJson store.writeJson, passed on': [1, "how a receipt under media/ is written: its only target is the receipt's own file"],
-  'recorder/lib/recorder.js writeJson file': [1, 'follow.json in the data folder'],
+  'recorder/lib/recorder.js writeJson file': [2, 'follow.json and owed.json in the data folder'],
   'recorder/lib/recorder.js writeJson notice': [1, 'private-page-notice.json in the data folder'],
   'recorder/lib/credentials.js writeFileAtomic file': [2, 'the sealed sign-in, in the data folder'],
   'recorder/lib/secret-file.js writeFileAtomic file': [1, 'the key of the sealed sign-in, in the data folder'],
@@ -103,14 +103,14 @@ const UNKNOWN = {
 const GUARDED = 'inside the guard, or part of it';
 const DATA = 'only the data, runtime or program folders';
 const DIRECT = {
-  'recorder/lib/meeting-guard.js': [18, GUARDED],
+  'recorder/lib/meeting-guard.js': [19, GUARDED],
   'recorder/lib/meeting-lock.js': [5, GUARDED],
   'recorder/lib/recording-owner.js': [5, GUARDED],
   'recorder/lib/call-files.js': [2, GUARDED],
   'recorder/lib/call-log.js': [7, GUARDED + ': opened without creating, then checked'],
   'recorder/lib/call-thread.js': [5, 'wraps every operation to note its start and end'],
-  'recorder/lib/drive.js': [8, "tries the drive out in a folder of its own beside the calls"],
-  'recorder/lib/store.js': [16, 'the store itself'],
+  'recorder/lib/drive.js': [11, "tries the drive out in a folder of its own beside the calls"],
+  'recorder/lib/store.js': [17, 'the store itself'],
   'recorder/lib/pages.js': [8, "the page's lock folders, made in a folder that has to be there, and its replies, moved inside the guard"],
   'recorder/lib/recorder.js': [3, 'a start that failed removes its new folder inside the guard, and Quit flushes a log it opens without creating'],
   'recorder/lib/call-delete.js': [4, 'Delete, which is off in this version'],
@@ -132,8 +132,8 @@ const DIRECT = {
   'recorder/lib/tidy.js': [1, DATA],
   'recorder/main.js': [18, DATA],
   'scripts/callmd.mjs': [2, DATA],
-  'scripts/install-runtime.mjs': [20, DATA],
-  'scripts/lib/common.mjs': [33, DATA],
+  'scripts/install-runtime.mjs': [19, DATA],
+  'scripts/lib/common.mjs': [35, DATA],
   'scripts/monitor.mjs': [3, DATA],
   'scripts/session-start.mjs': [1, DATA],
 };

@@ -139,12 +139,13 @@ test('With claim and record both gone a line is still added, but no file is made
   add(call, 1);
   assert.equal(call.text('events.jsonl'), log + '{"n":1}\n');
   fs.writeFileSync(call.file('events.jsonl'), '');
-  assert.throws(() => add(call, 2), { code: 'EBUSY' }, 'its lines go back only once it is clear whose folder it is');
+  add(call, 2); // no doubt costs a call its words
   assert.throws(() => call.log.put(call.file('transcript.md'), 'x'), { code: 'EBUSY' });
-  assert.deepEqual([fs.readdirSync(call.dir), call.text('events.jsonl')], [['events.jsonl'], '']);
+  assert.deepEqual([fs.readdirSync(call.dir), call.text('events.jsonl')], [['events.jsonl'], '{"n":2}\n']);
   for (const [file, text] of kept) fs.writeFileSync(file, text);
-  add(call, 2);
-  assert.deepEqual(lines(call).slice(-2), [1, 2]);
+  add(call, 3);
+  assert.deepEqual(lines(call).slice(-3), [1, 2, 3], 'what the file lost goes back once it is clear whose folder it is');
+  assert.equal(call.text('events.jsonl'), log + '{"n":1}\n{"n":2}\n{"n":3}\n');
 });
 
 test('A claim or record that is only held is not written again, and the line is', t => {
@@ -191,7 +192,7 @@ test("Live lines are saved while somebody holds the call's lock, and no other pr
   folders();
   const call = record(A, { events: [] });
   Gate.withMutation(A, () => { add(call, 1); add(call, 2); }, call.job);
-  assert.deepEqual(lines(call), [1, 2]);
+  assert.deepEqual(lines(call).slice(1), [1, 2], 'after the line that says it started');
   const look = () => other(`Gate.withDelete('${A}', c => console.log(Gate.hasReservations(c.dir, Info.read(path.join(c.dir, 'info.json')))));`);
   let run = look();
   assert.equal(run.stdout.trim(), 'true', run.stderr);

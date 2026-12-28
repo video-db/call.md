@@ -1016,9 +1016,26 @@ function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
 
 /** What main.js does at launch, before anything is written: it finds out how calls are saved on the drive they are on. */
 function atLaunch(rec) {
+  // The steps run on the main thread here, and nothing is lost to a power cut: hundreds of waits for the drive would only make the tests slow.
+  fs.fsyncSync = () => {};
   fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true });
   require('../lib/drive').take(null); // no answer from before
   rec.writes.tryDrive();
+}
+
+/** As if the call being recorded had begun ms earlier, in its record and in its files. */
+function beganEarlier(m, ms) {
+  m.startedAt -= ms;
+  m.info.started_at = new Date(m.startedAt).toISOString();
+  m.job.started = m.log.call.who.started = m.info.started_at;
+  const file = path.join(m.dir, 'info.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), started_at: m.info.started_at }));
+}
+
+/** A call an earlier version was recording. Nothing has written into it for long, so a launch may finish it. */
+function restedLong(dir) {
+  const at = new Date(Date.now() - 24 * 3600_000);
+  for (const name of ['events.jsonl', 'info.json']) fs.utimesSync(path.join(dir, name), at, at);
 }
 
 /** The process that recorded this call has ended without finishing it. In one test process its recording mark would still count. */
@@ -1028,4 +1045,4 @@ function recorderDied(dir) {
   fs.writeFileSync(file, JSON.stringify({ ...claim, owner: owner.join('.') }));
 }
 
-module.exports = { atLaunch, recorderDied, holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };
+module.exports = { atLaunch, beganEarlier, recorderDied, restedLong, holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };

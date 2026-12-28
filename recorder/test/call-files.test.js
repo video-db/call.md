@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const F = require('../lib/call-files');
+const store = require('../lib/store');
 const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
 const L = require('../lib/meeting-lock');
@@ -96,6 +97,8 @@ test('A last line cut short by a crash keeps its own line', () => {
   const lines = call.text('events.jsonl').trimEnd().split('\n');
   assert.equal(lines.at(-2), '{"t":"transc');
   assert.equal(JSON.parse(lines.at(-1)).t, 'ended');
+  assert.equal(JSON.parse(lines.at(-1)).reason, 'interrupted');
+  assert.equal(require('../lib/transcript').restarted(store.readJsonLines(path.join(call.dir, 'events.jsonl'))), true, 'the call still counts as interrupted');
 });
 
 test('A live call is never recovered, by this launch or another', () => {
@@ -295,8 +298,8 @@ test('Lines VideoDB stored are added once, without those said while muted, and n
   assert.deepEqual(F.step('stored', job), { added: 2, leftOut: 1, none: false });
   assert.equal(call.read().stored_lines.status, 'pending');
   assert.deepEqual(F.step('stored', { ...job, side: 'me', lines: [], whole: true }), { added: 0, leftOut: 0, none: true }, 'VideoDB lost what it had sent');
-  assert.deepEqual(F.step('stored', { ...job, status: 'read', before: 3 }), { added: 0, leftOut: 1, none: false });
-  assert.deepEqual([call.read().stored_lines.status, call.read().stored_lines.lines], ['read', 3]);
+  assert.deepEqual(F.step('stored', { ...job, status: 'read' }), { added: 2, leftOut: 1, none: false }, 'counted again by a second try, and not added again');
+  assert.deepEqual([call.read().stored_lines.status, call.read().stored_lines.lines], ['read', 2]);
   assert.deepEqual(F.step('stored', { ...job, lines: [line(55, 'them', 'Too late.')] }), { added: 0 });
   assert.deepEqual(texts(), ['First.', 'Second.', 'Third.']);
   assert.deepEqual([...call.text('transcript.md').matchAll(/(First|Second|Third|Said|Too)/g)].map(m => m[0]), ['First', 'Second', 'Third']);

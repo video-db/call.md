@@ -76,9 +76,9 @@ function verify(c, claim) {
   if (!claim || read(c) !== claim) fail('ESTALE');
 }
 
-function release(c, claim) {
-  verify(c, claim);
-  fs.unlinkSync(file(c));
+/** The call's record, just checked, says that it is over: nobody records in this folder, whatever a claim says that is still there. */
+function clear(c, info) {
+  if (info.status !== 'recording' && stat(file(c))) fs.unlinkSync(file(c));
 }
 
 // Up to 2.2.0 a recording had no claim, but the app wrote which call it was recording into
@@ -163,4 +163,4 @@ function ownerOf(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, Gate.RECORDING), 'utf8')).owner; } catch { return null; }
 }
 
-module.exports = { begin, mend, verify, release, leftBehind, useProofs, keepProof, dropProof, ownerOf, read };
+module.exports = { begin, mend, verify, clear, leftBehind, useProofs, keepProof, dropProof, ownerOf, read };

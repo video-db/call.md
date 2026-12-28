@@ -15,7 +15,7 @@ const Info = require('../lib/meeting-info');
 const L = require('../lib/meeting-lock');
 const P = require('../lib/paths');
 const store = require('../lib/store');
-const { folders, tryNow, line, record, jobOf, finishing, other } = require('./call-fixture.cjs');
+const { T0, folders, tryNow, line, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha';
 const SECOND = { capture_session_id: 'cap-second', started_at: '2026-01-01T11:11:00.000Z', title: 'Second' };
@@ -90,14 +90,20 @@ for (const [how, steady] of [['a drive without steady numbers', false], ['a wron
     const { at, one, two, aside, swap } = pair(steady), second = two.dir + '-two';
     swap(aside, second);
     const before = shot(second), real = fs.writeFileSync;
-    let swapped = false;
+    let swapped = false, temp = null, tempFd = null;
+    const { openSync } = fs;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = openSync(file, ...args);
+      if (/callmd-save/.test(String(file))) [temp, tempFd] = [file, fd];
+      return fd;
+    });
     t.mock.method(fs, 'writeFileSync', (file, ...args) => {
       real(file, ...args);
-      const plain = /callmd-save/.test(String(file));
+      const plain = tempFd !== null && file === tempFd;
       if (swapped || !(plain || (typeof file === 'number' && steady))) return;
       swapped = true;
       swap(second, aside);
-      if (plain) fs.renameSync(path.join(aside, path.basename(file)), file); // it even has the unfinished file
+      if (plain) fs.renameSync(path.join(aside, path.basename(temp)), temp); // it even has the unfinished file
     });
     assert.equal(F.step('state', { ...one.job, name: 'summary.json', value: { from: 'the first call' } }), false);
     assert.equal(swapped, true);

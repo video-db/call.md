@@ -128,7 +128,7 @@ function wholeLog(c, info, more) {
 }
 
 let logWaitMs;
-const LOOKS = 5;
+const LOOKS = 5, EVENT_LOG_MS = 2000;
 /** To finish a call: a log that is missing is looked for again and again first. After that its call is finished without it. */
 function logToFinish(c, info) {
   const log = logOf(c, info);
@@ -160,7 +160,7 @@ function addEvents(c, text, events) {
   } finally { fs.closeSync(fd); }
   const held = store.holdsLine(file, Buffer.from(lines), size);
   if (!held) wait('The log was replaced meanwhile');
-  if (held === store.UNREAD) note('an event was written but could not be read back');
+  if (held === store.UNREAD) note('an event was written but could not be read back', { event: events[0].t });
 }
 
 function transcript(info, lines, durationSec = Number(info.duration_sec) || 0) {
@@ -183,10 +183,13 @@ function hinted() {
 function hint(id, on) {
   if (!hintFile) return;
   hintChanges.set(id, on);
+  saveHints();
+}
+function saveHints() {
   try {
     store.writeJson(hintFile, { ids: hinted() });
     hintChanges.clear();
-  } catch { /* goes with the next one */ }
+  } catch { /* the next step tries again */ }
 }
 
 /** The call's row in index.md. */
@@ -214,14 +217,14 @@ function waitingRow({ id }) {
 
 const begun = new Set(); // calls this launch has started to finish: a try can fail after its record was saved
 /** The files of a call that has ended, and the one record that says so. Everything is under one lock, so a crash leaves all of it to do again. */
-function finishLocked(c, info, { ended, exported, page, log, endedAt }) {
+function finishLocked(c, info, { ended, exported, page, log }) {
   begun.add(c.id);
   const startedAt = Date.parse(info.started_at);
   const durationSec = ended.duration_sec;
-  const { events, segments } = log;
   const meta = { title: info.title, startedAt, durationSec, attendees: info.attendees || [], recordingPending: true };
   if (log.text !== null && put(c, 'transcript.md', transcript(info, log.lines, durationSec), { log })) {
-    const metrics = computeMetrics(segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(events, startedAt, endedAt) });
+    const endedAt = Date.parse(ended.ended_at);
+    const metrics = computeMetrics(log.segments, (endedAt - startedAt) / 1000, { mutedSpans: mutedSpansFrom(log.events, startedAt, endedAt) });
     put(c, 'metrics.md', md.renderMetricsMarkdown(meta, metrics), { log });
   }
   if (textOf(c, 'summary.md') === null) put(c, 'summary.md', md.renderSummaryMarkdown(meta), { was: null });
@@ -231,15 +234,19 @@ function finishLocked(c, info, { ended, exported, page, log, endedAt }) {
   if (page) next.page_pending ||= {};
   // Written last: until the record says "processing", the next launch finishes this call from its events.
   const saved = commit(c, info, next);
-  if (c.claim) {
-    try { Claim.release(c, c.claim); } catch { /* the next launch removes it: its call is finished */ }
-  }
+  clearClaim(c, saved);
   begun.delete(c.id);
-  return { info: saved, speech: speechOf(segments) };
+  return { info: saved, speech: speechOf(log.segments) };
+}
+
+/** Held now: the call's row in the list comes next and tries again, and so does the next launch. */
+function clearClaim(c, info) {
+  try { Claim.clear(c, info); } catch { /* the call is saved all the same */ }
 }
 
 /** The call was finished before this step. When that was an earlier try of it, the answer is the same as that one's. */
 function finishedBefore(c, info) {
+  clearClaim(c, info);
   if (!begun.has(c.id)) return { info, already: true };
   const speech = speechOf(logOf(c, info).segments);
   begun.delete(c.id);
@@ -258,7 +265,7 @@ function finish(job) {
     if (info.status !== 'recording') return finishedBefore(c, info);
     const log = logToFinish(c, info);
     if (log.text !== null && !log.events.some(event => event?.t === 'ended')) refuse('The recording has not ended');
-    return finishLocked(c, info, { ...job, log, endedAt: Date.parse(job.ended.ended_at) });
+    return finishLocked(c, info, { ...job, log });
   });
 }
 
@@ -273,7 +280,6 @@ function recover(job) {
     c.claim = claim;
     sweepUp(c);
     if (info.status !== 'recording') {
-      if (claim) Claim.release(c, claim);
       Claim.dropProof(c.id);
       return finishedBefore(c, info);
     }
@@ -292,7 +298,7 @@ function recover(job) {
       addEvents(c, text, [event]);
       events.push(event);
     }
-    const done = finishLocked(c, info, { ...job, log, endedAt: lastTs,
+    const done = finishLocked(c, info, { ...job, log,
       ended: { ended_at: new Date(lastTs).toISOString(), duration_sec: durationSec } });
     Claim.dropProof(c.id);
     return done;
@@ -305,6 +311,8 @@ function recover(job) {
 function event(job) {
   return onCall(job, (c, info) => {
     if (job.onlyIf && info.export?.status !== job.onlyIf) return true;
+    const missing = missingFor(path.join(c.dir, EVENTS));
+    if (missing?.looks >= LOOKS && missing.ms >= EVENT_LOG_MS) refuse('The log is gone'); // a person may wait for this. The line stays owed
     const log = wholeLog(c, info, [job.event]);
     if (job.once && log.text.includes(`"t":"${job.event.t}"`)) return true;
     if (job.event.t === 'transcript' && info.status !== 'recording') put(c, 'transcript.md', transcript(info, log.lines), { log });
@@ -339,26 +347,32 @@ function fill(job) {
   });
 }
 
+const storedAnswers = new Map(); // call -> the answer of a try that saved its record and then failed
 /**
  * The lines VideoDB stored for one side and the app never got. status: what the record says about them from now on, 'read'
  * after the last side or 'failed'. Once it says so nothing is added any more: the recording's own words may be there by then.
  * whole: everything VideoDB has. none: it has nothing, though it sent lines during the call.
  */
 function stored(job) {
-  return onCall(job, (c, info) => {
-    if (info.stored_lines?.status !== 'pending') return { added: 0 };
+  const done = onCall(job, (c, info) => {
+    if (info.stored_lines?.status !== 'pending') return storedAnswers.get(c.id) ?? { added: 0 };
     const { side, status, before = 0 } = job;
     const add = [];
-    let leftOut = 0, none = false;
+    let had = 0, leftOut = 0, none = false; // had: added by an earlier try of this step
+    const log = side ? wholeLog(c, info) : logOf(c, info);
+    const { text, events, segments } = log;
     if (side) {
-      const { text, events, segments } = wholeLog(c, info);
       const startedAt = Date.parse(info.started_at);
+      const ended = Date.parse(info.ended_at);
       const known = new T.LineSet();
       for (const line of segments) known.add(line.src, line.text, line.start);
       const muted = T.saidWhileMuted(events, side, job.edgeMs);
       for (const line of job.lines) {
         const start = Math.max(0, (line.start - startedAt) / 1000);
-        if (known.has(side, line.text, start)) continue;
+        if (known.has(side, line.text, start)) {
+          if (events.some(e => e?.backfill && e.src === side && e.start === line.start && e.text === line.text && e.ts >= ended)) had += 1;
+          continue;
+        }
         if (muted(line)) {
           leftOut += 1;
           continue;
@@ -367,15 +381,19 @@ function stored(job) {
         add.push({ t: 'transcript', ts: Date.now(), src: side, text: line.text, start: line.start, end: line.end, backfill: true });
       }
       none = job.whole && !job.lines.length && events.some(e => e?.t === 'transcript' && e.src === side);
-      if (add.length) {
-        const log = wholeLog(c, info, add);
-        put(c, 'transcript.md', transcript(info, log.lines), { log });
-        addEvents(c, text, add); // last: until the lines are in the log, all of this is done again
-      }
     }
-    if (status && !none) commit(c, info, { ...info, stored_lines: { status, ...(status === 'read' ? { lines: before + add.length } : {}), at: new Date().toISOString() } });
-    return { added: add.length, leftOut, none };
+    // Also for lines that are in the log already: an earlier version could end between the log and the transcript.
+    const now = add.length ? wholeLog(c, info, add) : log;
+    if (now.text !== null && now.events.some(e => e?.backfill)) put(c, 'transcript.md', transcript(info, now.lines), { log: now });
+    if (add.length) addEvents(c, text, add); // last: until the lines are in the log, all of this is done again
+    const answer = { added: had + add.length, leftOut, none };
+    if (!status || none) return answer;
+    storedAnswers.set(c.id, answer);
+    commit(c, info, { ...info, stored_lines: { status, ...(status === 'read' ? { lines: before + had + add.length } : {}), at: new Date().toISOString() } });
+    return answer;
   });
+  storedAnswers.delete(job.id);
+  return done;
 }
 
 /** A change to the record worked out from base: only what it changed is put on top of the record as it is now. */
@@ -498,12 +516,19 @@ function recap(job) {
   });
 }
 
-/** coach-review.md, from what the folder says now. */
+/** coach-review.md, from what the folder says now. Without the log the one that is there stays, and the call still opens. */
 function review(job) {
   const R = require('./review');
   return onCall(job, (c, info) => {
-    const log = wholeLog(c, info);
-    const { name, text, model } = R.reviewFile(c.dir, { ...job.options, info: job.info ?? info, read: readText });
+    const log = logOf(c, info);
+    if (log.text === null) return { md: textOf(c, 'coach-review.md') === null ? null : path.join(P.meetingDir(null, c.id), 'coach-review.md'), title: info.title, written: false };
+    // A file beside the log that can't be read at all is left out. One that is only held is waited for.
+    const read = file => {
+      if (path.basename(file) === EVENTS) return log.text;
+      try { return readText(file); }
+      catch (error) { if (error.code === 'ENOENT' || store.TRANSIENT_IO.has(error.code)) throw error; return null; }
+    };
+    const { name, text, model } = R.reviewFile(c.dir, { ...job.options, info: job.info ?? info, read });
     const written = put(c, name, text, { log });
     return { md: path.join(P.meetingDir(null, c.id), name), title: model.title, written };
   });
@@ -512,9 +537,14 @@ function review(job) {
 function sweepUp(c) {
   if (!Gate.sweepStages(c.id)) note('a damaged unfinished save was left in the calls folder');
 }
-/** What a crash left beside the call's files. */
+/** What a crash or a refused clean-up left beside the call's files. Not while the call is recorded: then `recover` does it. */
 function sweep(job) {
-  return onCall(job, c => { sweepUp(c); return true; });
+  return onCall(job, (c, info) => {
+    if (info.status === 'recording') return true;
+    sweepUp(c);
+    Claim.clear(c, info);
+    return true;
+  });
 }
 
 const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, link, summary, recap, review, sweep };
@@ -529,6 +559,7 @@ async function prepare(job) {
 
 function step(name, job) {
   if (!Object.hasOwn(STEPS, name)) refuse('Unknown call step: ' + name);
+  if (hintChanges.size) saveHints();
   return STEPS[name](job);
 }
 

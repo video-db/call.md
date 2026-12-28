@@ -77,6 +77,8 @@ const STEPS = {
   sweep: { before: finished, job: () => ({}) },
 };
 
+// left-recording.json: what was in current.json. It only counts while a call says that it is recording, so one that stays is harmless.
+const NOTES = new Set(['current.json', 'left-recording.json']);
 function files(dir) {
   return real.readdirSync(dir, { recursive: true }).map(String).sort()
     .filter(name => real.lstatSync(path.join(dir, name)).isFile() && !name.startsWith('.callmd-writes'))
@@ -96,7 +98,7 @@ async function once(name, watcher) {
   await writes.run('sweep', call.job); // what the next launch, or the next step, does first
   // A lock whose release was refused goes with the next try to take it.
   for (let i = 0; i < 100; i++) try { Gate.withIndex(A, () => {}, call.job); break; } catch { await new Promise(resolve => setTimeout(resolve, 2)); }
-  const text = JSON.stringify({ answer, files: files(at.root), kept: files(at.data).filter(([file]) => file !== 'current.json') }, null, 1);
+  const text = JSON.stringify({ answer, files: files(at.root), kept: files(at.data).filter(([file]) => !NOTES.has(file)) }, null, 1);
   fs.rmSync(at.root, { recursive: true, force: true });
   return text.replaceAll(at.root, 'ROOT').replaceAll(L.token().split('.').slice(0, -1).join('.'), 'HOLDER')
     .replace(/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}/g, 'UUID').replace(/\d+:\d+:\d+/g, 'ID');

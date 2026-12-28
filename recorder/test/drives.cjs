@@ -1,8 +1,10 @@
 'use strict';
 
 /**
- * The kinds of drive a calls folder can be on. Real exFAT and FAT32 drives: on macOS, small disk
- * images made here; anywhere, the folders named in CALLMD_TEST_VOLUMES (separated as in PATH).
+ * The kinds of drive a calls folder can be on. Real exFAT and FAT32 drives: anywhere, the folders named in
+ * CALLMD_TEST_VOLUMES (separated as in PATH); on macOS, small disk images made here with CALLMD_TEST_IMAGES=1. Not
+ * without being asked: on macOS 26.5 its own FAT32 driver stopped answering while four processes wrote there ("heavy"),
+ * and what waits for it can't be ended before a restart. Use a test computer for that.
  * Each case runs in its own process with its temporary folder on that drive.
  *   CALLMD_TEST_VOLUMES="E:\;F:\" node --test test/drives.test.js
  * CALLMD_TEST_REMOUNT is a command that mounts such a drive again, between a crash and the next launch
@@ -46,7 +48,7 @@ const drives = [
   ...(process.platform === 'win32' ? [] : [{ name: 'a fake share on Windows that gives a call another number', at: () => os.tmpdir(), fake: 'share', kind: 'plain' }]),
   { name: 'a fake drive that cannot say a real path', at: () => os.tmpdir(), fake: 'nameless', kind: 'plain' },
   { name: 'a drive where nothing can be tried out', at: () => os.tmpdir(), fake: 'refuses', kind: 'plain' },
-  ...(process.platform === 'darwin' ? [
+  ...(process.platform === 'darwin' && process.env.CALLMD_TEST_IMAGES === '1' ? [
     { name: 'a real exFAT drive', at: () => image('exfat', 'ExFAT'), kind: 'plain' },
     { name: 'a real FAT32 drive', at: () => image('fat32', 'MS-DOS FAT32'), kind: 'plain' },
   ] : []),

@@ -34,7 +34,7 @@ parentPort.on('message', async ({ n, name, job, verdict }) => {
     await F.prepare(job);
     reply = { n, value: fakes.steps?.[name] ? fakes.steps[name](job, gate) : F.step(name, job) };
   } catch (error) {
-    reply = { n, error: { message: String(error?.message || error), code: error?.code, syscall: error?.syscall } };
+    reply = { n, error: { message: String(error?.message || error), code: error?.code, syscall: error?.syscall, system: error?.system } };
   }
   parentPort.postMessage({ ...reply, stages: stage.checked(), notes: F.takeNotes() });
 });

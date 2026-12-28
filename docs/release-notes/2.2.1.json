@@ -32,6 +32,12 @@
       "type": "fix"
     },
     {
+      "fragment": "play-time.md",
+      "text": "- Clicks and clips in a paused call land on the right moment.",
+      "number": 348,
+      "type": "fix"
+    },
+    {
       "fragment": "index-rows.md",
       "text": "- Your meeting index keeps earlier calls when its file is briefly unavailable.",
       "number": 287,

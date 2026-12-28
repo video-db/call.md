@@ -1014,6 +1014,14 @@ function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
   };
 }
 
+/**
+ * Only the disk operation that a test holds (thread-fakes.cjs) is called stuck, and soon. Any other one can take long on a
+ * busy computer. writes: a CallWrites with a short checkMs.
+ */
+function onlyHeld(writes, flags) {
+  Object.defineProperty(writes.timing, 'stuckChecks', { get: () => (Atomics.load(flags, 0) && !writes.second ? 8 : Infinity) });
+}
+
 /** What main.js does at launch, before anything is written: it finds out how calls are saved on the drive they are on. */
 function atLaunch(rec) {
   // The steps run on the main thread here, and nothing is lost to a power cut: hundreds of waits for the drive would only make the tests slow.
@@ -1045,4 +1053,4 @@ function recorderDied(dir) {
   fs.writeFileSync(file, JSON.stringify({ ...claim, owner: owner.join('.') }));
 }
 
-module.exports = { atLaunch, beganEarlier, recorderDied, restedLong, holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };
+module.exports = { atLaunch, onlyHeld, beganEarlier, recorderDied, restedLong, holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };

@@ -13,9 +13,10 @@ const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
 const D = require('../lib/app-data');
 const { folders, record, jobOf, finishing } = require('./call-fixture.cjs');
+const { onlyHeld } = require('./helpers');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta', C = '2026-01-01-1014-gamma';
-const FAST = { checkMs: 20, stuckChecks: 8, clearMs: 20 };
+const FAST = { checkMs: 20, clearMs: 20 };
 const soon = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(ok, ms = 5000) {
   const end = Date.now() + ms;
@@ -31,6 +32,7 @@ async function app(t, { fakes, timing = FAST, ...options } = {}) {
   const logs = [];
   const writes = new CallWrites({ dataDir: at.data, log: (level, text) => logs.push(text), timing,
     test: fakes ? { file: path.join(__dirname, 'thread-fakes.cjs'), flags, wake: wakeFile, ...fakes } : null, ...options });
+  if (timing === FAST) onlyHeld(writes, flags);
   const wake = () => fs.writeFileSync(wakeFile, '');
   t.after(async () => { wake(); await writes.close(5000); });
   await writes.start();
@@ -118,11 +120,27 @@ test('Commands for a call that is being recorded wait for the one that finishes 
 });
 
 test('A slow command made of many disk operations is never called stuck', async t => {
-  const { writes, logs } = await app(t, { fakes: { slow: 15 }, timing: { ...FAST, checkMs: 30, stuckChecks: 10 } });
-  const call = record(A);
-  const started = Date.now();
-  assert.equal((await writes.run('finish', finishing(call))).info.status, 'processing');
-  assert.ok(Date.now() - started > 400, 'longer than the limit for one operation');
+  // Not by the clock, as one operation can take long on a busy computer: the watch looks only when the test lets it, and
+  // every read of the thread waits until it has looked as often as it may without calling one operation stuck.
+  const { writes, logs, flags } = await app(t, { fakes: { paced: true }, timing: { checkMs: 1000, stuckChecks: 15, clearMs: 20 } });
+  const call = record(A), job = finishing(call);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  Atomics.store(flags, 2, 1);
+  let done = null, reads = 0;
+  const work = writes.run('finish', job).then(answer => { done = answer; }, error => { done = { error }; });
+  while (!done) {
+    await new Promise(setImmediate);
+    if (Atomics.load(flags, 0) === reads) continue;
+    reads += 1;
+    for (let looks = 0; looks < 15; looks += 1) t.mock.timers.tick(1000);
+    Atomics.store(flags, 1, reads);
+    Atomics.notify(flags, 1);
+  }
+  await work;
+  t.mock.timers.reset();
+  assert.equal(done.error, undefined);
+  assert.equal(done.info.status, 'processing');
+  assert.ok(reads > 5, 'it looked far more often than it may for one operation');
   assert.deepEqual(logs.filter(text => /thread/.test(text)), []);
 });
 
@@ -155,7 +173,7 @@ test('The call a thread got stuck in is finished once at the next launch', async
   F.useData(at.data);
   const run = spawnSync(process.execPath, ['-e', `
     const { CallWrites } = require('../lib/call-writes'), { record, finishing } = require('./call-fixture.cjs');
-    const writes = new CallWrites({ dataDir: ${JSON.stringify(at.data)}, timing: ${JSON.stringify(FAST)},
+    const writes = new CallWrites({ dataDir: ${JSON.stringify(at.data)}, timing: ${JSON.stringify({ ...FAST, stuckChecks: 8 })},
       test: { file: require.resolve('./thread-fakes.cjs'), flags: new Int32Array(new SharedArrayBuffer(4)), wake: ${JSON.stringify(path.join(at.data, 'wake'))}, block: 'info.json' } });
     writes.start().then(() => writes.run('finish', finishing(record('${A}')))).catch(error => {
       console.log(error.code, writes.stuckCalls());
@@ -453,7 +471,7 @@ test('An update waits for this launch\'s own call that cannot be saved, not for 
   assert.deepEqual(writes.stuckCalls(), []);
   assert.deepEqual(onDisk(old), before);
 
-  const next = new CallWrites({ dataDir: data, log() {}, timing: FAST });
+  const next = new CallWrites({ dataDir: data, log() {}, timing: { clearMs: FAST.clearMs } });
   t.after(() => next.close(5000));
   await next.start();
   assert.equal((await next.run('recover', { ...old.job, ...page })).info.status, 'processing');

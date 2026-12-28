@@ -5,6 +5,7 @@
  *   block  the disk operation on a file with this name really blocks the thread, until the file
  *          "wake" is there. Not with Atomics.wait: terminate() ends that at once, a disk call it can't
  *   slow   every read takes this many milliseconds
+ *   paced  once flags[2] is 1, every read waits until flags[1] says that the test has let it go. flags[0] counts them
  *   hold   files, one at a time: flags[1] is the place of the held one, from 1, and flags[2] how often it is refused
  *   die    the step "dies" ends the thread
  *   trace  a file that gets a line for every operation of the disk module
@@ -18,7 +19,7 @@ const { spawnSync } = require('node:child_process');
 const WAITER = `const fs = require('node:fs'), parent = process.ppid, end = Date.now() + 60000;
   setInterval(() => { if (fs.existsSync(process.argv[1]) || process.ppid !== parent || Date.now() > end) process.exit(); }, 10);`;
 
-module.exports = ({ block, slow, hold, die, flags, wake, trace }) => {
+module.exports = ({ block, slow, paced, hold, die, flags, wake, trace }) => {
   const note = text => { if (trace) fs.writeSync(fs.openSync(trace, 'a'), text + '\n'); };
   const park = at => {
     Atomics.store(flags, 0, at);
@@ -44,6 +45,13 @@ module.exports = ({ block, slow, hold, die, flags, wake, trace }) => {
   if (slow) {
     const real = fs.lstatSync, clock = new Int32Array(new SharedArrayBuffer(4));
     fs.lstatSync = (...args) => { Atomics.wait(clock, 0, 0, slow); return real(...args); };
+  }
+  if (paced) {
+    const real = fs.lstatSync;
+    fs.lstatSync = (...args) => {
+      if (Atomics.load(flags, 2)) for (const n = Atomics.add(flags, 0, 1) + 1; Atomics.load(flags, 1) < n;) Atomics.wait(flags, 1, Atomics.load(flags, 1), 1000);
+      return real(...args);
+    };
   }
   return {
     steps: {

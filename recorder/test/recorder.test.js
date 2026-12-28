@@ -20,7 +20,7 @@ const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { parseIndex, updateIndex } = require('../lib/export-md');
-const { beganEarlier, restedLong, recorderDied, atLaunch, holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const { beganEarlier, restedLong, recorderDied, atLaunch, onlyHeld, holdLog, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -1969,8 +1969,9 @@ test('Opening the call that is being recorded answers at once, and writes nothin
 test('Stop and Quit leave in time while a disk operation never returns, and nothing says that the call was saved', async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rec-')), wake = path.join(dataDir, 'wake');
   const flags = new Int32Array(new SharedArrayBuffer(4));
-  const writes = new CallWrites({ dataDir, timing: { checkMs: 20, stuckChecks: 8, clearMs: 20 },
+  const writes = new CallWrites({ dataDir, timing: { checkMs: 20, clearMs: 20 },
     test: { file: path.join(__dirname, 'thread-fakes.cjs'), flags, wake, block: 'metrics.md' } });
+  onlyHeld(writes, flags);
   const ctx = setup({ dataDir, callWrites: writes, timing: { finishWaitMs: 50 } });
   t.after(async () => { fs.writeFileSync(wake, ''); await writes.close(5000); });
   await writes.start();

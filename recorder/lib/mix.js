@@ -354,22 +354,34 @@ function soundingStretches(spans, side, run) {
   return out.filter((s) => s.to - s.from > 1e-6);
 }
 
+// What the log says of the screen while none of it is recorded. Anything else it says shows a window or a display.
+const NO_SCREEN = new Set(['off', 'suspended', 'closed', 'interrupted', 'lost']);
+
 /**
- * The capture runs, each with the seconds in which at least one side was
- * really recorded (sec). Each run left a file of its own.
+ * The capture runs. Each left a file of its own. sec: the seconds in which
+ * at least one side was really recorded; on: the seconds in which the call
+ * was not paused, muted or not; screen: a window or display was recorded.
  */
 function soundByRun(events, startedAtMs, endMs) {
   const spans = mutedSpansFrom(events, startedAtMs, endMs);
-  return captureRuns(events, startedAtMs, endMs).map((run) => {
-    const parts = SIDES.flatMap((side) => soundingStretches(spans, side, run)).sort((a, b) => a.from - b.from);
+  const pauses = spans.filter((s) => s.kind !== 'muted');
+  const shown = (Array.isArray(events) ? events : []).filter((e) => e && Number.isFinite(e.ts) && (e.t === 'window_switched' || (e.t === 'window' && !NO_SCREEN.has(e.state))))
+    .map((e) => Math.max(0, (e.ts - startedAtMs) / 1000));
+  const length = (stretches, from) => {
     let sec = 0;
-    let at = run.from;
-    for (const p of parts) {
+    let at = from;
+    for (const p of stretches.sort((a, b) => a.from - b.from)) {
       sec += Math.max(0, p.to - Math.max(at, p.from));
       at = Math.max(at, p.to);
     }
-    return { ...run, sec };
-  });
+    return sec;
+  };
+  return captureRuns(events, startedAtMs, endMs).map((run) => ({
+    ...run,
+    sec: length(SIDES.flatMap((side) => soundingStretches(spans, side, run)), run.from),
+    on: length(soundingStretches(pauses, null, run), run.from),
+    screen: shown.some((at) => at >= run.from && at <= run.to),
+  }));
 }
 
 /** Epoch ms from seconds, milliseconds or a date text (a date text without a zone is taken as UTC); null when it is none of those. */
@@ -654,7 +666,6 @@ module.exports = {
   clockFor,
   captureRuns,
   soundByRun,
-  clockFor,
   soundingStretches,
   epochMs,
   recordingStartOf,

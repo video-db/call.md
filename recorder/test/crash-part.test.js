@@ -24,9 +24,9 @@ const TIMING = {
   captureRestartMs: 10, captureCommandMs: 500, captureStopWaitMs: 50, captureStopCapMs: 300, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 200,
   lateStreamPollMs: 10, lateStreamWaitMs: 400, pageDebounceMs: 15, exportFastMs: 10, exportSlowMs: 20, exportGiveUpMs: 3_600_000,
 };
-const SEND = { commandMs: 500, finishWaitMs: 5000, lookEveryMs: 25, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20 };
+const SEND = { commandMs: 500, finishWaitMs: 5000, lookEveryMs: 25, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20, logWaitMs: 60_000 };
 
-function setup(t, { dataDir: reuse } = {}) {
+function setup(t, { dataDir: reuse, sending = {} } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-crash-part-'));
   useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settings = path.join(dataDir, 'settings.json');
@@ -41,7 +41,7 @@ function setup(t, { dataDir: reuse } = {}) {
     log() {}, ui: { state() {}, pill() {}, flash() {}, caption() {} }, notify() {}, openExternal() {}, openReview() {},
     fetch: async () => ({ ok: true, json: async () => ({}) }),
     platform: 'darwin', arch: 'arm64', windowRecording: true, recordingsRoot: path.join(dataDir, 'rooms'),
-    timing: TIMING, deliveryTiming: SEND,
+    timing: TIMING, deliveryTiming: { ...SEND, ...sending },
   });
   clearInterval(rec.ticker);
   t.after(() => rec.shutdown());
@@ -116,10 +116,7 @@ for (const [what, quiet] of Object.entries(QUIET)) {
   test(`the same, ${what}, after another launch`, async (t) => {
     const first = setup(t);
     const m = await crashed(first, quiet);
-    await first.rec.shutdown();
-    Object.assign(files()[0], { stage: 'awaiting_token', durationSeconds: 10 });
-    Object.assign(files()[1], { stage: 'awaiting_token', durationSeconds: 22 });
-    const ctx = setup(t, { dataDir: first.dataDir });
+    const ctx = await relaunch(t, first);
     ctx.rec.resumeExportPolls();
     await until(() => sent().length === 1, 3000, 'the token');
     await tick(100);
@@ -144,17 +141,121 @@ test('only one side muted after the recorder ran again: the longest goes', async
   assert.deepEqual(sent(), [files()[1].recordingId]);
 });
 
-test("the call's log can't be read: the longest goes", async (t) => {
-  const ctx = setup(t);
-  const m = await crashed(ctx, QUIET['both sides are muted']);
-  assert.equal(ctx.rec.fileSound(m.captureSessionId).get(files()[1].recordingId), false);
+/** Something holds the call's log: it can't be read until the returned function is called. */
+function hold(m) {
   const file = path.join(m.dir, 'events.jsonl');
   fs.renameSync(file, `${file}.away`);
   fs.mkdirSync(file);
+  return () => {
+    fs.rmdirSync(file);
+    fs.renameSync(`${file}.away`, file);
+  };
+}
+const MUTED = QUIET['both sides are muted'];
+/** Another launch, with both files closed. */
+async function relaunch(t, first, how) {
+  await first.rec.shutdown();
+  for (const [i, sec] of [[0, 10], [1, 22]]) Object.assign(files()[i], { stage: 'awaiting_token', durationSeconds: sec });
+  return setup(t, { dataDir: first.dataDir, ...how });
+}
+
+for (const again of [false, true]) {
+  test(`the call's log is held for a moment${again ? ', after another launch' : ''}: nothing is sent until it says which file has sound`, async (t) => {
+    let ctx = setup(t);
+    const m = await crashed(ctx, MUTED);
+    if (again) ctx = await relaunch(t, ctx);
+    const free = hold(m);
+    if (again) ctx.rec.resumeExportPolls();
+    else close();
+    await until(() => ctx.rec.delivery.unread.size === 1, 3000, 'the look at the log');
+    await tick(100);
+    assert.deepEqual([ctx.rec.fileSound(m.captureSessionId), sent()], [undefined, []]);
+    assert.equal(ctx.rec.delivery.startHeld(), false, 'both files are closed: a recording can start');
+    free();
+    await until(() => sent().length === 1, 3000, 'the token');
+    await tick(100);
+    assert.deepEqual(sent(), [files()[0].recordingId]);
+  });
+
+  test(`the call's log stays unreadable${again ? ', after another launch' : ''}: the longest goes, and stays the one`, async (t) => {
+    let ctx = setup(t, { sending: { logWaitMs: 150 } });
+    const m = await crashed(ctx, MUTED);
+    if (again) ctx = await relaunch(t, ctx, { sending: { logWaitMs: 150 } });
+    const free = hold(m);
+    if (again) ctx.rec.resumeExportPolls();
+    else close();
+    await until(() => sent().length === 1, 3000, 'the token');
+    free();
+    assert.equal(ctx.rec.fileSound(m.captureSessionId).get(files()[1].recordingId), false);
+    await tick(150);
+    assert.deepEqual(sent(), [files()[1].recordingId], 'the choice does not change once the log can be read');
+  });
+}
+
+test('the file that got a token stays the one after another launch, whatever the log says by then', async (t) => {
+  const first = setup(t, { sending: { logWaitMs: 0 } });
+  const m = await crashed(first, MUTED);
+  const free = hold(m);
+  close();
+  await until(() => sent().length === 1 && first.rec.readTokensHanded(m.captureSessionId, files()[1].recordingId) > 0, 3000, 'the token');
+  free();
+  const ctx = await relaunch(t, first);
+  assert.equal(ctx.rec.fileSound(m.captureSessionId).get(files()[1].recordingId), false);
+  const before = FakeCaptureClient.instances.length;
+  ctx.rec.resumeExportPolls();
+  await until(() => FakeCaptureClient.instances.slice(before).some((c) => c.calls.some((x) => x[1] === 'relayRecording')), 3000, 'the token after the launch');
+  await tick(100);
+  assert.deepEqual(sent(), [files()[1].recordingId]);
+});
+
+for (const [what, event] of [['a window', { t: 'window', state: 'on' }], ['another window', { t: 'window_switched', app: 'Notes' }]]) {
+  test(`both sides muted after the recorder ran again, and ${what} recorded: the longest goes, and the page says that a part is missing`, async (t) => {
+    const ctx = setup(t);
+    const m = await crashed(ctx, MUTED);
+    const up = eventsOf(m.dir).find((e) => e.message === MIX.CAPTURE_UP_NOTICE).ts;
+    store.appendJsonLine(path.join(m.dir, 'events.jsonl'), { ...event, ts: up + 1000 });
+    assert.equal(ctx.rec.fileSound(m.captureSessionId).get(files()[1].recordingId), null);
+    close();
+    await until(() => sent().length === 1, 3000, 'the token');
+    assert.deepEqual(sent(), [files()[1].recordingId]);
+    await delivered(m, 1);
+    assert.equal(page(m).partMissing, true);
+  });
+}
+
+test('a window recorded, and the call paused for as long as the longest file ran: the shorter one goes', async (t) => {
+  const ctx = setup(t);
+  const m = await crashed(ctx, QUIET['the call is paused']);
+  store.appendJsonLine(path.join(m.dir, 'events.jsonl'), { t: 'window', state: 'reattached', ts: eventsOf(m.dir).find((e) => e.message === MIX.CAPTURE_UP_NOTICE).ts + 1000 });
+  close();
+  await until(() => sent().length === 1, 3000, 'the token');
+  assert.deepEqual(sent(), [files()[0].recordingId]);
+});
+
+test('Call.md was closed during the call: its log may lack an unmute, so the longest goes', async (t) => {
+  const ctx = setup(t);
+  const m = await crashed(ctx, MUTED);
+  const file = path.join(m.dir, 'events.jsonl');
+  fs.writeFileSync(file, eventsOf(m.dir).map((e) => `${JSON.stringify(e.t === 'ended' ? { ...e, reason: 'interrupted' } : e)}\n`).join(''));
   assert.equal(ctx.rec.fileSound(m.captureSessionId), null);
   close();
   await until(() => sent().length === 1, 3000, 'the token');
   assert.deepEqual(sent(), [files()[1].recordingId]);
-  fs.rmdirSync(file);
-  fs.renameSync(`${file}.away`, file);
+});
+
+test("the new file's name isn't known yet when the recorder runs again: the mutes are applied at once, and the longest goes", async (t) => {
+  const { emit } = FakeCaptureClient.prototype;
+  t.mock.method(FakeCaptureClient.prototype, 'emit', function (name, ...args) {
+    if (name === 'recording-started' && FakeCaptureClient.instances.length > 1) return false;
+    return emit.call(this, name, ...args);
+  });
+  const ctx = setup(t);
+  const m = await crashed(ctx, MUTED);
+  const notices = eventsOf(m.dir).filter((e) => [MIX.CAPTURE_DOWN_NOTICE, MIX.CAPTURE_UP_NOTICE].includes(e.message));
+  assert.deepEqual(notices.map((e) => e.recording), [files()[0].recordingId, undefined], 'never the name of the file before');
+  assert.ok(client().calls.some((c) => c[0] === 'pause' && c[1].length), 'muted in the new process too');
+  assert.equal(ctx.rec.fileSound(m.captureSessionId).has(files()[1].recordingId), false);
+  close();
+  await until(() => sent().length === 1, 3000, 'the token');
+  assert.deepEqual(sent(), [files()[1].recordingId]);
 });

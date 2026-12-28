@@ -4256,23 +4256,31 @@ class Recorder {
   }
 
   /**
-   * Which of a call's files have sound: Map of recording id to true or false, or null when the call's log doesn't say.
-   * False is certain: both sides were muted, or the call was paused, for as long as that file ran.
+   * Which of a call's files have sound: Map of recording id to true, or to false for a file in which nothing was
+   * recorded: the call was paused for as long as it ran, or both sides were muted and no window or display was recorded.
+   * A file that is neither, or that the log doesn't name, is left out. Null: the log can't settle it. Undefined: it
+   * can't be read now, or isn't complete yet.
    */
   fileSound(sessionId) {
     const id = this.folderOfSession(sessionId);
     if (!id) return null;
     const dir = P.meetingDir(this.d.dataDir, id);
     const info = store.readInfo(path.join(dir, 'info.json'));
-    if (!info || info === store.READ_BUSY) return null;
+    if (info === store.READ_BUSY) return undefined;
+    if (!info) return null;
     let events;
     try {
       events = store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: true });
     } catch {
-      return null;
+      return undefined;
     }
+    // Written last: what was unmuted or shown before is in the log too. Not after Call.md itself was closed in the call.
+    const ended = events.find((e) => e.t === 'ended');
+    if (!ended) return info.status === 'recording' ? undefined : null;
+    if (ended.reason === 'interrupted') return null;
     const { startedAt, endedAt } = MIX.clockFor({ info, events });
-    return new Map(MIX.soundByRun(events, startedAt, endedAt).filter((r) => r.recording).map((r) => [r.recording, r.sec >= SILENT_SEC]));
+    const says = (r) => (r.sec >= SILENT_SEC ? true : r.on < SILENT_SEC || !r.screen ? false : null);
+    return new Map(MIX.soundByRun(events, startedAt, endedAt).filter((r) => r.recording).map((r) => [r.recording, says(r)]));
   }
 
   /** The capture process ended mid-meeting: start it again in the same session, at most twice; otherwise stop and say why. */

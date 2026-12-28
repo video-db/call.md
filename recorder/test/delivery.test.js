@@ -79,7 +79,7 @@ test('the whole way: the kept process closes the file, gets a fresh token when i
   assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 4, 41, 42, 44], 'told whenever the shown whole percent changes, including 42 -> 44');
 
   client.delivered({ videoId: 'm-9', playerUrl: 'https://console.videodb.io/player?url=x', streamUrl: 'https://stream.example/x.m3u8' });
-  assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null }]]);
+  assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null, recording_id: file.recordingId }]]);
   assert.equal(d.busy(), false);
   assert.equal(d.summary(), null);
   await until(() => client.calls.some((c) => c[0] === 'shutdown'), 500, 'the kept process to end');
@@ -608,7 +608,7 @@ test('events that were missed are caught by asking the capture process: a closed
   // It was delivered, and nothing was heard about that either.
   Object.assign(FakeCaptureClient.files[0], { stage: 'complete', result: { videoId: 'm-quiet', playerUrl: null, streamUrl: 'https://stream.example/q.m3u8' } });
   await until(() => seen.ready.length === 1, 1000, 'the look that finds it done');
-  assert.deepEqual(seen.ready[0], ['cap-1', { video_id: 'm-quiet', player_url: null, stream_url: 'https://stream.example/q.m3u8', length_sec: 480, partial: null }]);
+  assert.deepEqual(seen.ready[0], ['cap-1', { video_id: 'm-quiet', player_url: null, stream_url: 'https://stream.example/q.m3u8', length_sec: 480, partial: null, recording_id: FakeCaptureClient.files[0].recordingId }]);
   assert.equal(relays(client).length, 1, 'a file on its way is not handed a token on every look');
 });
 
@@ -927,9 +927,10 @@ for (const [what, sound, expected] of [
   ['nothing is known of the shorter one', [undefined, false], 1],
   ['the call says nothing about its files', null, 1],
 ]) {
-  test(`several files, ${what}: ${expected ? 'the longest' : 'the shorter'} is sent, and never both`, async () => {
+  test(`several files, ${what}: ${expected ? 'the longest' : 'the shorter'} is sent, and never both`, async (t) => {
     let files;
     const ctx = twoFiles({ sound: () => sound && new Map(files.map((f, i) => [f.recordingId, sound[i]]).filter(([, has]) => has !== undefined)) });
+    t.after(() => ctx.d.shutdown());
     files = ctx.files;
     closes(ctx.client, files[0], 3);
     closes(ctx.client, files[1], 22);
@@ -942,9 +943,10 @@ for (const [what, sound, expected] of [
   });
 }
 
-test('several files: the longest is on its way before the call can say that nothing was recorded in it: it stays the one', async () => {
+test('several files: the longest is on its way before the call can say that nothing was recorded in it: it stays the one', async (t) => {
   let known = null;
   const ctx = twoFiles({ sound: () => known });
+  t.after(() => ctx.d.shutdown());
   closes(ctx.client, ctx.files[0], 3);
   closes(ctx.client, ctx.files[1], 22);
   await until(() => relays(ctx.client).length > 0, 1000, 'the token');
@@ -953,9 +955,40 @@ test('several files: the longest is on its way before the call can say that noth
   assert.deepEqual([...new Set(relays(ctx.client).map((r) => r.recordingId))], [ctx.files[1].recordingId]);
 });
 
-test('several files: the one with sound can not be sent any more: the other one goes', async () => {
+for (const [what, count, expected] of [['got a token', 1, 1], ['has a damaged count', 'x', 1], ['never got one', 0, 0]]) {
+  test(`several files, after a relaunch: the longest, without sound, ${what}: ${expected ? 'it stays the one' : 'the shorter is sent'}`, async (t) => {
+    let files;
+    const kept = new Map();
+    const ctx = twoFiles({ kept, sound: () => new Map([[files[0].recordingId, true], [files[1].recordingId, false]]) });
+    t.after(() => ctx.d.shutdown());
+    files = ctx.files;
+    if (count) kept.set(files[1].recordingId, count);
+    closes(ctx.client, files[0], 3);
+    closes(ctx.client, files[1], 22);
+    await until(() => ctx.d.job('cap-1')?.recordingId, 1000, 'the choice');
+    await tick(100);
+    assert.equal(ctx.d.job('cap-1').recordingId, files[expected].recordingId);
+    assert.ok(relays(ctx.client).every((r) => r.recordingId === files[expected].recordingId));
+  });
+}
+
+test('several files: the one that got a token fails for good: the other one goes', async (t) => {
+  let files;
+  const kept = new Map();
+  const ctx = twoFiles({ kept, sound: () => new Map([[files[0].recordingId, true], [files[1].recordingId, false]]) });
+  t.after(() => ctx.d.shutdown());
+  files = ctx.files;
+  kept.set(files[1].recordingId, 1);
+  closes(ctx.client, files[0], 3);
+  said(ctx.client, 'local-recording-failed', files[1], { stage: 'failed', durationSeconds: 22, retryable: false });
+  await until(() => relays(ctx.client).length > 0, 1000, 'the token');
+  assert.equal(relays(ctx.client)[0].recordingId, files[0].recordingId);
+});
+
+test('several files: the one with sound can not be sent any more: the other one goes', async (t) => {
   let files;
   const ctx = twoFiles({ sound: () => new Map([[files[0].recordingId, true], [files[1].recordingId, false]]) });
+  t.after(() => ctx.d.shutdown());
   files = ctx.files;
   said(ctx.client, 'local-recording-failed', files[0], { stage: 'failed', durationSeconds: 3, retryable: false });
   closes(ctx.client, files[1], 22);
@@ -963,9 +996,10 @@ test('several files: the one with sound can not be sent any more: the other one 
   assert.equal(relays(ctx.client)[0].recordingId, files[1].recordingId);
 });
 
-test('several files: VideoDB already has the one without sound: it is the recording', async () => {
+test('several files: VideoDB already has the one without sound: it is the recording', async (t) => {
   let files;
   const ctx = twoFiles({ sound: () => new Map([[files[0].recordingId, true], [files[1].recordingId, false]]) });
+  t.after(() => ctx.d.shutdown());
   files = ctx.files;
   said(ctx.client, 'processing-complete', files[1], { stage: 'complete', durationSeconds: 22, result: RESULT });
   await until(() => ctx.seen.ready.length === 1);

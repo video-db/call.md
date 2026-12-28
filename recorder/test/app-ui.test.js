@@ -195,6 +195,7 @@ for (const [name, { sent = second, changes = [], partial, win = part, other = wi
   ['nothing was recorded before it: muted', { changes: [[0.1, 'me', true], [0.1, 'them', true], [33, 'me', false]], win: null }],
   ['nothing was recorded before it: paused', { changes: [[0.1, 'paused'], [33, 'resumed']], win: null }],
   ['nothing was recorded before it, but that part was sent', { sent: first, changes: [[0.1, 'paused'], [33, 'resumed']] }],
+  ['only a window was recorded before it, with both sides muted', { changes: [[0.1, 'me', true], [0.1, 'them', true], [0.2, 'window'], [33, 'me', false]] }],
   ['one second of it was before', { changes: [[1, 'paused'], [33, 'resumed']], win: null }],
   ['a call from an earlier version', { sent: undefined, names: false }],
   ['a call from an earlier version, nothing recorded before it', { names: false, changes: [[0.1, 'paused'], [33, 'resumed']], win: null }],
@@ -206,7 +207,7 @@ for (const [name, { sent = second, changes = [], partial, win = part, other = wi
     const notice = (sec, message, recording) => ({ ts: start + sec * 1000, t: 'notice', message, ...(names ? { recording } : {}) });
     const events = [
       { t: 'started', ts: start },
-      ...changes.map(([sec, what, muted]) => ({ ts: start + sec * 1000, ...(muted === undefined ? { t: what } : { t: 'muted', src: what, muted }) })),
+      ...changes.map(([sec, what, muted]) => ({ ts: start + sec * 1000, ...(muted === undefined ? { t: what, ...(what === 'window' ? { state: 'on' } : {}) } : { t: 'muted', src: what, muted }) })),
       ...(crash ? [notice(30, MIX.CAPTURE_DOWN_NOTICE, first), notice(32, MIX.CAPTURE_UP_NOTICE, second)] : []),
       { t: 'ended', ts: start + 100000 },
     ].sort((a, b) => a.ts - b.ts);

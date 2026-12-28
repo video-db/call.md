@@ -388,13 +388,14 @@ function missingSound(events, stretches, spanSec, platform) {
 
 /**
  * Whether the recording lacks a part of the call: the capture ended during it and ran again, which leaves a file for
- * each run, and one of them is sent (delivery.js). A run in which nothing was recorded, muted or paused, is no loss.
+ * each run, and one of them is sent (delivery.js). A run in which nothing was recorded, muted or paused, is no loss;
+ * a muted one with a window or display is.
  * sent: the run the recording is, null when that isn't known (calls from before 2.3.0).
  */
 function runsOf(exp, events, startedAt, endedAt) {
   const runs = exp.source === 'file' ? MIX.soundByRun(events, startedAt, endedAt) : [];
   const sent = (exp.recording_id && runs.find((r) => r.recording === exp.recording_id)) || null;
-  const heard = runs.filter((r) => r.sec >= PART_SEC);
+  const heard = runs.filter((r) => (r.screen ? r.on : r.sec) >= PART_SEC);
   return { sent, partMissing: sent ? heard.some((r) => r !== sent) : heard.length > 1 };
 }
 

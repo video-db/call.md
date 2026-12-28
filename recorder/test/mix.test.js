@@ -57,12 +57,23 @@ test('the notices name each run\'s file, and each run says how long at least one
   const named = (e, recording) => ({ ...e, recording });
   const events = [mute('me', 100), named(down(200), 'live-1'), named(up(205), 'live-2'), mute('them', 206), unmute('them', 300), pause(310), named(down(400), 'live-2'), named(up(410), 'live-3')];
   assert.deepEqual(MIX.soundByRun(events, T0, at(600)), [
-    { from: 0, to: 200, recording: 'live-1', sec: 200 },
-    { from: 205, to: 400, recording: 'live-2', sec: 11 },
-    { from: 410, to: 600, recording: 'live-3', sec: 0 },
+    { from: 0, to: 200, recording: 'live-1', sec: 200, on: 200, screen: false },
+    { from: 205, to: 400, recording: 'live-2', sec: 11, on: 105, screen: false },
+    { from: 410, to: 600, recording: 'live-3', sec: 0, on: 0, screen: false },
   ]);
   // Calls from before the notices named a file.
-  assert.deepEqual(MIX.soundByRun([down(200), up(205)], T0, at(600)), [{ from: 0, to: 200, sec: 200 }, { from: 205, to: 600, sec: 395 }]);
+  assert.deepEqual(MIX.soundByRun([down(200), up(205)], T0, at(600)), [{ from: 0, to: 200, sec: 200, on: 200, screen: false }, { from: 205, to: 600, sec: 395, on: 395, screen: false }]);
+});
+
+test('each run says whether a window or display was recorded in it', () => {
+  const says = (...events) => MIX.soundByRun([...events, down(200), up(205)], T0, at(600)).map((r) => r.screen);
+  const screen = (sec, state) => ({ ts: at(sec), t: 'window', state });
+  assert.deepEqual(says(screen(0, 'recording'), screen(200, 'interrupted'), screen(206, 'reattached')), [true, true]);
+  assert.deepEqual(says(screen(0, 'recording'), screen(200, 'interrupted'), screen(206, 'lost')), [true, false]);
+  assert.deepEqual(says(screen(0, 'off')), [false, false], 'the gray card');
+  assert.deepEqual(says(screen(0, 'off'), screen(300, 'on')), [false, true]);
+  assert.deepEqual(says({ ts: at(300), t: 'window_switched', app: 'Notes' }), [false, true]);
+  assert.deepEqual(says(screen(300, 'a state of a later version')), [false, true], 'not known: counted as recorded');
 });
 
 test('a side is sounding while the capture runs, unless paused, asleep or that side is muted', () => {

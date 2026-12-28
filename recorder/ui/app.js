@@ -555,6 +555,23 @@
     const sample = button('', 'gs-sample', () => openCall(text(edu.sample)));
     sample.append(el('span', 'sample-badge', 'Sample'), el('span', '', 'Sample call'));
     box.replaceChildren(head, ...rows, sample);
+    focusFirstStep();
+  }
+  // Replay guide chosen by keyboard: its menu is gone, so the focus goes to the first step once the fresh checklist
+  // shows. Never if the person has moved on in the meantime.
+  let focusReplay = false;
+  function focusFirstStep() {
+    if (!focusReplay || !S.state.education?.steps?.every((s) => !s.done)) return;
+    focusReplay = false;
+    const at = doc.activeElement;
+    if (!at || at === doc.body || $('help-menu').contains(at)) $('get-started').querySelector('.gs-step')?.focus({ preventScroll: true });
+  }
+  async function replayGuide(byKeyboard) {
+    closeHelpMenu();
+    if (recordingBusy()) return;
+    focusReplay = byKeyboard;
+    await action({ type: 'education-replay' });
+    focusFirstStep(); // the checklist may have been fresh already, and then nothing is drawn again
   }
   let revealDockedStep = null;
   // The step the person asked for (a checklist row, Next or Back): its card takes the focus once it shows, never on a refresh.
@@ -2124,7 +2141,7 @@
     if (helpMenuOpen() && !navHelpPress && !(e.target && e.target.closest && e.target.closest('#help-menu'))) closeHelpMenu();
   });
   doc.addEventListener('pointercancel', () => { navHelpPress = false; }, true);
-  $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); if (!recordingBusy()) action({ type: 'education-replay' }); });
+  $('help-replay')?.addEventListener('click', (e) => replayGuide(e.detail === 0));
   $('help-whats-new')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(false); });
   $('help-notes')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(true); });
   $('settings').addEventListener('click', () => { S.pendingNotesScroll = false; S.seeItRun++; send({ type: 'settings' }); });

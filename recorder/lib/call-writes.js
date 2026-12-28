@@ -20,7 +20,6 @@ const Info = require('./meeting-info');
 const drive = require('./drive');
 const { realPath } = require('./file-id');
 const lock = require('./meeting-lock');
-const stage = require('./meeting-stage');
 const store = require('./store');
 const P = require('./paths');
 
@@ -94,7 +93,7 @@ class CallWrites {
     try {
       worker = new Worker(path.join(__dirname, 'call-thread.js'), {
         workerData: { memory: addon.memory, dataDir: this.dataDir, addon: addon.allowed, naming: store.writersRequired(), test: this.test,
-          callmdHolder: lock.holder(), callmdStages: stage.checked() },
+          callmdHolder: lock.holder() },
       });
     } catch (error) {
       this.log('warn', 'could not make the call thread', { error: String(error) });
@@ -225,9 +224,8 @@ class CallWrites {
 
   tell(notes) { for (const { text, detail } of notes) this.log('warn', text, detail); }
 
-  answered(thread, { n, value, error, stages, notes }) {
+  answered(thread, { n, value, error, notes }) {
     if (this.closed || thread !== this.thread || thread.task?.n !== n) return; // too late: its call was given up
-    stage.adopt(stages);
     this.tell(notes);
     clearInterval(thread.watching);
     thread.worker.unref();

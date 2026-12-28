@@ -13,6 +13,8 @@ const drive = require('../lib/drive');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
 const { atLaunch, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const BESIDE = process.platform === 'win32'; // every save goes beside the file there, elsewhere through a folder of its own
+const isTemp = file => (BESIDE ? path.basename(file).startsWith('.callmd-save-') : path.basename(file) === 'payload');
 const sources = S.summarySources([
   { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
   { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
@@ -782,7 +784,7 @@ for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.
     });
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
       // The file that gets the words: the empty one of the save beside the calls, opened again, or a new one in the call's folder.
-      if (target && !second && flags === (numbers ? 'r+' : 'wx')) {
+      if (target && !second && flags === (numbers && !BESIDE ? 'r+' : 'wx')) {
         replaceCall(dir, { capture_session_id: 'second' });
         second = snapshot(dir);
       }
@@ -805,7 +807,7 @@ test('a substituted temp is never published, and a fresh one is written instead'
   let fd, temp, swapped = false;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
     const handle = open(file, flags, ...args);
-    if (flags === 'wx' && !temp && path.basename(file) === 'payload') { temp = file; fd = handle; }
+    if (flags === 'wx' && !temp && isTemp(file)) { temp = file; fd = handle; }
     return handle;
   });
   t.mock.method(fs, 'closeSync', file => {
@@ -947,7 +949,7 @@ test('a temp whose name never identifies its open handle receives no private byt
   let checks = 0, writes = 0;
   t.mock.method(fs, 'lstatSync', (file, options) => {
     const result = stat(file, options);
-    if (options?.bigint && path.basename(file) === 'payload') {
+    if (options?.bigint && isTemp(file)) {
       checks++;
       result.ino += 1n;
     }

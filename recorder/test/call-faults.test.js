@@ -86,7 +86,7 @@ const STEPS = {
 const NOTES = new Set(['current.json', 'left-recording.json']);
 function files(dir) {
   return real.readdirSync(dir, { recursive: true }).map(String).sort()
-    .filter(name => real.lstatSync(path.join(dir, name)).isFile() && !name.startsWith('.callmd-writes'))
+    .filter(name => real.lstatSync(path.join(dir, name)).isFile())
     .map(name => [name, real.readFileSync(path.join(dir, name), 'utf8')]);
 }
 /** One run of a step in a new calls folder. */

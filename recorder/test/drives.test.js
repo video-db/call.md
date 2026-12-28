@@ -83,7 +83,7 @@ test('Without an answer calls are saved as before and Delete is refused; the nex
   await writes.tryDrive();
   assert.equal(steady(), true);
   Gate.withDelete(A, () => {});
-  assert.deepEqual(fs.readdirSync(root).filter(name => name !== '.callmd-writes'), [A]);
+  assert.deepEqual(fs.readdirSync(root), [A]);
 });
 
 test('An answer that comes after Start made the call is thrown away, and none is asked for during a recording or a step', async t => {

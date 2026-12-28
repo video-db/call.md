@@ -23,7 +23,7 @@ const text = name => fs.readFileSync(file(name), 'utf8');
 const make = () => G.claimNew(id, c => G.replace(c, file('info.json'), JSON.stringify({ meeting_id: id, capture_session_id: 's', started_at: who.started })));
 const save = (name, words) => G.withMutation(id, c => G.replace(c, file(name), words), who);
 const left = () => [root(), path.join(root(), id)].flatMap(dir => withoutCompanions(fs.readdirSync(dir)))
-  .filter(name => name.startsWith('.callmd') && name !== '.callmd-writes');
+  .filter(name => name.startsWith('.callmd'));
 const HANDS = 4, EACH = 25;
 async function patiently(run) {
   for (let n = 0; ; n++) {

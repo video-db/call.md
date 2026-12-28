@@ -17,6 +17,7 @@ const P = require('../lib/paths');
 const store = require('../lib/store');
 const { T0, folders, tryNow, line, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
+const BESIDE = process.platform === 'win32'; // every save goes beside the file there
 const A = '2026-01-01-1010-alpha';
 const SECOND = { capture_session_id: 'cap-second', started_at: '2026-01-01T11:11:00.000Z', title: 'Second' };
 const page = { exported: { status: 'pending' }, page: true };
@@ -42,7 +43,7 @@ function setup() {
   return at;
 }
 const shot = dir => fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]);
-const left = root => fs.readdirSync(root).filter(name => name.startsWith('.callmd') && name !== '.callmd-writes');
+const left = root => fs.readdirSync(root).filter(name => name.startsWith('.callmd'));
 const outcome = run => { try { return run(); } catch (error) { return error.code; } };
 
 /** A call, and another recording that now has its name. */
@@ -85,31 +86,42 @@ for (const [how, steady] of [['a drive without steady numbers', false], ['a wron
     assert.deepEqual(shot(two.dir), before);
   });
 
-  test('The folder is swapped inside a step, after its first check: ' + how, t => {
+  // Windows moves no folder with an open file in it, so there the swap comes once the file is closed.
+  for (const when of ['written', 'closed']) test(`The folder is swapped inside a step, after its first check, its new file just ${when}: ${how}`,
+    { skip: BESIDE && when === 'written' && 'an open file keeps its folder in place there' }, t => {
     numbers(t, ALL_EQUAL);
     const { at, one, two, aside, swap } = pair(steady), second = two.dir + '-two';
     swap(aside, second);
     const before = shot(second), real = fs.writeFileSync;
-    let swapped = false, temp = null, tempFd = null;
-    const { openSync } = fs;
+    let swapped = false, temp = null, tempFd = null, wrote = null;
+    const { openSync, closeSync } = fs;
     t.mock.method(fs, 'openSync', (file, ...args) => {
       const fd = openSync(file, ...args);
       if (/callmd-save/.test(String(file))) [temp, tempFd] = [file, fd];
       return fd;
     });
+    const change = plain => {
+      swapped = true;
+      swap(second, aside);
+      if (plain) fs.renameSync(path.join(aside, path.basename(temp)), temp); // it even has the unfinished file
+    };
     t.mock.method(fs, 'writeFileSync', (file, ...args) => {
       real(file, ...args);
       const plain = tempFd !== null && file === tempFd;
       if (swapped || !(plain || (typeof file === 'number' && steady))) return;
-      swapped = true;
-      swap(second, aside);
-      if (plain) fs.renameSync(path.join(aside, path.basename(temp)), temp); // it even has the unfinished file
+      if (when === 'written') change(plain);
+      else wrote = { fd: file, plain };
+    });
+    t.mock.method(fs, 'closeSync', fd => {
+      closeSync(fd);
+      if (!swapped && wrote?.fd === fd) change(wrote.plain);
     });
     assert.equal(F.step('state', { ...one.job, name: 'summary.json', value: { from: 'the first call' } }), false);
     assert.equal(swapped, true);
     assert.deepEqual(shot(two.dir), before);
     assert.deepEqual(left(at.root), []);
   });
+
 }
 
 test('A live line goes into the file that was opened first, never into the log of a call that came after',
@@ -202,7 +214,7 @@ test('A crash, then a drive with other numbers: the call is finished once and no
     const call = record('${A}');
     Gate.withIndex('${A}', c => Gate.replace(c, path.join(c.dir, 'summary.md'), 'half', () => process.kill(process.pid, 'SIGKILL')), { ...call.job, claim: call.claim });`);
   assert.ok(died.signal === 'SIGKILL' || (process.platform === 'win32' && died.status), died.stderr);
-  const held = [...left(at.root), ...(fs.existsSync(path.join(at.root, '.callmd-writes')) ? fs.readdirSync(path.join(at.root, '.callmd-writes')) : [])];
+  const held = [...left(at.root), ...left(path.join(at.root, A)).filter(name => name.startsWith('.callmd-save-'))];
   assert.equal(held.length, 3, 'both locks and an unfinished save: ' + held);
   numbers(t, ALL_OTHERS);
   tryNow(at.root);
@@ -238,7 +250,7 @@ test('A data folder that cannot be tried out changes no identity in the calls fo
 
 // ----------------------------------------------------- what a crash leaves
 
-test('What a crash left before a save was bound stays, never shows as a call and stops nothing, a second time too', () => {
+test('What a crash left before a save was bound stays, never shows as a call and stops nothing, a second time too', { skip: BESIDE && 'nothing is bound there' }, () => {
   const at = setup();
   const call = record(A);
   F.step('finish', finishing(call));
@@ -248,8 +260,7 @@ test('What a crash left before a save was bound stays, never shows as a call and
       F.step('state', ${JSON.stringify({ ...call.job, name: 'summary.json', value: {} })});`);
     assert.equal(died.status, 42, died.stderr);
   };
-  const places = [at.root, path.join(at.root, '.callmd-writes')];
-  const leftovers = () => places.filter(dir => fs.existsSync(dir)).flatMap(dir => fs.readdirSync(dir).filter(name => name.startsWith('.callmd-init-')));
+  const leftovers = () => fs.readdirSync(at.root).filter(name => name.startsWith('.callmd-init-'));
   for (const n of [1, 2]) {
     crash();
     assert.equal(leftovers().length, n);
@@ -306,4 +317,49 @@ test("A page's reply is saved while the call's record is held, but never into an
   refused();
   assert.equal(fs.readFileSync(log, 'utf8'), before);
   assert.equal(fs.existsSync(side), false);
+});
+
+test('A file made under a name that was just free is the one that was saved, whatever creation time the system gives it', t => {
+  setup();
+  const call = record(A), born = new Map(), { lstatSync, unlinkSync, renameSync } = fs;
+  // As Windows does: the creation time stays with the name for 15 seconds.
+  t.mock.method(fs, 'unlinkSync', file => { born.set(file, lstatSync(file, { bigint: true }).birthtimeNs - 5n); unlinkSync(file); });
+  const given = new Set();
+  t.mock.method(fs, 'renameSync', (from, to) => { renameSync(from, to); if (born.has(to)) given.add(to); });
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const s = lstatSync(file, options);
+    if (options?.bigint && given.has(file)) s.birthtimeNs = born.get(file);
+    return s;
+  });
+  for (const name of ['info.json', 'transcript.md']) {
+    if (fs.existsSync(call.file(name))) fs.unlinkSync(call.file(name));
+    else born.set(call.file(name), 1n);
+  }
+  assert.equal(F.step('finish', finishing(call)).info.status, 'processing');
+  assert.equal(given.size, 2);
+});
+
+test('A file that another program changed or replaced right after the move is never taken for the saved one', t => {
+  setup();
+  const call = record(A), file = call.file('summary.json'), { renameSync } = fs;
+  F.step('finish', finishing(call));
+  const theirs = '{"from":"another program"}', save = () => F.step('state', { ...call.job, name: 'summary.json', value: { from: 'Call.md' } });
+  for (const [what, change] of Object.entries({
+    'its text': () => fs.writeFileSync(file, theirs),
+    'the file, with other text': () => { fs.writeFileSync(file + '.theirs', theirs); renameSync(file + '.theirs', file); },
+    'the file, with the same text': () => { fs.copyFileSync(file, file + '.theirs'); fs.chmodSync(file + '.theirs', 0o600); renameSync(file + '.theirs', file); },
+  })) {
+    let moves = 0;
+    const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+      renameSync(from, to);
+      if (to === file) { moves++; change(); }
+    });
+    assert.throws(save, { code: 'EBUSY' }, what);
+    assert.ok(moves >= 1, what);
+    const text = fs.readFileSync(file, 'utf8');
+    mock.mock.restore();
+    if (what !== 'the file, with the same text') assert.equal(text, theirs, what);
+    assert.ok(save(), 'and it is saved once nobody does that');
+  }
+  assert.deepEqual(fs.readdirSync(call.dir).filter(name => name.startsWith('.callmd')), []);
 });

@@ -7,7 +7,6 @@ const P = require('./paths');
 const store = require('./store');
 const lock = require('./meeting-lock');
 const drive = require('./drive');
-const { stageRoot, stageRoots } = require('./meeting-stage');
 const { realPath, isOrdinary, withoutCompanions, absent, missingFor, readText, identify } = require('./file-id');
 const { stat, stamp, fingerprint, fail } = lock;
 const MARKER = '.callmd-deleting';
@@ -147,7 +146,6 @@ function enter(id, action, { index = false, create = false, who = null, deleting
   if (create) fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true, mode: 0o700 });
   const c = { ...paths(id), who, claim: who?.claim, deleting };
   c.steady = drive.verdict(c.root)?.steady === true;
-  c.stageRoot = stageRoot(c.root);
   const { gate, rootLock } = locks(c);
   // Clear abandoned holders before either lock. Never wait for a second lock.
   if (index) lock.prepare(rootLock);
@@ -237,6 +235,13 @@ function own(file, saved) {
   if (privateStat(file, false) !== saved) fail();
 }
 
+const numberOf = identity => identity.split(':', 2).join(':');
+/**
+ * Whether the file that was just moved to this name is the one that was saved. Its text is compared too. Without the
+ * creation time: Windows gives a file the one of another file that had the name up to 15 seconds before.
+ */
+function arrived(file, saved) { return numberOf(privateStat(file, false)) === numberOf(saved); }
+
 function flush(dir) {
   if (process.platform === 'win32') return;
   const fd = fs.openSync(dir, 'r');
@@ -252,14 +257,14 @@ function move(dir, to, expected, soon) {
 }
 
 function stages(c) {
-  return stageRoots(c.root).flatMap(root => fs.readdirSync(root)
-    .filter(name => name.startsWith('.callmd-stage-' + c.key + '-')).map(name => ({ name, root, dir: path.join(root, name) })));
+  return fs.readdirSync(c.root).filter(name => name.startsWith('.callmd-stage-' + c.key + '-'))
+    .map(name => ({ name, root: c.root, dir: path.join(c.root, name) }));
 }
 
 /** Which of these calls have an unfinished save left beside the calls, for the sweep at launch. */
 function leftovers(ids) {
   const root = realPath(P.userPath(P.meetingsRoot()));
-  const names = [root, ...stageRoots(root)].flatMap(dir => fs.readdirSync(dir)).filter(name => /^\.callmd-(stage|init|retired|save)-/.test(name));
+  const names = fs.readdirSync(root).filter(name => /^\.callmd-(stage|init|retired|save)-/.test(name));
   return names.length ? ids.filter(id => names.some(name => name.split('-')[2] === digest(id))) : [];
 }
 
@@ -316,15 +321,15 @@ function sweepStages(id) {
   }
   for (const dir of unremoved) try { clear(dir); } catch { /* next time */ }
   // What a crash left before or after that has no words of a call. rmdir only removes an empty folder.
-  for (const root of stageRoots(c.root)) for (const name of fs.readdirSync(root)) {
-    if (['init', 'retired'].some(kind => name.startsWith(`.callmd-${kind}-${c.key}-`))) try { fs.rmdirSync(path.join(root, name)); } catch { /* not empty */ }
+  for (const name of fs.readdirSync(c.root)) {
+    if (['init', 'retired'].some(kind => name.startsWith(`.callmd-${kind}-${c.key}-`))) try { fs.rmdirSync(path.join(c.root, name)); } catch { /* not empty */ }
   }
   sweepPlain(c);
   return whole;
 }
 
-// A temporary file beside the real one, as up to 2.2.0: where numbers mean nothing, and for the small saves on the main
-// thread. Its name has the call's key, so whoever holds the call's gate next may remove one a crash left.
+// A temporary file beside the real one, as up to 2.2.0: on Windows, where numbers mean nothing, and for the small saves on
+// the main thread. Its name has the call's key, so whoever holds the call's gate next may remove one a crash left.
 const plainName = c => '.callmd-save-' + c.key + '-';
 const tempName = (c, dir) => path.join(dir, plainName(c) + randomUUID());
 /**
@@ -344,6 +349,7 @@ function replacePlainly(c, file, data, before, intent, soon) {
     let saved = null; // which file it is, where numbers say so
     try {
       if (c.steady) saved = stamp(fs.fstatSync(fd, { bigint: true }));
+      if (saved && !soon) own(temp, saved);
       standing(c);
       fs.writeFileSync(fd, data, { flush: !soon });
     } finally { fs.closeSync(fd); }
@@ -354,7 +360,7 @@ function replacePlainly(c, file, data, before, intent, soon) {
     const whole = () => fs.readFileSync(file).equals(Buffer.from(data));
     try { fs.renameSync(temp, file); }
     catch (error) { landed(error, intent, !stat(temp) && whole()); }
-    if (saved && (privateStat(file, false) !== saved || !whole())) fail();
+    if (saved && (!arrived(file, saved) || !whole())) fail();
   } catch (error) {
     try { fs.unlinkSync(temp); } catch { /* Swept under the same gate. */ }
     throw error;
@@ -386,12 +392,13 @@ function replace(c, ...save) {
   store.freshFiles(() => replaceOnce(c, ...save));
 }
 function replaceOnce(c, file, data, before = () => {}, intent = false, soon = false) {
-  if (!c.steady || (soon && !c.who?.reply)) return replacePlainly(c, file, data, before, intent, soon);
-  // Skip only byte-identical private Markdown. On Windows, rewrite to
-  // establish the owner-only ACL through the private staging directory.
+  // On Windows a file keeps the rights of the folder it was made in, and an open file keeps its folder in place: so it is
+  // made beside the old one, and gets the rights the call's folder gives.
+  if (process.platform === 'win32' || !c.steady || (soon && !c.who?.reply)) return replacePlainly(c, file, data, before, intent, soon);
+  // Skip only byte-identical private Markdown.
   const view = !intent && markdownViews.has(path.basename(file)) && fingerprint(path.dirname(file)) === c.source;
   const existing = view ? stat(file) : null;
-  if (existing?.isFile() && existing.nlink === 1n && process.platform !== 'win32' &&
+  if (existing?.isFile() && existing.nlink === 1n &&
       existing.uid === BigInt(process.getuid()) && !(existing.mode & 0o077n) &&
       fs.readFileSync(file).equals(Buffer.from(data))) {
     before();
@@ -399,8 +406,8 @@ function replaceOnce(c, file, data, before = () => {}, intent = false, soon = fa
     return;
   }
   const nonce = randomUUID();
-  const temp = path.join(c.stageRoot, '.callmd-init-' + c.key + '-' + nonce);
-  const dir = path.join(c.stageRoot, '.callmd-stage-' + c.key + '-' + nonce);
+  const temp = path.join(c.root, '.callmd-init-' + c.key + '-' + nonce);
+  const dir = path.join(c.root, '.callmd-stage-' + c.key + '-' + nonce);
   const owner = lock.token();
   fs.mkdirSync(temp, { mode: 0o700 });
   let folder, control;
@@ -408,7 +415,6 @@ function replaceOnce(c, file, data, before = () => {}, intent = false, soon = fa
     folder = privateStat(temp, true);
     const payload = path.join(temp, 'payload');
     const record = path.join(temp, 'control');
-    // Windows needs the stage and its children closed for each move.
     const empty = fs.openSync(payload, 'wx', 0o600);
     let saved;
     try { saved = stamp(fs.fstatSync(empty, { bigint: true })); }
@@ -433,8 +439,8 @@ function replaceOnce(c, file, data, before = () => {}, intent = false, soon = fa
     own(bound, saved);
     standing(c);
     try { fs.renameSync(bound, file); }
-    catch (error) { landed(error, intent, !stat(bound) && stat(file) && privateStat(file, false) === saved); }
-    if (privateStat(file, false) !== saved || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
+    catch (error) { landed(error, intent, !stat(bound) && stat(file) && arrived(file, saved)); }
+    if (!arrived(file, saved) || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
   } finally {
     // Cleanup cannot change the result of an already committed replacement. However it went, this save is over:
     // what can't be removed now is swept under the same gate, by the next step or a deletion.

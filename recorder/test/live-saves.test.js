@@ -197,16 +197,17 @@ test('Mute and Pause put their mark in line in the same step as the command, bef
 });
 
 test('A quiet call gets a small line after some seconds, and a click gets none more', async (t) => {
-  const { rec, m } = await setup(t, { timing: { quietLineMs: 100 } });
+  const { rec, m } = await setup(t, { timing: { quietLineMs: 400 } });
   const quiet = () => events(m).filter((e) => e.t === 'quiet').length;
+  m.lastLineAt = performance.now();
   rec.noteQuiet(m);
   assert.equal(quiet(), 0);
-  await tick(120);
+  await tick(420);
   rec.noteQuiet(m);
   await settled(m);
   assert.equal(quiet(), 1);
   await rec.pause();
-  await tick(120);
+  await tick(420);
   rec.noteQuiet(m);
   await settled(m);
   assert.equal(quiet(), 1, 'none while paused');

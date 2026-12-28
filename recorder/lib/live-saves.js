@@ -16,7 +16,6 @@ const { turn } = require('./call-log');
 const Gate = require('./meeting-guard');
 const drive = require('./drive');
 const lock = require('./meeting-lock');
-const stage = require('./meeting-stage');
 const store = require('./store');
 
 class LiveSaves {
@@ -37,7 +36,7 @@ class LiveSaves {
     try {
       this.worker = new Worker(path.join(__dirname, 'call-thread.js'), {
         workerData: { memory: shared(), dataDir: this.dataDir, addon: false, naming: store.writersRequired(), test: this.test,
-          callmdHolder: lock.holder(), callmdStages: stage.checked() },
+          callmdHolder: lock.holder() },
       });
     } catch (error) {
       this.log('warn', 'the live thread did not start, the main thread does its work', { error: String(error) });
@@ -68,12 +67,11 @@ class LiveSaves {
     this.worker.ref();
   }
 
-  answered({ n, value, error, stages, notes }) {
+  answered({ n, value, error, notes }) {
     if (this.turn?.n !== n) return;
     const { log, job, done } = this.turn;
     this.turn = null;
     this.worker?.unref();
-    stage.adopt(stages);
     for (const { text, detail } of notes) this.log('warn', text, detail);
     const out = value ?? { written: 0, part: job.afterPart, error };
     log.took(job.lines.slice(0, out.written), out.size);

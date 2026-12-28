@@ -22,7 +22,6 @@ for (const name of Object.keys(fs)) {
 const F = require('./call-files');
 const store = require('./store');
 const drive = require('./drive');
-const stage = require('./meeting-stage');
 const gate = new AddonGate(memory, { allowed: addon });
 F.useData(dataDir);
 if (naming) store.requireWriters({ throws: naming === 'throw', log: F.note });
@@ -39,6 +38,6 @@ parentPort.on('message', async ({ n, name, job, verdict }) => {
   } catch (error) {
     reply = { n, error: { message: String(error?.message || error), code: error?.code, syscall: error?.syscall, system: error?.system } };
   }
-  parentPort.postMessage({ ...reply, stages: stage.checked(), notes: F.takeNotes() });
+  parentPort.postMessage({ ...reply, notes: F.takeNotes() });
 });
 parentPort.postMessage({ ready: true, naming: store.writersRequired() });

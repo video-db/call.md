@@ -47,7 +47,7 @@ test('A disk operation made inside another one leaves the number odd until the o
   assert.equal(new Set(seen).size, 4, 'and different after every step');
 });
 
-const left = root => fs.readdirSync(root).filter(name => name.startsWith('.callmd') && name !== '.callmd-writes');
+const left = root => fs.readdirSync(root).filter(name => name.startsWith('.callmd'));
 
 test('A call is finished, renamed and listed by the thread, in the order asked', async t => {
   const { writes, root, index } = await app(t);

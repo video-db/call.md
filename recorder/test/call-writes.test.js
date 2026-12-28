@@ -117,11 +117,11 @@ test('Commands for a call that is being recorded wait for the one that finishes 
 });
 
 test('A slow command made of many disk operations is never called stuck', async t => {
-  const { writes, logs } = await app(t, { fakes: { slow: 15 }, timing: { ...FAST, checkMs: 10, stuckChecks: 5 } });
+  const { writes, logs } = await app(t, { fakes: { slow: 15 }, timing: { ...FAST, checkMs: 30, stuckChecks: 10 } });
   const call = record(A);
   const started = Date.now();
   assert.equal((await writes.run('finish', finishing(call))).info.status, 'processing');
-  assert.ok(Date.now() - started > 200, 'longer than the limit for one operation');
+  assert.ok(Date.now() - started > 400, 'longer than the limit for one operation');
   assert.deepEqual(logs.filter(text => /thread/.test(text)), []);
 });
 

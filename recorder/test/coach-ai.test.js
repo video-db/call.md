@@ -121,8 +121,6 @@ test('a coach review cut off at the length limit keeps what arrived whole', () =
   assert.equal(AI.parseCoachReview({ output: cut }).partial, true, 'also inside {output: "..."}');
   // Cut before the headline and summary arrived: not a review.
   assert.equal(AI.parseCoachReview(text.slice(0, text.indexOf('"summary"') + 12)), null);
-  // The recorder asks for enough room for a long call, or one in a language that takes more tokens.
-  assert.ok(AI.REVIEW_MAX_TOKENS >= 4000);
   assert.ok(AI.TIP_MAX_TOKENS >= 200);
 });
 

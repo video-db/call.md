@@ -21,8 +21,6 @@ const DEFAULT_COACH_PROMPT =
 const MAX_COACH_PROMPT = 2000;
 const REVIEW_MODEL = 'pro';
 const TIP_MODEL = 'basic';
-// Room for the whole JSON reply of a long call, or one in a language that takes more tokens per word.
-const REVIEW_MAX_TOKENS = 4000;
 const TIP_MAX_TOKENS = 200;
 const MAX_TRANSCRIPT_CHARS = 150_000;
 const TIP_WINDOW_SEC = 300;
@@ -466,7 +464,6 @@ module.exports = {
   MAX_COACH_PROMPT,
   REVIEW_MODEL,
   TIP_MODEL,
-  REVIEW_MAX_TOKENS,
   TIP_MAX_TOKENS,
   coachPromptFrom,
   transcriptLines,

@@ -3974,7 +3974,7 @@ test('metrics.md leaves a muted stretch out of talk share and says how long it w
   await ctx.rec.shutdown();
 });
 
-test('the AI coach counts Japanese and Chinese words too, and asks with its token limits', async () => {
+test('the AI coach counts Japanese and Chinese words too, and only a live tip has a token limit', async () => {
   const ctx = setup();
   ctx.state.generateReply = JSON.stringify({ tip: '予算について聞いてみましょう。' });
   const m = await started(ctx, { title: '価格の打ち合わせ' });
@@ -3992,7 +3992,11 @@ test('the AI coach counts Japanese and Chinese words too, and asks with its toke
   const m2 = await talkedMeeting(ctx2);
   await ctx2.rec.stop();
   await ctx2.rec.reviewJobs.get(m2.id);
-  assert.ok(ctx2.state.generated.some((g) => g.options.maxTokens === AI.REVIEW_MAX_TOKENS), 'the call review asks with its own limit');
+  await ctx2.rec.summaryJobs.get(m2.id);
+  const written = ctx2.state.generated.filter((g) => g.model === 'pro');
+  assert.ok(written.length >= 2, 'the summary and the coach review');
+  // The larger model thinks before it writes, and a limit counts both: used up by the thinking, it leaves no answer.
+  assert.deepEqual(written.map((g) => g.options.maxTokens), written.map(() => undefined));
   await ctx2.rec.shutdown();
 });
 

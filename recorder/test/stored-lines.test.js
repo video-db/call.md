@@ -747,6 +747,58 @@ test('after Stop, a file of the call is held for a moment: the summary has the s
   assert.match(prompt, /Nobody sent this one, and it matters/);
 });
 
+test('after Stop, the coach is asked when only the lines added later make enough speech, and not when they do not', async (t) => {
+  for (const enough of [true, false]) {
+    const c = await call(t, { settings: { summary: false, review: true } });
+    c.server.say('them', 'Hello.');
+    await until(() => c.texts().length === 1, 10_000, 'the live line');
+    c.server.gone('me');
+    const from = Date.parse(c.info().started_at) / 1000;
+    for (let i = 0; i < (enough ? 4 : 1); i += 1) c.server.sides.me.lines.push({ text: `Long talk number ${i} about the plan and the price`, start: from + i * 20, end: from + i * 20 + 15 });
+    const coach = () => store.readJson(path.join(c.m.dir, 'coach.json'), null);
+    let prompt = null;
+    const client = await c.rec.client();
+    t.mock.method(client, 'generateText', async (_, text) => { prompt = text; return {}; });
+    t.mock.method(c.rec, 'client', async () => client);
+    await c.rec.stop('user');
+    assert.equal(coach(), null, 'nothing is promised at Stop');
+    assert.ok(c.rec.reviewJobs.has(c.m.id), 'it is decided later');
+    await c.rec.reviewJobs.get(c.m.id);
+    assert.equal(c.info().stored_lines.status, 'read');
+    if (enough) assert.match(prompt, /Long talk number 3/);
+    else assert.deepEqual([prompt, coach()], [null, null]);
+    await c.rec.shutdown();
+  }
+});
+
+test('after Stop, another program holds the call as the coach is decided: it is decided once the file is free, not taken for a silent call', async (t) => {
+  const c = await call(t, { settings: { summary: false, review: true } });
+  c.server.say('them', 'Hello.');
+  await until(() => c.texts().length === 1, 10_000, 'the live line');
+  c.server.gone('me');
+  const from = Date.parse(c.info().started_at) / 1000;
+  for (let i = 0; i < 4; i += 1) c.server.sides.me.lines.push({ text: `Long talk number ${i} about the plan and the price`, start: from + i * 20, end: from + i * 20 + 15 });
+  let prompt = null;
+  const client = await c.rec.client();
+  t.mock.method(client, 'generateText', async (_, text) => { prompt = text; return {}; });
+  t.mock.method(c.rec, 'client', async () => client);
+  const wait = c.rec.waitForMissedLines;
+  let held;
+  t.mock.method(c.rec, 'waitForMissedLines', async function (...args) {
+    await wait.apply(this, args);
+    held = hold(t, c, (name, how) => name === 'events.jsonl' && how === 'read');
+  });
+  await c.rec.stop('user');
+  const job = c.rec.reviewJobs.get(c.m.id);
+  let over = false;
+  job.finally(() => { over = true; });
+  await until(() => over || held?.tries.length > 3, 10_000, 'the looks');
+  assert.equal(over, false, 'still to be decided');
+  held.let();
+  await job;
+  assert.match(prompt, /Long talk number 3/);
+});
+
 test('after Stop, Quit ends the wait for a held file, and the next launch reads the lines', async (t) => {
   const c = await call(t, { timing: { storedTriesMs: [40], storedHeldMs: [5] } });
   c.server.say('me', 'Hello there.');

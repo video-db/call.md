@@ -144,6 +144,21 @@ test('muted sides and a pause start nothing: the 30 s count from when a side is 
   assert.deepEqual(c.said(), [LATE]);
 });
 
+test("the plan's limit refuses the live transcript: it is in the log, and the controls say that it is late", async (t) => {
+  const refused = () => Object.assign(new Error('Upgrade'), { code: 'feature_requires_pro', data: { error_code: 'feature_requires_pro', message: 'Upgrade', data: { feature: 'live_transcript' } } });
+  const refuse = () => { throw refused(); };
+  const looks = await lateCall(t, { sdkOverrides: { rtstreams: refuse } });
+  const starts = await lateCall(t, { sdkOverrides: {}, prepare: (state) => { state.startTranscriptOn = async () => refuse(); }, waitFor: (m) => m.live && m.stored.me.noCredit && m.stored.them.noCredit });
+  for (const [c, how] of [[looks, 'the streams'], [starts, 'the start']]) {
+    await until(() => c.logs.some((l) => /plan's limit/.test(l.msg)), 2000, `${how}: the log`);
+    await c.at(1);
+    await c.at(31);
+    assert.deepEqual(c.said(), [LATE], how);
+    assert.equal(c.logs.filter((l) => /plan's limit/.test(l.msg)).length, 1, `${how}: one line`);
+    assert.equal(c.rec.status, 'recording');
+  }
+});
+
 test('a start that failed in its own words is not called late as well', async (t) => {
   const c = await lateCall(t);
   c.m.startSaid = { me: true, them: true };

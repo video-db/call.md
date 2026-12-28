@@ -272,7 +272,7 @@ const storedState = () => ({
   asked: false, // that question got no answer once
   errors: 0,
   busy: false,
-  noCredit: false, // a start was refused for lack of credit
+  noCredit: false, // a start was refused for lack of credit, or by the plan's limit ('plan')
   told: false, // the controls said that the transcript did not come back
 });
 /** Whether VideoDB's stored lines of a call are still to be read: until then nothing is taken from the recording. */
@@ -7465,7 +7465,7 @@ class Recorder {
       return isCancelled() ? false : streams;
     } catch (error) {
       const noCredit = this.guardCredit(error);
-      if (noCredit) m.late.over = true; // said in its own words
+      if (noCredit && !credits.asPlanLimit(error)) m.late.over = true; // said in its own words; a plan's limit is only in the log
       if (noCredit || isCancelled()) return false;
       this.log('warn', 'the audio streams did not open', { error: String(error) });
       return null;
@@ -7639,8 +7639,8 @@ class Recorder {
    * (transcriptHalted). Without credit nothing is tried again.
    */
   notStarted(m, side) {
-    m.startSaid[side] = true;
     const s = m.stored[side];
+    m.startSaid[side] = s.noCredit !== 'plan'; // a plan's limit is only in the log: lateLive speaks
     if (!m.away[side] && s.wantedAt !== null) this.liveAway(m, side, s.wantedAt);
     const away = m.away[side];
     if (!away) return;
@@ -7711,7 +7711,7 @@ class Recorder {
     } catch (error) {
       m.startWait[side] = null;
       if (this.guardCredit(error)) {
-        m.stored[side].noCredit = true;
+        m.stored[side].noCredit = credits.asPlanLimit(error) ? 'plan' : true;
         return 'credits';
       }
       if (isAuthError(error)) return 'auth';
@@ -8033,12 +8033,13 @@ class Recorder {
     if (this.d.getSettings().review === false) return null;
     const enough = R.coachable(speechOf(m.segments));
     // On Quit the coach could not finish before the app closes; Review last call asks it later.
-    const writeAi = enough && !quit && this.d.auth.status().signedIn;
-    if (writeAi && !this.markCoachPending(origin)) return owe();
+    const canWrite = !quit && this.d.auth.status().signedIn;
+    if (enough && canWrite && !this.markCoachPending(origin)) return owe();
     const files = this.renderReview(m.id, false, undefined, origin);
     if (!files) return owe();
     if (open) this.openReviewPage(m.id);
-    if (writeAi) this.coachReview(m.id, origin).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
+    // Too little speech so far: the lines that are still missing may bring it.
+    if (canWrite) this.coachReview(m.id, origin, { ifEnough: !enough }).catch((e) => this.log('warn', 'coach review failed', { error: String(e) }));
     return { ready: enough };
   }
 
@@ -8326,8 +8327,11 @@ class Recorder {
     return this.trackWritingJob(this.summaryJobs, meetingId, work, guard);
   }
 
-  /** The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. repair: as in summarizeMeeting. */
-  coachReview(meetingId, origin = pinWriting(this, meetingId), { repair = false } = {}) {
+  /**
+   * The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. repair: as in summarizeMeeting.
+   * ifEnough: only when the call has enough speech once its missing lines are there; otherwise nothing is written.
+   */
+  coachReview(meetingId, origin = pinWriting(this, meetingId), { repair = false, ifEnough = false } = {}) {
     if (!origin?.current()) return Promise.resolve(null);
     const guard = this.writingGuard(meetingId, origin);
     if (this.reviewJobs.has(meetingId)) return this.reviewJobs.get(meetingId);
@@ -8348,11 +8352,14 @@ class Recorder {
       await this.waitForMissedLines(meetingId, guard);
       if (!await guard.waitForCapture()) return null;
       if (this.closed || this.quitting) {
-        await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+        if (!ifEnough) await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
         return null;
       }
       const info = await commit(current => current);
       if (!info) return null;
+      // A file that is held is waited for: it is never taken for a call with too little speech.
+      const call = ifEnough ? await commit(current => savedCall(dir, current)) : null;
+      if (ifEnough && !(call && R.coachable(call.metrics.speechSec))) return null;
       const vdb = info && info.collection_id ? await this.client() : null;
       if (!await guard.waitForCapture()) return null;
       if (!vdb) {

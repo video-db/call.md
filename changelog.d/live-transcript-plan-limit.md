@@ -1,0 +1,1 @@
+- When your plan refuses the live transcript, Call.md says that it is starting late

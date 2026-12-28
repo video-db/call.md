@@ -4564,6 +4564,9 @@ async function appAction(msg) {
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', 'local-mcp-add': 'local_mcp_add', 'local-mcp-off': 'local_mcp_off', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
+    case 'signin': // Connect, signed out: the same browser sign-in and words as Settings
+      startSignIn({ from: 'app' });
+      return { ok: true, message: auth.mode() === 'console' ? 'Setup is on the floating controls.' : 'Opened the sign-in page in your browser.' };
     case 'meetings-refresh': {
       const { refresh } = refreshMeetings();
       return { refresh };

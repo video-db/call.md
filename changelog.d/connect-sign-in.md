@@ -1,0 +1,1 @@
+- Connect shows Sign in when you're signed out

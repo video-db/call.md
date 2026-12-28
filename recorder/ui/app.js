@@ -1657,6 +1657,8 @@
     // Signed out, Claude, ChatGPT and other apps need the account: one line in their place; Developer tools stay.
     const lede = el('p', 'lede', signedIn ? 'Ask about any call in Claude or ChatGPT' : 'Sign in to use your calls in Claude or ChatGPT');
     if (signedIn) lede.append(' ', infoMark('Nothing is shared until you ask. Your calls stay in your VideoDB account.'));
+    // Signed out, the line offers the same sign-in as Settings, beside it.
+    else lede.append(button('Sign in', 'button small', () => action({ type: 'signin' })));
     wrap.append(lede);
     const card = signedIn ? connectCard(S.state.connectCard) : null;
     if (card) wrap.append(card);
@@ -1932,6 +1934,7 @@
         copy.append(el('b', '', item.title));
         if (text(item.body)) copy.append(el('span', '', text(item.body)));
         const see = button('See it', 'button tonal small wn-see-it', () => runSeeIt(item.target));
+        see.setAttribute('aria-label', `See it: ${item.title}`); // three See it buttons: each named after its row
         see.dataset.target = item.target;
         row.append(copy, see);
         box.append(row);
@@ -2040,6 +2043,9 @@
     for (const card of cards.children) cardLayout.observe(card);
   }
   if (doc.fonts) doc.fonts.ready.then(() => { placeGlide(glideAt, false); if (S.view === 'call') moveThumb(); });
+  // The tabs change size where their narrow band starts and ends (app.css, 721 to 800 px): the line under the picked tab follows.
+  const tabBand = root.matchMedia ? root.matchMedia('(min-width: 721px) and (max-width: 800px)') : null;
+  if (tabBand && tabBand.addEventListener) tabBand.addEventListener('change', () => { if (S.view === 'call') moveThumb(); });
   function renderUpdate(u) {
     const downloading = u?.state === 'downloading';
     const ready = u?.state === 'ready';

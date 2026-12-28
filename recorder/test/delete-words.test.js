@@ -69,7 +69,7 @@ test('every reason the checks can give has a line, and none shows the reason its
     assert.ok(!line.includes('/Users'));
   }
   assert.deepEqual(reasons.filter(reason => Words.refused(reason) === Words.FAILED), ['gone', 'failed']);
-  assert.equal(Words.refused('waiting', 'linux'), 'Part of this call’s recording is still on this computer and not in VideoDB, so it can’t be deleted.');
+  assert.equal(Words.refused('waiting', 'linux'), 'Part of this call’s recording is on this computer but not in VideoDB, so the call can’t be deleted.');
 });
 
 test('nothing says that everything is gone', () => {

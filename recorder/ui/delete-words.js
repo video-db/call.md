@@ -32,7 +32,7 @@
   const REFUSED = {
     busy: 'This call is still busy. Try Delete again when it’s ready.',
     other: 'This call’s recording is only on the computer that recorded it, so it can’t be deleted here.',
-    waiting: platform => `Part of this call’s recording is still on ${here(platform)} and not in VideoDB, so it can’t be deleted.`,
+    waiting: platform => `Part of this call’s recording is on ${here(platform)} but not in VideoDB, so the call can’t be deleted.`,
     drive: 'Delete doesn’t work for calls saved on this kind of drive.',
     unmatched: 'Couldn’t find this call’s recording in VideoDB. Nothing was deleted.',
     signed_out: 'Sign in to delete this call.',

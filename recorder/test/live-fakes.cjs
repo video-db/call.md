@@ -5,10 +5,12 @@
  * main thread too: every disk operation on something inside the folder takes flags[0] ms. flags[1]: 1 makes the live thread
  * stand still in its next operation there until it is 0 again. flags[2] counts its operations there, and flags[3] ends the
  * thread at that one, or with flags[4] the whole process, at once. flags[5]: 1 refuses every write there, as a full disk does,
- * 2 every opening of the log, as another program that holds it, and 3 every move to info.json, as one that holds that.
+ * 2 every opening of the log, as another program that holds it, and 3 every move to info.json, as one that holds that. 4 is 1
+ * from the second write into an open file on: the first leaves 12 bytes there.
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const real = { writeSync: fs.writeSync };
 
 const PATHS = ['openSync', 'readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync', 'statSync', 'lstatSync', 'existsSync', 'mkdirSync', 'readdirSync', 'realpathSync', 'linkSync', 'rmSync', 'accessSync', 'appendFileSync'];
 const OPEN = ['writeSync', 'readSync', 'fstatSync', 'fsyncSync', 'closeSync'];
@@ -34,8 +36,10 @@ function slowDown(root, before) {
 const clock = new Int32Array(new SharedArrayBuffer(4));
 const wait = (ms) => { if (ms > 0) Atomics.wait(clock, 0, 0, ms); };
 
+let pieces = 0;
 function refuse(how, name, args) {
-  if (how === 1 && ['writeFileSync', 'writeSync'].includes(name)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' });
+  if (how === 4 && name === 'writeFileSync' && typeof args[0] === 'number' && !pieces++) real.writeSync(args[0], String(args[1]).slice(0, 12));
+  if ((how === 1 || how === 4) && ['writeFileSync', 'writeSync'].includes(name)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' });
   if (how === 2 && name === 'openSync' && path.basename(String(args[0])) === 'events.jsonl') throw Object.assign(new Error('EBUSY: resource busy, open'), { code: 'EBUSY', syscall: 'open' });
   if (how === 3 && name === 'renameSync' && path.basename(String(args[1])) === 'info.json') throw Object.assign(new Error('EBUSY: resource busy, rename'), { code: 'EBUSY', syscall: 'rename' });
 }

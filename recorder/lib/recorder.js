@@ -4016,7 +4016,7 @@ class Recorder {
     if (m.finishLate && this.closed) return;
     const { infoAt, pageDue } = m;
     const save = !m.finishLate && infoAt > m.infoSavedAt; // a late finish has it all
-    if (!m.unwritten.length && !save && !pageDue && !m.finishLate) return;
+    if (!m.unwritten.length && !m.eventPart && !save && !pageDue && !m.finishLate) return;
     const info = JSON.parse(JSON.stringify(m.info));
     const lines = m.unwritten.map(({ line }) => line);
     m.saving = { infoAt: save ? infoAt : null, info };

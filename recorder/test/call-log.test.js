@@ -221,3 +221,107 @@ test('A write of several lines that breaks off: the ones that are in the file co
   const there = fs.readFileSync(call.file('events.jsonl'), 'utf8').split('\n').filter(l => l.startsWith('{"n"') && l.endsWith('}'));
   assert.deepEqual(there, lines);
 });
+
+/** The first write leaves `piece` bytes in the file, and `more` tries after it none. unread: nobody can read the log after the last of them. */
+function breaks(t, { piece = 12, more = 1, unread = false } = {}) {
+  const { writeFileSync, readFileSync } = fs;
+  let tries = 0, blind = false;
+  t.mock.method(fs, 'writeFileSync', (at, data, ...rest) => {
+    if (typeof at !== 'number' || tries > more) return writeFileSync(at, data, ...rest);
+    if (!tries) fs.writeSync(at, Buffer.from(data).subarray(0, piece));
+    tries += 1;
+    blind = unread && tries > more;
+    throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'write' });
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (!blind || path.basename(String(file)) !== 'events.jsonl') return readFileSync(file, ...rest);
+    blind = false;
+    throw Object.assign(new Error('unread'), { code: 'EIO', syscall: 'read' });
+  });
+}
+const waiting = [0, 1].map(n => JSON.stringify({ n, text: 'x'.repeat(20) }));
+const whole = call => fs.readFileSync(call.file('events.jsonl'), 'utf8').split('\n').filter(l => l.startsWith('{"n"') && l.endsWith('}'));
+/** Turns as the recorder takes them, until everything is written: what each one answered. between: before the turn of this number. */
+function turns(call, { between = {}, run = require('../lib/call-log').turn } = {}) {
+  const answers = [];
+  let lines = waiting, part = false, again = false;
+  while (lines.length && answers.length < 9) {
+    between[answers.length]?.();
+    const out = run(call.log, { info: call.read(), lines, afterPart: part, again });
+    lines = lines.slice(out.written);
+    ({ part, again } = out);
+    answers.push([out.written, part, Boolean(again)]);
+  }
+  return answers;
+}
+
+for (const more of [1, 3]) test(`A line that was cut short stays known after ${more} more ${more > 1 ? 'tries' : 'try'} without a byte: the next one is not glued to the piece`, t => {
+  folders();
+  const call = record(A, { events: [] });
+  breaks(t, { more });
+  assert.deepEqual(turns(call), [...Array(more + 1).fill([0, true, false]), [2, false, false]]);
+  assert.deepEqual(whole(call), waiting);
+});
+
+test('The same when nobody can read the log after the last of them, on the main thread', t => {
+  const { LiveSaves } = require('../lib/live-saves');
+  const { data } = folders();
+  const call = record(A, { events: [] }), saves = new LiveSaves({ dataDir: data });
+  breaks(t, { more: 2, unread: true });
+  const seen = [];
+  turns(call, { run(log, job) { let out; saves.run(log, { ...job, again: undefined }, answer => { out = answer; }); seen.push(saves.again); return out; } });
+  assert.deepEqual(seen, [false, false, true, false]);
+  assert.deepEqual(whole(call), waiting);
+});
+
+for (const [what, shorten] of [
+  ['shorter', call => fs.truncateSync(call.file('events.jsonl'), 5)],
+  ['shorter, and nobody can tell whose folder it is', call => { fs.truncateSync(call.file('events.jsonl'), 5); fs.renameSync(call.file('info.json'), call.file('aside')); fs.renameSync(call.file(Gate.RECORDING), call.file('aside2')); }],
+]) test(`The log is ${what} between two tries of a line that was cut short: every line is there once, and none is glued to a piece`, t => {
+  folders();
+  const call = record(A), before = call.text('events.jsonl'), info = call.read();
+  call.read = () => info;
+  breaks(t, { more: 2 });
+  turns(call, { between: { 1: () => shorten(call) } });
+  assert.deepEqual(whole(call), waiting);
+  for (const [from, to] of [['aside', 'info.json'], ['aside2', Gate.RECORDING]]) if (fs.existsSync(call.file(from))) fs.renameSync(call.file(from), call.file(to));
+  add(call, 9); // somebody can tell again
+  assert.ok(call.text('events.jsonl').startsWith(before), 'what it had lost is back');
+  assert.deepEqual(whole(call), [...waiting, JSON.stringify({ n: 9 })]);
+});
+
+test('A log that is away for one try and comes back with the piece: the next line is not glued to it, and one that was written is not there twice', { skip: process.platform === 'win32' && 'a folder with an open file can\'t be moved there' }, t => {
+  for (const piece of [12, Buffer.byteLength(waiting[0]) + 1]) {
+    folders();
+    const call = record(A, { events: [] }), file = call.file('events.jsonl'), { writeFileSync } = fs;
+    let left = 1;
+    const write = t.mock.method(fs, 'writeFileSync', (at, data, ...rest) => {
+      if (typeof at !== 'number' || !left) return writeFileSync(at, data, ...rest);
+      left = 0;
+      fs.writeSync(at, Buffer.from(data).subarray(0, piece));
+      fs.renameSync(call.dir, call.dir + '-away');
+      throw Object.assign(new Error('gone'), { code: 'EIO', syscall: 'write' });
+    });
+    const info = call.read();
+    call.read = () => info;
+    turns(call, { between: { 2: () => fs.renameSync(call.dir + '-away', call.dir) } });
+    write.mock.restore();
+    assert.deepEqual(whole(call), waiting, `${piece} bytes`);
+    assert.ok(fs.existsSync(file));
+  }
+});
+
+test('A write that breaks off anywhere, also right before a newline: every line is there once, and the log ends with a newline', t => {
+  const text = waiting.join('\n') + '\n';
+  for (const piece of [1, Buffer.byteLength(waiting[0]), Buffer.byteLength(waiting[0]) + 1, Buffer.byteLength(text) - 1]) {
+    folders();
+    const call = record(A, { events: [] });
+    breaks(t, { piece, more: 0 });
+    turns(call);
+    const last = require('../lib/call-log').turn(call.log, { info: call.read(), lines: [], afterPart: call.text('events.jsonl').at(-1) !== '\n' }); // as the recorder's next try
+    assert.deepEqual([last.error, last.part], [undefined, false]);
+    assert.deepEqual(whole(call), waiting, `${piece} bytes`);
+    assert.ok(call.text('events.jsonl').endsWith('\n'));
+    t.mock.restoreAll();
+  }
+});

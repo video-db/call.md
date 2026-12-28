@@ -2063,6 +2063,32 @@ test('a mark after a line that was cut short by a full disk is still read', asyn
   await ctx.rec.shutdown();
 });
 
+test('a mark after a line that was cut short is still read when the disk stays full for more than one try', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  const m = await started(ctx);
+  const cut = holdLog(t, () => m.dir, { code: 'ENOSPC', cut: 12 });
+  await ctx.rec.setMuted('me', true);
+  await until(() => cut.mock.callCount() >= 3, 1000, 'two more tries');
+  cut.mock.restore();
+  await until(() => marksOf(m).length === 1, 1000, 'the mark');
+  await ctx.rec.shutdown();
+  assert.equal(marksOf(m).length, 1, 'once');
+});
+
+test('a mark that lacks only its line break in the log counts as written, is there once, and the line break follows', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  const m = await started(ctx), file = path.join(m.dir, 'events.jsonl');
+  const cut = holdLog(t, () => m.dir, { code: 'ENOSPC', cut: -1 });
+  await ctx.rec.setMuted('me', true);
+  assert.ok(!fs.readFileSync(file, 'utf8').endsWith('\n'));
+  cut.mock.restore();
+  await until(() => fs.readFileSync(file, 'utf8').endsWith('\n'), 1000, 'the line break');
+  assert.equal(marksOf(m).length, 1);
+  assert.equal((await ctx.rec.stop('user')).saved, true);
+  assert.equal(marksOf(m).length, 1);
+  await ctx.rec.shutdown();
+});
+
 for (const [what, prepare, press, shown] of [
   ['unmute', (rec) => rec.setMuted('me', true), (rec) => rec.setMuted('me', false), (rec) => rec.m.muted.me],
   ['resume', (rec) => rec.pause(), (rec) => rec.resume(), (rec) => rec.m.paused],

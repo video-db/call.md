@@ -364,3 +364,29 @@ test('A finished call is never saved again, also when its folder is gone', async
   await tick(300);
   assert.deepEqual(fs.readdirSync(root).filter((name) => /price-talk/.test(name)), []);
 });
+
+for (const how of ['the disk is full for some more tries', 'the live thread ends']) {
+  test(`A Mute whose line was cut short, then ${how}: it is in the log once, and nothing from the muted time comes in later`, async (t) => {
+    const { rec, m, flags, logs, writes } = await setup(t, { timing: { eventRetryMs: 30 } });
+    const file = path.join(m.dir, 'events.jsonl'), before = fs.statSync(file).size;
+    Atomics.store(flags, 5, 4);
+    await rec.setMuted('me', true);
+    const at = Date.now();
+    await until(() => fs.statSync(file).size > before && !m.saving, 5000, 'a piece of the line');
+    const tries = Atomics.load(flags, 2);
+    if (how.startsWith('the disk')) await until(() => Atomics.load(flags, 2) > tries + 30, 5000, 'more tries');
+    else {
+      Atomics.store(flags, 3, 1);
+      await until(() => logs.some((l) => /the live thread ended/.test(l.msg)), 5000, 'its end');
+    }
+    Atomics.store(flags, 5, 0);
+    await settled(m);
+    assert.equal(kinds(events(m)).filter((kind) => kind === 'muted').length, 1);
+    assert.equal((await rec.stop('user')).saved, true);
+    await until(() => !writes.busy, 5000, 'the work after Stop');
+    const info = path.join(m.dir, 'info.json');
+    fs.writeFileSync(info, JSON.stringify({ ...store.readJson(info), stored_lines: { status: 'pending' } }));
+    await writes.run('stored', { ...jobOf(m.id), side: 'me', lines: [{ text: 'Secret words.', start: at + 100, end: at + 200 }], whole: true, edgeMs: 0, status: 'read' });
+    assert.deepEqual(texts(events(m)), []);
+  });
+}

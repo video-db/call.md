@@ -194,6 +194,13 @@ test('A call of an earlier version that was cut off and is ready reads exactly a
   assert.deepEqual(spans, [], 'no made-up mute for the recording\'s clock');
 });
 
+test('A crash while still paused after a sleep: the call ends at the pause, without the sleep', () => {
+  const call = cutOff([line(20, 'them', 'Two.'), { t: 'paused', ts: T0 + 30_000 }, { t: 'slept_in_pause', ts: T0 + 330_000, from: T0 + 40_000, to: T0 + 330_000 }]);
+  const { info } = F.step('recover', { ...jobOf(call.id), ...page });
+  assert.equal(info.duration_sec, 30);
+  assert.equal(Date.parse(info.ended_at), T0 + 30_000);
+});
+
 test('A quiet line is shown nowhere and changes neither the length nor the numbers of a call', () => {
   const quiet = { t: 'quiet', ts: T0 + 45_000 }, call = cutOff([line(20, 'them', 'Two.'), quiet]);
   const { info } = F.step('recover', { ...jobOf(call.id), ...page });

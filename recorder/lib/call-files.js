@@ -297,8 +297,9 @@ function recover(job) {
     const log = logToFinish(c, info);
     const { text, events } = log;
     const startedAt = Date.parse(info.started_at);
-    // The end an earlier try wrote for a crash has that try's time, not the recording's.
-    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' && e.t !== 'quiet' ? Math.max(t, e.ts) : t),
+    // The end an earlier try wrote for a crash has that try's time, not the recording's. After a sleep during a pause nothing
+    // was recorded yet: the call still ends at the pause.
+    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' && e.t !== 'quiet' && e.t !== 'slept_in_pause' ? Math.max(t, e.ts) : t),
       // A log that lost lines ends too early: the call lasted at least until the last line its transcript has.
       startedAt + spokenIn(textOf(c, 'transcript.md')).lastSec * 1000);
     // A stop that wrote its "ended" line before it was cut off keeps it: one "ended" per meeting.

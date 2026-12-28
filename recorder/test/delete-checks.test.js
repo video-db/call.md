@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const Checks = require('../lib/delete-checks');
-const { matches } = require('../lib/delete-files');
+const { matches, lasting } = require('../lib/delete-files');
 const { madeFor } = require('../lib/delete-media');
 const Gate = require('../lib/meeting-guard');
 const L = require('../lib/meeting-lock');
@@ -40,8 +40,8 @@ test('a finished call may be deleted, and the answer says exactly what that remo
   assert.equal(answer.refused, undefined, answer.why);
   assert.deepEqual(answer.files.map(([name]) => name).sort(), fs.readdirSync(call.dir).sort());
   assert.deepEqual([answer.owner, answer.confirm, answer.page, answer.assets, answer.jobs, answer.file, answer.left],
-    [OWNER, false, 'page-1', ['m-video'], [], false, false]);
-  assert.equal(answer.folder, Gate.fingerprint(call.dir));
+    [OWNER, false, 'page-1', ['m-video'], [], false, []]);
+  assert.equal(answer.folder, lasting(Gate.fingerprint(call.dir)));
   assert.ok(matches(call.dir, answer.files));
   assert.deepEqual(picture(at.root), before);
   JSON.parse(JSON.stringify(answer)); // goes to the main thread and into the journal
@@ -118,7 +118,7 @@ test('a claim: busy while its recorder may live, another computer\'s is never ta
   said(dead);
   const answer = ask(at, call);
   assert.equal(answer.refused, undefined, answer.why);
-  assert.equal(answer.left, true);
+  assert.deepEqual(answer.left, [Gate.RECORDING]);
   assert.ok(!answer.files.some(([name]) => name === Gate.RECORDING));
 });
 
@@ -216,7 +216,7 @@ test('leftovers of a crash are told from everything else', async () => {
     if (reason) refuses(at, call, reason, { message: args[0] });
     else {
       const answer = ask(at, call);
-      assert.deepEqual([answer.refused, answer.left], [undefined, true], args[0] + ' ' + answer.why);
+      assert.deepEqual([answer.refused, answer.left], [undefined, [args[0]]], args[0] + ' ' + answer.why);
       assert.ok(!answer.files.some(([name]) => name === args[0]));
     }
     remove();

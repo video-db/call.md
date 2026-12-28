@@ -24,7 +24,7 @@ const P = require('./paths');
 const lock = require('./meeting-lock');
 const lookup = require('./system-lookup');
 const { stat, realPath } = require('./file-id');
-const { look, refused } = require('./delete-files');
+const { look, lasting, refused } = require('./delete-files');
 const { madeFor } = require('./delete-media');
 
 /** The mark a call gets from the profile that records it, or null when this profile can't be told from another one. */
@@ -135,42 +135,41 @@ function accountOf(info, account, online) {
  * signed in, or null. Answers { refused, why } or what a Delete would work on: the call's identity, its files, what
  * VideoDB has to be asked about, and the words of its row.
  */
-function check(job, { dataDir, disk, journal, now = Date.now() }) {
-  try {
-    return Gate.withDelete(job.id, c => {
-      if (journal.has(job.id) || c.target) throw refused('busy', 'delete under way');
-      if (!c.source) throw refused('gone', 'no folder');
-      if (job.source && c.source !== job.source) throw refused('failed', 'another folder');
-      drives(c, dataDir, disk);
-      const file = path.join(c.dir, 'info.json');
-      const info = Info.read(file);
-      if (info.meeting_id !== c.id) throw refused('failed', 'record of another call');
-      if (!atRest(info)) throw refused('busy', 'not finished');
-      const claimed = claimOf(c);
-      const open = unsettled(info, now);
-      if (open) throw refused('busy', open);
-      if (Object.hasOwn(info, 'media_pending')) throw refused('busy', 'media request');
-      const made = madeFor(info);
-      if (!made) throw refused('unmatched', 'media');
-      const online = Boolean(made.assets.length || made.jobs.length);
-      const { owner, confirm } = accountOf(info, given(job.account), online);
-      const mark = ownMark();
-      const own = Boolean(mark && info.made_by === mark);
-      const { files, left } = look(c.dir, c.id, { own, now, claimed });
-      if (Gate.leftovers([c.id]).length && !left.length) left.push(''); // a save beside the folder: cleared the same way
-      // Read after the list: the record that was judged is the one that is on it.
-      if (fs.readFileSync(file, 'utf8') !== Info.base(info)) throw refused('busy', 'changing');
-      return {
-        id: c.id, root: Gate.fingerprint(c.root), folder: c.source, session: given(info.capture_session_id), started: given(info.started_at),
-        collection: given(info.collection_id), owner, confirm, page: given(info.shared_page?.id),
-        assets: made.assets, jobs: made.jobs, file: made.file, files, left: left.length > 0,
-        row: { title: typeof info.title === 'string' ? info.title : 'Meeting', startedAt: Date.parse(info.started_at) || null,
-          durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app) },
-      };
-    });
-  } catch (error) {
-    return answerOf(error);
-  }
+function check(job, tools) {
+  try { return Gate.withDelete(job.id, c => judge(c, job, tools)); }
+  catch (error) { return answerOf(error); }
+}
+
+/** The same under a lock that is held already. Throws instead of answering { refused }. */
+function judge(c, job, { dataDir, disk, journal, now = Date.now() }) {
+  if (journal.has(job.id) || c.target) throw refused('busy', 'delete under way');
+  if (!c.source) throw refused('gone', 'no folder');
+  if (job.source && c.source !== job.source) throw refused('failed', 'another folder');
+  drives(c, dataDir, disk);
+  const file = path.join(c.dir, 'info.json');
+  const info = Info.read(file);
+  if (info.meeting_id !== c.id) throw refused('failed', 'record of another call');
+  if (!atRest(info)) throw refused('busy', 'not finished');
+  const claimed = claimOf(c);
+  const open = unsettled(info, now);
+  if (open) throw refused('busy', open);
+  if (Object.hasOwn(info, 'media_pending')) throw refused('busy', 'media request');
+  const made = madeFor(info);
+  if (!made) throw refused('unmatched', 'media');
+  const online = Boolean(made.assets.length || made.jobs.length);
+  const { owner, confirm } = accountOf(info, given(job.account), online);
+  const mark = ownMark();
+  const own = Boolean(mark && info.made_by === mark);
+  const { files, left } = look(c.dir, c.id, { own, now, claimed });
+  // Read after the list: the record that was judged is the one that is on it.
+  if (fs.readFileSync(file, 'utf8') !== Info.base(info)) throw refused('busy', 'changing');
+  return {
+    id: c.id, root: lasting(Gate.fingerprint(c.root)), folder: lasting(c.source), session: given(info.capture_session_id), started: given(info.started_at),
+    collection: given(info.collection_id), owner, confirm, page: given(info.shared_page?.id),
+    assets: made.assets, jobs: made.jobs, file: made.file, files, left,
+    row: { title: typeof info.title === 'string' ? info.title : 'Meeting', startedAt: Date.parse(info.started_at) || null,
+      durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : null, app: given(info.screen?.app) },
+  };
 }
 
 const REASONS = { EREFUSED: null, ENOTSUP: 'drive', ENOADDON: 'unavailable', ERECORDING: 'busy', EBUSY: 'busy', EPERM: 'busy', EACCES: 'busy', EAGAIN: 'busy' };
@@ -187,4 +186,4 @@ async function prepare(dataDir) {
   await askDrives([root, dataDir]);
 }
 
-module.exports = { check, prepare, ownMark, isLocal, CLIP_WAITS_MS };
+module.exports = { check, judge, answerOf, prepare, ownMark, isLocal, CLIP_WAITS_MS };

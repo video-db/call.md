@@ -21,9 +21,11 @@ const HOLDER = /^([1-9]\d*)-[0-9a-f-]{36}$/;
 
 const refused = (reason, why) => Object.assign(new Error('Delete refused: ' + why), { code: 'EREFUSED', reason, why });
 
-/** One file, as it is now. Its name, place and content can't change without changing this. */
+/** An identity without its drive's number, which a Mac can give out anew at every start. It holds within one calls folder. */
+const lasting = identity => identity.slice(identity.indexOf(':') + 1);
+/** One file, as it is now. Its place and content can't change without changing this. */
 function stampOf(s) {
-  return [identify(s), s.size, s.mtimeNs, s.ctimeNs].join(':');
+  return [lasting(identify(s)), s.size, s.mtimeNs, s.ctimeNs].join(':');
 }
 
 /** A lock of a page request: a folder, empty or with its holder's folder in it. Whether its holder is dead. */
@@ -84,4 +86,4 @@ function matches(dir, files, { partly = false } = {}) {
   });
 }
 
-module.exports = { look, matches, stampOf, refused, LOG_RESTS_MS, FILE_RESTS_MS, SAVE_MS };
+module.exports = { look, matches, lasting, stampOf, refused, LOG_RESTS_MS, FILE_RESTS_MS, SAVE_MS };

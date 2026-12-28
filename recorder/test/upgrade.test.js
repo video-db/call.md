@@ -141,7 +141,7 @@ test('the strip sits between the read line and the summary, with its three contr
   const [label, acts] = row.kids;
   assert.deepEqual(label.kids.map((k) => k.className), ['long', 'short', 'info']);
   assert.deepEqual(label.kids.slice(0, 2).map((k) => k.text), [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short]);
-  assert.match(label.kids[2].dataset.tip, /first top-up, from \$5\. New calls/);
+  assert.match(label.kids[2].dataset.tip, /first top-up, from \$5\. The free recording limit/);
   assert.deepEqual(acts.kids.map((k) => k.attrs['aria-label']), ['Upgrade, opens billing in your browser', 'Hide for 30 days']);
   assert.deepEqual(p.sent, [{ type: 'summary-shown', id: 'one', prompt: true }]);
   p.find('upgrade-go').on.click();
@@ -153,13 +153,12 @@ test('the strip sits between the read line and the summary, with its three contr
   assert.deepEqual(p.sent.at(-1), { type: 'upgrade-hide' });
 });
 
-test('with Speaker names off, the strip promises only fuller summaries, and follows the setting while it shows', () => {
+test('with Speaker names off, the strip promises only more recordings, and follows the setting while it shows', () => {
   const words = (p) => { const [long, short, info] = p.strip().kids[0].kids[0].kids; return [long.text, short.text, info.dataset.tip]; };
-  const off = ['Get fuller summaries of long calls', 'Fuller long-call summaries', 'A free account becomes paid with its first top-up, from $5. Long calls then get fuller summaries.'];
+  const off = ['Record more calls', 'Record more calls', 'A free account becomes paid with its first top-up, from $5. The free recording limit then ends.'];
   const on = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, Page.upgradeInfo(5)];
   const p = page(freeModel(), true, { speakerNames: false });
   assert.deepEqual(words(p), off);
-  assert.match(p.strip().className, /no-names/, 'its own widths');
   assert.deepEqual(words(page(freeModel(), true, { speakerNames: true })), on);
   const summary = p.pane.kids[2];
   for (const [speakerNames, want] of [[true, on], [false, off]]) {
@@ -195,8 +194,8 @@ test('Speaker names switched in Settings reaches the open window at once', () =>
 });
 
 test('no amount is made up when VideoDB named none', () => {
-  for (const min of [undefined, null, 0, 'x']) assert.match(Page.upgradeInfo(min), /with its first top-up\. New calls/);
-  assert.equal(Page.upgradeInfo(5), 'A free account becomes paid with its first top-up, from $5. New calls then name speakers when their names come up, and long calls get fuller summaries.');
+  for (const min of [undefined, null, 0, 'x']) assert.match(Page.upgradeInfo(min), /with its first top-up\. The free recording limit/);
+  assert.equal(Page.upgradeInfo(5), 'A free account becomes paid with its first top-up, from $5. The free recording limit then ends, and new calls name speakers when their names come up.');
   assert.match(Page.upgradeInfo(10), /from \$10\./);
 });
 
@@ -256,7 +255,7 @@ test('nothing of the strip reaches Copy summary, the saved file, the shared page
     'an assistant': JSON.stringify(callContext(id, { fields: ['title', 'time', 'summary', 'transcript'] })),
     'the page’s model': JSON.stringify(model.summaryData.summary),
   };
-  const words = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, ...Object.values(Page.UPGRADE_LABEL_NO_NAMES), Page.upgradeInfo(5), Page.upgradeInfo(5, false), 'Upgrade', 'Hide for 30 days', 'top-up', 'min_topup', '"plan"', 'fuller summaries'];
+  const words = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, ...Object.values(Page.UPGRADE_LABEL_NO_NAMES), Page.upgradeInfo(5), Page.upgradeInfo(5, false), 'Upgrade', 'Hide for 30 days', 'top-up', 'min_topup', '"plan"', 'recording limit'];
   for (const [where, text] of Object.entries(outputs)) {
     assert.match(text, /The team agreed on Friday/, where);
     for (const w of words) assert.equal(text.toLowerCase().includes(w.toLowerCase()), false, `${where}: ${w}`);

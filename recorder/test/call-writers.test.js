@@ -63,7 +63,7 @@ const UNNAMED = {
   'recorder/lib/recording-owner.js writeJson proofFile': [2, 'what current.json said at launch, in the data folder'],
   'recorder/lib/clip-attempt.js writeJson file': [1, "a clip's receipt under media/ in the data folder: the line above it takes info.json"],
   'recorder/lib/media-job.js writeJson store.writeJson, passed on': [1, "how a receipt under media/ is written: its only target is the receipt's own file"],
-  'recorder/lib/recorder.js writeJson file': [2, 'follow.json and owed.json in the data folder'],
+  'recorder/lib/recorder.js writeJson file': [3, 'follow.json and owed.json in the data folder'],
   'recorder/lib/recorder.js writeJson notice': [1, 'private-page-notice.json in the data folder'],
   'recorder/lib/credentials.js writeFileAtomic file': [2, 'the sealed sign-in, in the data folder'],
   'recorder/lib/secret-file.js writeFileAtomic file': [1, 'the key of the sealed sign-in, in the data folder'],
@@ -83,8 +83,6 @@ const UNNAMED = {
   // A call's folder.
   'recorder/lib/review.js writeFileAtomic md': [1, 'writeReview, which only tests call: the app writes this file on the call thread'],
   // Delete, which is off in this version.
-  'recorder/lib/call-delete.js writeJson this.file(id)': [1, "a Delete's journal, in the data folder"],
-  'recorder/lib/call-delete.js writeJson file': [1, 'puts the record back when the folder of a deleted call could not be removed. Delete is off'],
 };
 
 const UNKNOWN = {
@@ -114,12 +112,11 @@ const DIRECT = {
   'recorder/lib/store.js': [17, 'the store itself'],
   'recorder/lib/pages.js': [8, "the page's lock folders, made in a folder that has to be there, and its replies, moved inside the guard"],
   'recorder/lib/recorder.js': [3, 'a start that failed removes its new folder inside the guard, and Quit flushes a log it opens without creating'],
-  'recorder/lib/call-delete.js': [4, 'Delete, which is off in this version'],
   'recorder/lib/delete-disk.js': [3, "Delete's own folder and files in the data folder, and its marker beside the calls"],
   'recorder/lib/delete-journal.js': [5, "Delete's journal, in the data folder"],
   'recorder/lib/delete-steps.js': [9, 'Delete itself, under the lock of its call'],
   'recorder/lib/disk-trial.js': [2, 'a folder of its own in the data folder'],
-  'recorder/lib/media-job.js': [1, "removes a receipt in the data folder"],
+  'recorder/lib/media-job.js': [2, "removes receipts in the data folder"],
   'recorder/boot/boot.js': [2, DATA],
   'recorder/boot/standalone.js': [3, DATA],
   'recorder/lib/agent-skills.js': [7, "the assistants' own skill folders"],

@@ -327,6 +327,7 @@ function labelFixture(t, { label, during = () => {}, result = { named: true, ind
   } });
   ctx.rec.scheduleLabelRetry = () => {};
   ctx.rec.labelRetries = new Map();
+  ctx.rec.pendingRenames = new Map();
   ctx.rec.guardCredit = () => null;
   ctx.rec.clearLabelRetry = () => {};
   return { ...ctx, asked, filled };

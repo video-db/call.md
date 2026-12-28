@@ -304,7 +304,8 @@ function clockFor(raw) {
 /**
  * When the capture process ran, in seconds since the start: from the start
  * until it ended by itself, and from each restart until it ended again or
- * the meeting ended. Read from the recorder's notices.
+ * the meeting ended. Read from the recorder's notices. recording: what the
+ * capture program called that run's file, where the notices say it.
  */
 function captureRuns(events, startedAtMs, endMs) {
   const sec = (ts) => Math.max(0, (ts - startedAtMs) / 1000);
@@ -312,18 +313,22 @@ function captureRuns(events, startedAtMs, endMs) {
   const list = (Array.isArray(events) ? events : []).filter((e) => e && Number.isFinite(e.ts)).sort((a, b) => a.ts - b.ts);
   const runs = [];
   let from = 0;
+  let began = null;
+  const add = (to, name) => runs.push({ from, to: Math.max(from, to), ...(name ? { recording: name } : {}) });
+  const nameOf = (e) => (typeof e.recording === 'string' && e.recording) || null;
   for (const e of list) {
     if (e.t === 'ended') break;
     if (e.t !== 'notice') continue;
     const message = String(e.message || '');
     if (message === CAPTURE_DOWN_NOTICE && from !== null) {
-      runs.push({ from, to: Math.max(from, Math.min(end, sec(e.ts))) });
+      add(Math.min(end, sec(e.ts)), nameOf(e) || began);
       from = null;
     } else if (message === CAPTURE_UP_NOTICE && from === null) {
       from = Math.min(end, sec(e.ts));
+      began = nameOf(e);
     }
   }
-  if (from !== null) runs.push({ from, to: Math.max(from, end) });
+  if (from !== null) add(end, began);
   return runs.filter((r) => r.to > r.from);
 }
 
@@ -347,6 +352,36 @@ function soundingStretches(spans, side, run) {
   }
   if (cur < run.to) out.push({ from: cur, to: run.to });
   return out.filter((s) => s.to - s.from > 1e-6);
+}
+
+// What the log says of the screen while none of it is recorded. Anything else it says shows a window or a display.
+const NO_SCREEN = new Set(['off', 'suspended', 'closed', 'interrupted', 'lost']);
+
+/**
+ * The capture runs. Each left a file of its own. sec: the seconds in which
+ * at least one side was really recorded; on: the seconds in which the call
+ * was not paused, muted or not; screen: a window or display was recorded.
+ */
+function soundByRun(events, startedAtMs, endMs) {
+  const spans = mutedSpansFrom(events, startedAtMs, endMs);
+  const pauses = spans.filter((s) => s.kind !== 'muted');
+  const shown = (Array.isArray(events) ? events : []).filter((e) => e && Number.isFinite(e.ts) && (e.t === 'window_switched' || (e.t === 'window' && !NO_SCREEN.has(e.state))))
+    .map((e) => Math.max(0, (e.ts - startedAtMs) / 1000));
+  const length = (stretches, from) => {
+    let sec = 0;
+    let at = from;
+    for (const p of stretches.sort((a, b) => a.from - b.from)) {
+      sec += Math.max(0, p.to - Math.max(at, p.from));
+      at = Math.max(at, p.to);
+    }
+    return sec;
+  };
+  return captureRuns(events, startedAtMs, endMs).map((run) => ({
+    ...run,
+    sec: length(SIDES.flatMap((side) => soundingStretches(spans, side, run)), run.from),
+    on: length(soundingStretches(pauses, null, run), run.from),
+    screen: shown.some((at) => at >= run.from && at <= run.to),
+  }));
 }
 
 /** Epoch ms from seconds, milliseconds or a date text (a date text without a zone is taken as UTC); null when it is none of those. */
@@ -630,6 +665,7 @@ module.exports = {
   dateLine,
   clockFor,
   captureRuns,
+  soundByRun,
   soundingStretches,
   epochMs,
   recordingStartOf,

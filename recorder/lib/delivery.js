@@ -68,6 +68,7 @@ const TIMING = Object.freeze({
   tokenEveryMs: 20_000, // the same file gets a new token at most this often, unless the capture program asks
   shutdownMs: 3_000, // then the kept process is killed
   resumeMs: 2_000, // after a launch, files that wait are taken up this soon
+  logWaitMs: 60_000, // a call's log that can't be read is waited for this long before a file is chosen without it
   restartMs: 60_000, // a kept process that ended by itself is started again after this
   healthyMs: 10 * 60_000, // one that ran this long before it ended was not failing: the count of tries starts over
   stallMs: 10 * 60_000, // Restart when done stops waiting for a file that made no progress for this long
@@ -80,6 +81,8 @@ const TOKEN_REPLACEMENTS = 3;
 
 /** Stages the capture program lists for a file, as job states. */
 const STAGE_STATE = Object.freeze({ recording: 'finishing', finalizing: 'finishing', awaiting_token: 'waiting', uploading: 'sending', uploaded: 'sending', processing: 'sending' });
+
+const SENDING = new Set(Object.keys(STAGE_STATE).filter((stage) => STAGE_STATE[stage] === 'sending'));
 
 const { shownPercent, shownEndsAt } = require('./progress-display');
 const withTimeout = (promise, ms, what) => deadline(promise, ms, `${what} timed out`);
@@ -162,6 +165,7 @@ class Delivery {
     this.moves = new Map(); // session id -> { idle, files }: how long since its file made progress (holdsUpdate)
     this.stallTimer = null;
     this.handed = new Map(); // recording id -> how many tokens the capture program took for it (kept by d.tokens, when given)
+    this.unread = new Map(); // session id -> since when its log could not be read (choose)
     this.looking = null; // the look under way: one at a time
     this.timer = null;
     this.restarts = 0;
@@ -648,7 +652,7 @@ class Delivery {
           break;
         }
         this.log('info', 'recording file: VideoDB has it');
-        this.finish(id, 'onReady', { ...record, length_sec: known ? known.lengthSec : null, partial: known ? known.partial : null });
+        this.finish(id, 'onReady', { ...record, length_sec: known ? known.lengthSec : null, partial: known ? known.partial : null, recording_id: recordingId || (known && known.recordingId) || null });
         if (this.closing.has(id)) this.lookAgain(client); // another file of this meeting may still be open
         break;
       }
@@ -749,6 +753,7 @@ class Delivery {
     this.moves.delete(sessionId);
     if (!this.jobs.size) this.stopStall();
     this.dead.delete(sessionId);
+    this.unread.delete(sessionId);
     this.unlisted.delete(sessionId);
     this.tellFinishing();
     this.release().catch(() => {});
@@ -1029,14 +1034,20 @@ class Delivery {
         const closing = entries.some(isOpen) && (!job.stuck || job.justUp);
         // A file the capture program stopped sending for good (0.3.10: retryable false) is no candidate while another can still go.
         const usable = entries.filter((x) => !isOpen(x) && num(x.durationSeconds) !== null && !(x.stage === 'failed' && (x.recordingId === job.gaveUp || (this.cap && x.retryable === false))));
-        const longest = usable.sort((a, b) => num(b.durationSeconds) - num(a.durationSeconds))[0] || null;
-        e = done || (closing ? entries.find(isOpen) : longest) || entries.find((x) => !isOpen(x)) || entries[0];
+        const chosen = closing || done ? null : this.choose(sessionId, usable.sort((a, b) => num(b.durationSeconds) - num(a.durationSeconds)));
+        e = done || (closing ? entries.find(isOpen) : chosen) || entries.find((x) => !isOpen(x)) || entries[0];
         if (!done && closing) {
           if (this.overdue(client, job)) this.setJob(sessionId, { state: 'waiting', stuck: true, justUp: false });
           else if (job.state !== 'finishing') this.setJob(sessionId, { state: 'finishing' });
           continue;
         }
-        if (entries.length > 1 && job.recordingId !== e.recordingId) this.log('info', 'recording file: this meeting left several files, following the longest', { files: entries.length });
+        if (chosen === undefined) {
+          // Closed, but not to be told yet which one goes.
+          if (job.state === 'finishing') this.setJob(sessionId, { state: 'waiting' });
+          if (this.unread.has(sessionId)) this.schedule(this.t.resumeMs);
+          continue;
+        }
+        if (entries.length > 1 && job.recordingId !== e.recordingId) this.log('info', 'recording file: this meeting left several files, following one', { files: entries.length, longest: !usable.some((x) => num(x.durationSeconds) > num(e.durationSeconds)) });
       }
       const recordingId = str(e.recordingId);
       const stage = String(e.stage || '');
@@ -1044,7 +1055,7 @@ class Delivery {
       const lengthSec = num(e.durationSeconds) ?? job.lengthSec;
       if (stage === 'complete') {
         const record = resultOf(e.result);
-        if (record) this.finish(sessionId, 'onReady', { ...record, length_sec: lengthSec, partial });
+        if (record) this.finish(sessionId, 'onReady', { ...record, length_sec: lengthSec, partial, recording_id: recordingId });
         else this.finish(sessionId, 'onFailed', 'delivery_failed');
         continue;
       }
@@ -1118,6 +1129,29 @@ class Delivery {
     }
     this.giveWay(client, [...this.closing.keys()].filter((id) => !this.jobs.has(id) && !bySession.has(id)));
     return list;
+  }
+
+  /**
+   * Which of a call's files to send, from the longest to the shortest: the longest, unless nothing was recorded in it
+   * (d.sound says false) and another one is known to have sound. A file that ever got a token is kept, also after a
+   * relaunch: two would reach VideoDB otherwise. Undefined: it can't be told now, so the next look chooses.
+   */
+  choose(sessionId, files) {
+    const longest = files[0] || null;
+    if (files.length < 2) return longest;
+    const counts = files.map((x) => this.handedOf(sessionId, x.recordingId));
+    if (counts.includes(null)) return undefined;
+    const kept = files.find((x, i) => counts[i] > 0 || this.asked.has(x.recordingId) || SENDING.has(x.stage));
+    if (kept) return kept;
+    const sound = this.d.sound ? this.d.sound(sessionId) : null;
+    if (sound === undefined) {
+      if (!this.unread.has(sessionId)) this.unread.set(sessionId, Date.now());
+      if (Date.now() - this.unread.get(sessionId) < this.t.logWaitMs) return undefined;
+      this.log('warn', "recording file: the call's log could not be read, sending the longest file");
+    }
+    this.unread.delete(sessionId);
+    if (!sound || sound.get(longest.recordingId) !== false) return longest;
+    return files.find((x) => sound.get(x.recordingId) === true) || longest;
   }
 
   /**

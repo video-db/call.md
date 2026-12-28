@@ -228,6 +228,50 @@ test('as Call.md quits the update is checked again, then swapped in once Call.md
   assert.equal(fs.existsSync(dir), false);
 });
 
+test('an update held just before it goes in starts nothing and stays ready; the next quit puts it in', async (t) => {
+  const s = await setup(t);
+  const running = spawn('/bin/sleep', ['30']);
+  t.after(() => running.kill());
+  const updater = make(s, { pid: running.pid });
+  await updater.check();
+  const dir = path.join(s.root, 'updates', '2.3.11');
+  let asked = 0;
+  assert.equal(await updater.applyOnQuit({ reopen: true, held: async () => { asked += 1; return ['saving', 'delivery']; } }), false);
+  assert.equal(asked, 1);
+  for (const file of ['install.sh', 'result', 'tried', 'previous.app']) assert.equal(fs.existsSync(path.join(dir, file)), false, file);
+  assert.equal(updater.hasUpdate(), true);
+  assert.equal(updater.shown().state, 'ready');
+  assert.ok(fs.existsSync(path.join(s.appPath, 'Contents', 'Resources', 'old-build')));
+  assert.equal(await updater.applyOnQuit({ reopen: false, held: async () => [] }), true);
+  running.kill();
+  await waitFor(() => fs.existsSync(path.join(dir, 'result')));
+  assert.equal(fs.readFileSync(path.join(dir, 'result'), 'utf8').trim(), 'installed');
+  assert.ok(fs.existsSync(path.join(s.appPath, 'Contents', 'Resources', 'new-build')));
+});
+
+test('a program of the old Call.md that still runs is left alone, and the update goes in', async (t) => {
+  const s = await setup(t);
+  const wrote = path.join(s.root, 'wrote');
+  const program = path.join(s.appPath, 'Contents', 'MacOS', 'capture');
+  fs.writeFileSync(program, '#!/bin/sh\nwhile :; do echo x >> "$1"; sleep 0.1; done\n', { mode: 0o755 });
+  const capture = spawn(program, [wrote], { stdio: 'ignore' });
+  t.after(() => capture.kill('SIGKILL'));
+  await waitFor(() => fs.existsSync(wrote));
+  const running = spawn('/bin/sleep', ['30']);
+  t.after(() => running.kill());
+  const updater = make(s, { pid: running.pid });
+  await updater.check();
+  assert.equal(await updater.applyOnQuit({ reopen: false }), true);
+  running.kill();
+  const result = path.join(s.root, 'updates', '2.3.11', 'result');
+  await waitFor(() => fs.existsSync(result));
+  assert.equal(fs.readFileSync(result, 'utf8').trim(), 'installed');
+  const before = fs.statSync(wrote).size;
+  await waitFor(() => fs.statSync(wrote).size > before);
+  assert.equal(capture.exitCode === null && capture.signalCode === null, true);
+  assert.ok(fs.existsSync(path.join(s.appPath, 'Contents', 'Resources', 'new-build')));
+});
+
 test('an update changed on disk after it was checked is not installed', async (t) => {
   const s = await setup(t);
   const updater = make(s, { pid: 999999 });

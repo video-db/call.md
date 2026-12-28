@@ -39,12 +39,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE } from './lib/signing.mjs';
+import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE, TEAM_ID } from './lib/signing.mjs';
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey, analyticsKeyLine, checkKeyLocation } from './lib/analytics-key.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
 import { writeMcpb, extensionLine, MCPB_IN_APP } from './build-mcpb.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths } from './lib/common.mjs';
+import { IN_APP, checkProduct, probeAddon, stageAddon } from './lib/disk-package.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths, release } from './lib/common.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const INSTALLER = path.join(PLUGIN_ROOT, 'scripts', 'install-runtime.mjs');
@@ -59,7 +60,7 @@ export const RELEASE_ONLY = new Set([
   'scripts/publish-update.mjs', 'scripts/release-preflight.mjs', 'scripts/check-ui-states.mjs', 'scripts/release-cleanup.mjs',
   'scripts/lib/signing.mjs', 'scripts/lib/publish-target.mjs',
   'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/assemble-changelog.mjs', 'scripts/lib/release-version.mjs',
-  'scripts/build-mcpb.mjs',
+  'scripts/build-mcpb.mjs', 'scripts/build-disk-native.mjs', 'scripts/lib/disk-package.mjs',
 ]);
 /** Left out of the runtime: Electron is the app itself, and .bin holds links for a command line. */
 const SKIPPED_MODULES = new Set(['electron', '.bin']);
@@ -140,6 +141,7 @@ export function diskImage({ app, out, work, version = PLUGIN_VERSION, arch = pro
     if (!fs.existsSync(inside)) throw new Error(`the disk image holds no ${MAC_APP_NAME}.app`);
     if (!fs.lstatSync(link).isSymbolicLink() || fs.readlinkSync(link) !== '/Applications') throw new Error('the disk image has no Applications link');
     run('codesign', ['--verify', '--deep', '--strict', `-R=${requirement}`, inside]);
+    checkProduct({ dir: inside, appDir: path.join(inside, 'Contents', 'Resources', 'app'), key: `darwin-${arch}`, release: release.RELEASE });
   } finally {
     run('hdiutil', ['detach', '-quiet', mount]);
   }
@@ -272,12 +274,13 @@ function runner(log) {
 /**
  * Step 3: the version macOS shows for the app, and its signature.
  *   identity: { hash } of the Developer ID (scripts/lib/signing.mjs), or null.
+ *   signed: { file, sha256 } of the disk addon, which was signed before its SHA-256 was pinned.
  * With the Developer ID: every piece of code (Electron's frameworks and helpers, the capture program
  * and its library, native modules) is signed inside out under the hardened runtime, with a secure
  * timestamp and build/entitlements.mac.plist, then the app, so its designated requirement is the
  * team. Without it: ad hoc with a fixed identifier, as the app the plugin builds on a person's Mac.
  */
-export function finish({ app, version = PLUGIN_VERSION, run, identity = null, entitlements = ENTITLEMENTS }) {
+export function finish({ app, version = PLUGIN_VERSION, run, identity = null, entitlements = ENTITLEMENTS, signed = null }) {
   const plist = path.join(app, 'Contents', 'Info.plist');
   // The Call.md icon (Call.md 1.1.0's), in place of Electron's: Finder, the Dock and the permission prompts show it.
   if (fs.existsSync(APP_ICON) && fs.existsSync(path.join(app, 'Contents', 'Resources'))) {
@@ -294,7 +297,7 @@ export function finish({ app, version = PLUGIN_VERSION, run, identity = null, en
     // program's library, native modules, Electron's crash handler), so each is signed on its own,
     // the deepest first, and the app last seals them.
     const sign = (code) => run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--entitlements', entitlements, '--sign', identity.hash, code]);
-    for (const code of codeToSign(app)) sign(code);
+    for (const code of codeToSign(app, signed)) sign(code);
     sign(app);
     run('codesign', ['--verify', '--deep', '--strict', app]);
     return 'developer-id';
@@ -318,8 +321,9 @@ const BUNDLES = /\.(app|framework|xpc|appex|bundle|plugin)$/;
  * frameworks and helpers, the capture program's VideoDBCapture.app) and loose Mach-O files (native
  * modules, libraries, helpers). Links are skipped: a framework's Versions/Current points at code
  * listed under its real folder. Empty when the app has no Contents.
+ * signed: { file, sha256 } of code whose own signature stays, only while it has exactly those bytes.
  */
-export function codeToSign(app) {
+export function codeToSign(app, signed = null) {
   const out = [];
   const walk = (dir) => {
     let entries = [];
@@ -345,7 +349,7 @@ export function codeToSign(app) {
         } catch {
           magic = '';
         }
-        if (MACH_O.has(magic)) out.push(p);
+        if (MACH_O.has(magic) && !(signed && p === signed.file && sha256Of(p) === signed.sha256)) out.push(p);
       }
     }
   };
@@ -491,12 +495,20 @@ async function main(args) {
     say(`   electron ${config.electron}, videodb ${config.videodb}`);
     say(analyticsKeyLine(analytics, config));
     say(extensionLine(extension));
+    const key = `darwin-${process.arch}`;
+    const appDir = path.join(app, 'Contents', 'Resources', 'app');
+    stageAddon({ root: PLUGIN_ROOT, release: release.RELEASE, key, appDir });
+    const addon = path.join(appDir, IN_APP);
+    // Tests (node --test) build ad hoc from stand-ins that are no real programs.
+    const testRun = paths.isTestRun();
     say('3. Version and signature');
     const identity = releaseIdentity();
-    const signed = finish({ app, run, identity });
+    if (identity) run('codesign', ['--verify', '--strict', `-R=anchor apple generic and certificate leaf[subject.OU] = "${TEAM_ID}"`, addon]);
+    const signed = finish({ app, run, identity, signed: { file: addon, sha256: release.RELEASE.disk.targets[key].sha256 } });
+    // Signing the app must leave the pinned addon as it was.
+    checkProduct({ dir: app, appDir, key, release: release.RELEASE });
+    if (!testRun) probeAddon({ runtimeDir: path.join(appDir, 'runtime'), key, release: release.RELEASE });
     say(signed === 'developer-id' ? `   signed with ${SIGNING_NAME}, hardened runtime` : '   signed ad hoc (no Developer ID on this Mac)');
-    // Tests (node --test) build from a stand-in Electron, which is no Mach-O and makes no disk image worth checking.
-    const testRun = paths.isTestRun();
     if (!testRun) checkArch({ app, run });
     const notarise = Boolean(identity) && !args.includes('--no-notarize') && !testRun;
     if (notarise) {

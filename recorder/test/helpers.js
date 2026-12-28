@@ -641,6 +641,8 @@ class FakeCaptureClient extends EventEmitter {
 
   listFiles() {
     this.begin();
+    if (FakeCaptureClient.listFails === 'empty') return undefined;
+    if (FakeCaptureClient.listFails) throw new Error('Local recordings could not be read');
     const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, retryable }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, ...(retryable === undefined ? {} : { retryable }) });
     return { recordings: FakeCaptureClient.files.map(host) };
   }
@@ -784,8 +786,28 @@ class FakeCaptureClient extends EventEmitter {
     this.sessionId = cfg.sessionId;
     if (FakeCaptureClient.local) {
       FakeCaptureClient.fileCount += 1;
+      if (FakeCaptureClient.rooms) this.openRoom(`live-${cfg.sessionId}-${FakeCaptureClient.fileCount}`, video);
       FakeCaptureClient.files.push({ recordingId: `live-${cfg.sessionId}-${FakeCaptureClient.fileCount}`, sessionId: cfg.sessionId, stage: 'recording', durationSeconds: null, partial: null, partialReason: null, error: null, result: null, owner: this });
     }
+  }
+
+  /**
+   * The recorder's own folder of this recording, as 0.3.10 keeps it: relay.json at once, the file at the first picture.
+   * A display gives none while blankDisplay is true. Without a video channel a black picture starts the file at once,
+   * unless blankSound.
+   */
+  openRoom(recordingId, video) {
+    this.recordingId = recordingId;
+    this.folder = path.join(FakeCaptureClient.rooms, `00000000000${this.n % 10}`, recordingId);
+    fs.mkdirSync(this.folder, { recursive: true });
+    fs.writeFileSync(path.join(this.folder, 'relay.json'), '{}');
+    this.emit('recording-started', { sessionId: this.sessionId, recordingId });
+    if (video ? !FakeCaptureClient.blankDisplay : !FakeCaptureClient.blankSound) this.firstPicture();
+  }
+
+  firstPicture() {
+    this.picture = true;
+    for (const name of ['recording.vdbpart', 'recording.start.json']) fs.writeFileSync(path.join(this.folder, name), '');
   }
 
   async pauseTracks(tracks) {
@@ -807,6 +829,14 @@ class FakeCaptureClient extends EventEmitter {
     this.recording = false;
     const f = FakeCaptureClient.local && this.sessionId ? this.fileOf() : null;
     if (f && f.stage === 'recording') f.stage = 'finalizing';
+    if (f && FakeCaptureClient.readyInStop) this.fileReady(FakeCaptureClient.readyInStop);
+    if (f && this.folder && !this.picture) {
+      // As 0.3.10 says at Stop when no picture ever came.
+      Object.assign(f, { stage: 'failed', error: 'Stopped before capture began' });
+      const say = () => this.binaryManager.emit('local-recording-failed', { recordingId: f.recordingId, sessionId: f.sessionId, error: f.error, errorCode: 'CAPTURE_INTERRUPTED', retained: false });
+      if (FakeCaptureClient.failsAfterMs) setTimeout(say, FakeCaptureClient.failsAfterMs);
+      else say();
+    }
     await this.gate('stop');
   }
 
@@ -856,6 +886,8 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
   FakeCaptureClient.relayLateRefusal = null; // the late answer is this refusal code instead of an acknowledgement
   FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
+  FakeCaptureClient.listFails = false; // listLocalRecordings fails (a damaged file of another call fails the whole list)
+  FakeCaptureClient.readyInStop = null; // the file is closed before the stop answers: what fileReady says then
   FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
   FakeCaptureClient.errorBeforeStart = null; // an 'error' event the program emits as the start is sent
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
@@ -872,12 +904,35 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.local = false;
   FakeCaptureClient.files = [];
   FakeCaptureClient.fileCount = 0;
+  FakeCaptureClient.rooms = null; // where the recorder keeps its recordings' folders (openRoom); null: none are made
+  FakeCaptureClient.blankDisplay = false; // a display gives no picture, so its file never begins
+  FakeCaptureClient.blankSound = false; // nor does a recording without a video
+  FakeCaptureClient.failsAfterMs = 0; // local-recording-failed comes this long after the stop
   FakeCaptureClient.relayErrors = [];
   FakeCaptureClient.instant = false; // getCapabilities says instantStart (capture 0.3.6 on macOS)
   FakeCaptureClient.liveMode = 'live'; // instant: 'live' (recording-live), 'unavailable' (LIVE_UNAVAILABLE) or 'never'
   FakeCaptureClient.liveAfterMs = 30;
 };
 FakeCaptureClient.reset();
+
+const DRIVES = ['gives no file numbers', 'gives another number at every look', 'gives other numbers during the work'];
+/** Makes the disk answer like such a drive. change() is the moment its numbers change. */
+function onDrive(t, how) {
+  let more = 0n;
+  for (const name of ['lstatSync', 'fstatSync', 'statSync']) {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      const stat = real(...args);
+      if (!stat) return stat;
+      const as = typeof stat.ino === 'bigint' ? BigInt : Number;
+      if (how === DRIVES[1]) more++;
+      stat.ino = how === DRIVES[0] ? as(0) : stat.ino + as(more);
+      if (how === DRIVES[2]) stat.dev += as(more);
+      return stat;
+    });
+  }
+  return { change() { if (how === DRIVES[2]) more += 1000n; } };
+}
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -900,4 +955,4 @@ async function until(check, ms = 2000, what = 'the condition') {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };
+module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };

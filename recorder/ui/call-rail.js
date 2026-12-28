@@ -349,8 +349,11 @@
     const who = reading.length > 1 ? 'Both' : reading[0][3];
     const time = el('span', 'allow-left');
     time.append('· ', el('span', 'n', left), ' min');
+    const reader = el('span', 'allow-who', `${who} can read`);
+    reader.setAttribute('aria-hidden', 'true');
+    time.setAttribute('aria-hidden', 'true');
     label.setAttribute('role', 'status');
-    label.append(el('span', 'allow-who', `${who} can read`), ' ', time);
+    label.append(reader, ' ', time);
     label.setAttribute('aria-label', label.textContent);
     if (ctx.infoMark) label.append(ctx.infoMark(`${allowName(reading)} can read this call's title, time, summary and transcript until then.`));
     const stop = button('Stop', 'button small', () => ctx.action({ type: 'local-unshare', id: S.selected }));

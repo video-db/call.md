@@ -152,8 +152,8 @@ export function runHook(data, env, input = { source: 'startup' }) {
 }
 
 /** The installer, to the end. */
-export function runInstaller(data, env, args = [], { node = process.execPath, timeout = 60_000 } = {}) {
-  const r = spawnSync(node, [INSTALLER, '--data', data, ...args], { encoding: 'utf8', env: checkedChild(env, data), timeout });
+export function runInstaller(data, env, args = [], { node = process.execPath, timeout = 60_000, installer = INSTALLER } = {}) {
+  const r = spawnSync(node, [installer, '--data', data, ...args], { encoding: 'utf8', env: checkedChild(env, data), timeout });
   return { code: r.status, err: r.stderr, out: r.stdout };
 }
 

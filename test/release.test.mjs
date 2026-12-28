@@ -42,9 +42,9 @@ function as(platform, arch, fn) {
   }
 }
 
-test('release.json holds six switches and nothing else, and every reader sees the same values [REL-01]', () => {
+test('release.json holds seven switches and nothing else, and every reader sees the same values [REL-01]', () => {
   const file = JSON.parse(read('recorder/lib/release.json'));
-  assert.deepEqual(Object.keys(file).sort(), ['analytics', 'capture', 'oauth_client_ids', 'servers', 'sign_in', 'window_recording']);
+  assert.deepEqual(Object.keys(file).sort(), ['analytics', 'capture', 'disk', 'oauth_client_ids', 'servers', 'sign_in', 'window_recording']);
   // The client ID the console issued for Sign in with VideoDB on the real servers: public, never a secret.
   // Another set of servers brings its own in its servers file.
   assert.deepEqual(Object.keys(file.oauth_client_ids), ['production']);
@@ -134,15 +134,20 @@ test('the capture version a computer gets is the pin\'s, or the package\'s own [
 test('a pinned capture program makes a runtime of its own; without a pin nothing changes for installs that exist [REL-05]', () => {
   const lock = fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'));
   const plain = crypto.createHash('sha256').update(lock).digest('hex');
-  assert.equal(lockHash({ pin: null }), plain, 'the same identity as before the switch existed');
-  const arm = lockHash({ pin: PIN, platform: 'darwin', arch: 'arm64' });
-  const intel = lockHash({ pin: PIN, platform: 'darwin', arch: 'x64' });
+  assert.equal(lockHash({ pin: null, disk: {} }), plain, 'the same identity as before the switch existed');
+  const arm = lockHash({ pin: PIN, platform: 'darwin', arch: 'arm64', disk: {} });
+  const intel = lockHash({ pin: PIN, platform: 'darwin', arch: 'x64', disk: {} });
   assert.notEqual(arm, plain);
   assert.notEqual(arm, intel, 'each computer type has its own');
-  assert.equal(lockHash({ pin: PIN, platform: 'win32', arch: 'x64' }), plain, 'a computer the pin does not list keeps its runtime');
-  assert.notEqual(lockHash({ pin: { ...PIN, version: '0.3.1-window.2' }, platform: 'darwin', arch: 'arm64' }), arm, 'a new build is a new runtime');
-  assert.notEqual(lockHash({ pin: { ...PIN, checksums: { ...PIN.checksums, 'darwin-arm64': SUM_B } }, platform: 'darwin', arch: 'arm64' }), arm);
-  if (!release.capturePin()) assert.equal(lockHash(), plain, 'this release pins nothing');
+  assert.equal(lockHash({ pin: PIN, platform: 'win32', arch: 'x64', disk: {} }), plain, 'a computer the pin does not list keeps its runtime');
+  assert.notEqual(lockHash({ pin: { ...PIN, version: '0.3.1-window.2' }, platform: 'darwin', arch: 'arm64', disk: {} }), arm, 'a new build is a new runtime');
+  assert.notEqual(lockHash({ pin: { ...PIN, checksums: { ...PIN.checksums, 'darwin-arm64': SUM_B } }, platform: 'darwin', arch: 'arm64', disk: {} }), arm);
+  const pinned = lockHash({ pin: null });
+  const other = structuredClone(release.RELEASE);
+  for (const target of Object.values(other.disk.targets)) target.sha256 = SUM_B;
+  assert.notEqual(pinned, plain, 'the disk addon this release pins counts too');
+  assert.notEqual(lockHash({ pin: null, disk: other }), pinned, 'another disk addon is a new runtime');
+  if (!release.capturePin()) assert.equal(lockHash({ disk: {} }), plain, 'this release pins nothing');
 });
 
 test('the app\'s starter works out the same runtime identity on its own [REL-06]', () => {

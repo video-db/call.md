@@ -10,12 +10,14 @@ const path = require('path');
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
 const { BILLING_URL } = require('../lib/credits');
+const { CAPTURE_UP_NOTICE } = require('../lib/mix');
 const P = require('../lib/paths');
 const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
+const { parseIndex, updateIndex } = require('../lib/export-md');
+const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -47,6 +49,8 @@ const FAST = {
   exportFastMs: 10,
   exportSlowMs: 20,
   exportGiveUpMs: 60 * 60 * 1000,
+  indexReadMs: [10, 20],
+  eventStopMs: [10, 20],
 };
 
 /** A recorder on a throwaway data folder; its meetings folder is <data>/Call.md (a second setup on the same data folder shares it). */
@@ -277,6 +281,25 @@ test('a start that fails after its meeting folder was made removes that folder, 
   assert.equal(P.listMeetingIds(ctx.dataDir).length, 0, 'the half-made meeting folder is gone');
   assert.ok(fs.existsSync(ctx.meetingsDir), 'the meetings folder stays, though nothing else is in it');
   assert.deepEqual(fs.readdirSync(ctx.meetingsDir), []);
+  await ctx.rec.shutdown();
+});
+
+test('a start that fails keeps the folder when another call is in it', async (t) => {
+  const ctx = setup();
+  const write = store.writeJson;
+  let there;
+  t.mock.method(store, 'writeJson', (file, ...args) => {
+    if (file !== ctx.rec.paths.current || there) return write(file, ...args);
+    there = path.join(ctx.meetingsDir, P.listMeetingIds(ctx.dataDir)[0]);
+    write(path.join(there, 'info.json'), { ...store.readJson(path.join(there, 'info.json')), title: 'Another call', capture_session_id: 'another', status: 'complete' });
+    fs.writeFileSync(path.join(there, 'summary.md'), 'Finished.');
+    throw new Error('no room');
+  });
+  ctx.rec.start({ title: 'Doomed' });
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.equal(fs.readFileSync(path.join(there, 'summary.md'), 'utf8'), 'Finished.');
+  assert.equal(ctx.logs.filter((l) => l.msg === 'an unfinished meeting folder was kept').length, 1);
   await ctx.rec.shutdown();
 });
 
@@ -1705,6 +1728,204 @@ test('a capture that stops answering times out, so pause cannot hang, and a seco
   await ctx.rec.shutdown();
 });
 
+// Every write of an event fails with this error (all of them, or the ones that match) until the returned release() is called.
+function holdEvents(t, code, match = /./) {
+  const real = fs.appendFileSync;
+  const held = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
+    if (String(file).endsWith('events.jsonl') && match.test(String(data))) throw Object.assign(new Error('held'), { code, syscall: 'open' });
+    return real(file, data, ...rest);
+  });
+  return () => held.mock.restore();
+}
+const marksOf = (m) => eventsOf(m).filter((e) => ['paused', 'resumed', 'muted'].includes(e.t));
+
+for (const code of ['EBUSY', 'ENOSPC']) {
+  for (const what of ['mute', 'pause']) {
+    test(`${what} stops the capture while events.jsonl cannot be written (${code}), and the mark is saved later with its own time`, async (t) => {
+      const ctx = setup({ timing: { eventRetryMs: 20 } });
+      const m = await started(ctx);
+      const release = holdEvents(t, code);
+      const press = () => (what === 'mute' ? ctx.rec.setMuted('me', true) : ctx.rec.pause());
+      const at = Date.now();
+      assert.equal((await press()).ok, true);
+      const pressed = Date.now();
+      const off = what === 'mute' ? { mic: false, system_audio: true } : { mic: false, system_audio: false };
+      assert.deepEqual(FakeCaptureClient.instances[0].capturing(), off);
+      assert.deepEqual([m.captureOn.me, m.captureOn.them], [off.mic, off.system_audio]);
+      assert.equal(ctx.rec.snapshot().status, what === 'mute' ? 'recording' : 'paused');
+      assert.equal(what === 'mute' ? m.muted.me : m.paused, true);
+      assert.deepEqual(marksOf(m), []);
+      await tick(60);
+      // The other way round is kept behind it.
+      assert.equal((await (what === 'mute' ? ctx.rec.setMuted('me', false) : ctx.rec.resume())).ok, true);
+      assert.deepEqual(FakeCaptureClient.instances[0].capturing(), { mic: true, system_audio: true });
+      release();
+      await until(() => marksOf(m).length === 2, 1000, 'both marks');
+      const [first, second] = marksOf(m);
+      assert.deepEqual([first.t, second.t], what === 'mute' ? ['muted', 'muted'] : ['paused', 'resumed']);
+      if (what === 'mute') assert.deepEqual([first.muted, second.muted], [true, false]);
+      assert.ok(first.ts >= at && first.ts <= pressed, 'the time of the press, not of the write');
+      assert.ok(second.ts >= first.ts + 50);
+      assert.equal(ctx.logs.filter((l) => l.msg === 'events of the recording wait to be written').length, 1, 'said once');
+      await ctx.rec.shutdown();
+    });
+  }
+}
+
+test('mute and pause tell the capture before they write any file', async (t) => {
+  for (const what of ['mute', 'pause']) {
+    const ctx = setup();
+    await started(ctx);
+    const asked = () => FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'pause');
+    const early = [];
+    const mocks = ['appendFileSync', 'writeFileSync', 'renameSync'].map((name) => {
+      const real = fs[name];
+      return t.mock.method(fs, name, (file, ...rest) => {
+        if (!asked()) early.push(`${name} ${path.basename(String(file))}`);
+        return real(file, ...rest);
+      });
+    });
+    await (what === 'mute' ? ctx.rec.setMuted('me', true) : ctx.rec.pause());
+    for (const mock of mocks) mock.mock.restore();
+    assert.ok(asked());
+    assert.deepEqual(early, [], what);
+    await ctx.rec.shutdown();
+  }
+});
+
+test('a recording started with the microphone off mutes it while the mark cannot be written', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  await ctx.rec.setMuted('me', true);
+  const release = holdEvents(t, 'EBUSY', /"muted"/);
+  const m = await started(ctx);
+  assert.deepEqual(FakeCaptureClient.instances[0].capturing(), { mic: false, system_audio: true });
+  assert.deepEqual(m.muted, { me: true, them: false });
+  release();
+  await until(() => marksOf(m).length === 1, 1000, 'the mark');
+  assert.equal(eventsOf(m)[0].t, 'started');
+  await ctx.rec.shutdown();
+});
+
+test('marks that wait are written at Stop, in order and before "ended"', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 60_000, eventStopMs: [100, 200, 200, 200] } });
+  const m = await started(ctx);
+  const release = holdEvents(t, 'EBUSY');
+  await ctx.rec.setMuted('me', true);
+  await tick(30);
+  await ctx.rec.pause();
+  // Still held when Stop is done with the capture and starts on the files.
+  const settle = ctx.rec.teardown.bind(ctx.rec);
+  ctx.rec.teardown = async (...args) => {
+    await settle(...args);
+    setTimeout(release, 50);
+  };
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.saved, true);
+  const kinds = eventsOf(m).map((e) => e.t).filter((k) => ['muted', 'paused', 'ended'].includes(k));
+  assert.deepEqual(kinds, ['muted', 'paused', 'ended']);
+  const [muted, paused] = marksOf(m);
+  assert.ok(paused.ts - muted.ts >= 25);
+  await ctx.rec.shutdown();
+});
+
+test('marks that cannot be written even at Stop leave a warning, and nothing is written once Call.md quits', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 10, eventStopMs: [5, 5] } });
+  const m = await started(ctx);
+  const release = holdEvents(t, 'EBUSY');
+  await ctx.rec.setMuted('me', true);
+  say(m, 'them', 'The merger is confidential.', 1, 2);
+  await tick(20);
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.saved, false);
+  assert.equal(ctx.rec.status, 'idle');
+  const [line] = ctx.logs.filter((l) => l.msg === 'events of the recording could not be written');
+  const { kinds } = line;
+  assert.deepEqual(line, { level: 'warn', msg: 'events of the recording could not be written', count: line.count, kinds });
+  assert.deepEqual([kinds.muted, kinds.transcript, kinds.ended], [1, 1, 1]);
+  assert.equal(Object.values(kinds).reduce((sum, n) => sum + n, 0), line.count);
+  assert.doesNotMatch(JSON.stringify(ctx.logs), /merger|confidential/, 'never what was said');
+  await ctx.rec.shutdown();
+  release();
+  const size = fs.statSync(path.join(m.dir, 'events.jsonl')).size;
+  await tick(60);
+  assert.equal(fs.statSync(path.join(m.dir, 'events.jsonl')).size, size);
+});
+
+test('a mark after a line that was cut short by a full disk is still read', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  const m = await started(ctx);
+  const real = fs.appendFileSync;
+  const cut = t.mock.method(fs, 'appendFileSync', (file, data, ...rest) => {
+    if (!String(file).endsWith('events.jsonl')) return real(file, data, ...rest);
+    if (cut.mock.callCount() === 0) real(file, String(data).slice(0, 12), ...rest);
+    throw Object.assign(new Error('full'), { code: 'ENOSPC', syscall: 'write' });
+  });
+  await ctx.rec.setMuted('me', true);
+  cut.mock.restore();
+  await until(() => marksOf(m).length === 1, 1000, 'the mark');
+  await ctx.rec.shutdown();
+});
+
+for (const [what, prepare, press, shown] of [
+  ['unmute', (rec) => rec.setMuted('me', true), (rec) => rec.setMuted('me', false), (rec) => rec.m.muted.me],
+  ['resume', (rec) => rec.pause(), (rec) => rec.resume(), (rec) => rec.m.paused],
+]) {
+  test(`${what} that gets no answer stays off: the tracks are stopped again, since the capture may have turned them on`, async () => {
+    const ctx = setup();
+    const m = await started(ctx);
+    await prepare(ctx.rec);
+    FakeCaptureClient.hang.add('resume');
+    const r = await press(ctx.rec);
+    assert.equal(r.ok, false);
+    assert.match(r.message, new RegExp(`^Could not ${what} `));
+    assert.equal(shown(ctx.rec), true);
+    assert.equal(FakeCaptureClient.instances[0].capturing().mic, false);
+    assert.equal(m.captureOn.me, false);
+    FakeCaptureClient.hang.delete('resume');
+    assert.equal((await press(ctx.rec)).ok, true, 'the next try goes through');
+    assert.equal(FakeCaptureClient.instances[0].capturing().mic, true);
+    await ctx.rec.shutdown();
+  });
+
+  test(`${what} and the stop after it both unanswered: the controls show the side as recorded, and the next press stops it`, async () => {
+    const ctx = setup();
+    const m = await started(ctx);
+    await prepare(ctx.rec);
+    FakeCaptureClient.hang.add('resume');
+    FakeCaptureClient.hang.add('pause');
+    await press(ctx.rec);
+    assert.equal(shown(ctx.rec), false);
+    assert.equal(m.captureOn.me, true);
+    assert.match(ctx.ui.flashes.pop().text, what === 'unmute' ? /^Could not mute your microphone/ : /^Could not pause the recording/);
+    FakeCaptureClient.hang.clear();
+    assert.equal((await prepare(ctx.rec)).ok, true);
+    assert.equal(shown(ctx.rec), true);
+    assert.equal(FakeCaptureClient.instances[0].capturing().mic, false);
+    await ctx.rec.shutdown();
+  });
+}
+
+test('a capture that starts again while no file can be written still leaves a muted side out', async (t) => {
+  const ctx = setup({ timing: { eventRetryMs: 20 } });
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  const release = holdEvents(t, 'EBUSY');
+  FakeCaptureClient.local = true; // the new process records into a file, so info.json changes too
+  const write = store.writeJson;
+  const held = t.mock.method(store, 'writeJson', (file, ...rest) => {
+    if (String(file).endsWith('info.json')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return write(file, ...rest);
+  });
+  FakeCaptureClient.instances[0].crash();
+  await until(() => flashed(ctx, /running again/).length === 1, 1000, 'the restarted capture');
+  assert.deepEqual(FakeCaptureClient.instances[1].capturing(), { mic: false, system_audio: true });
+  assert.equal(m.info.capture_local, true);
+  held.mock.restore();
+  release();
+  await until(() => eventsOf(m).some((e) => e.message === CAPTURE_UP_NOTICE), 1000, 'the notice');
+  await ctx.rec.shutdown();
+});
+
 test('resuming with both sides muted says nothing is being recorded (UI-17)', async () => {
   const ctx = setup();
   await started(ctx);
@@ -2265,7 +2486,7 @@ test('a capture process that dies mid-meeting starts again in the same session, 
   assert.equal(fresh.calls.find((c) => c[0] === 'start')[1].sessionId, 'cap-1');
   assert.deepEqual(fresh.capturing(), { mic: false, system_audio: true }, 'the muted mic stays muted');
   assert.equal(ctx.rec.status, 'recording');
-  assert.equal(flashed(ctx, /running again/).length, 1);
+  await until(() => flashed(ctx, /running again/).length === 1, 1000, 'the message');
   await ctx.rec.shutdown();
 });
 
@@ -2992,6 +3213,348 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   await ctx.rec.shutdown();
 });
 
+test('a summary and page that Stop could not start are written at the next launch, once', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  say(m, 'me', 'Thanks for joining. Shall we start?', 1, 4);
+  await tick(30);
+  // The drive is away just as the call was saved.
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    fs.renameSync(m.dir, m.dir + '-away');
+    try { return after.apply(this, args); } finally { fs.renameSync(m.dir + '-away', m.dir); }
+  };
+  await ctx.rec.stop('user');
+  assert.equal(store.readJson(path.join(m.dir, 'summary.json')), null);
+  assert.equal(ctx.logs.filter((l) => l.msg === 'work on a call ended early').length, 1);
+  await ctx.rec.shutdown();
+  const next = setup({ dataDir: ctx.dataDir });
+  next.rec.resumeExportPolls();
+  assert.ok(next.rec.summaryJobs.has(m.id));
+  assert.ok(fs.existsSync(path.join(m.dir, 'coach-review.md')));
+  await next.rec.summaryJobs.get(m.id);
+  assert.ok(store.readJson(path.join(m.dir, 'summary.json')));
+  await tick(5);
+  assert.equal(next.rec.owed(m.id, store.readJson(path.join(m.dir, 'info.json'))), null);
+  await next.rec.shutdown();
+});
+
+/** A call whose summary, review and page are owed, because the drive was away just as it was saved. */
+async function owedCall() {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  say(m, 'me', 'Thanks for joining. Shall we start with the pricing for the team?', 1, 40);
+  say(m, 'them', 'Sure, what does it cost for ten people?', 42, 30);
+  await tick(30);
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    fs.renameSync(m.dir, m.dir + '-away');
+    try { return after.apply(this, args); } finally { fs.renameSync(m.dir + '-away', m.dir); }
+  };
+  await ctx.rec.stop('user');
+  await ctx.rec.shutdown();
+  const info = store.readJson(path.join(m.dir, 'info.json'));
+  assert.equal(ctx.rec.owed(m.id, info)?.writing, true);
+  return { ...ctx, m, info };
+}
+
+for (const [name, coach, asked] of [
+  ['a good review', { status: 'ready', at: 1, review: AI_REVIEW }, false],
+  ['a review that failed for its own reason', { status: 'failed', at: 1, reason: 'credits', message: 'Not enough VideoDB credits.' }, false],
+  ['a review that was cut short', { status: 'failed', at: 1, reason: 'interrupted' }, true],
+]) {
+  test(name + ' written after Stop missed it is ' + (asked ? 'asked for again' : 'kept') + ' at the next launch', async () => {
+    const { dataDir, m, info } = await owedCall();
+    store.writeJson(path.join(m.dir, 'summary.json'), { status: 'ready', at: 1 });
+    store.writeJson(path.join(m.dir, 'coach.json'), coach);
+    const before = fs.readFileSync(path.join(m.dir, 'coach.json'), 'utf8');
+    const next = setup({ dataDir });
+    let sent = 0;
+    next.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+    next.rec.resumeExportPolls();
+    await next.rec.reviewJobs.get(m.id);
+    await tick(30);
+    assert.equal(sent, asked ? 1 : 0);
+    if (asked) assert.equal(store.readJson(path.join(m.dir, 'coach.json')).status, 'ready');
+    else assert.equal(fs.readFileSync(path.join(m.dir, 'coach.json'), 'utf8'), before);
+    assert.equal(next.rec.owed(m.id, info), null);
+    await next.rec.shutdown();
+  });
+}
+
+/** The next launch of a call that is owed its summary and review. during(what): runs as a request is out, and gives its answer. */
+function repairs(dataDir, m, during) {
+  const next = setup({ dataDir });
+  const sent = [];
+  next.state.generateReply = (prompt) => {
+    const what = /coach/i.test(prompt) ? 'coach' : 'summary';
+    sent.push(what);
+    const reply = during(what);
+    if (reply instanceof Error) throw reply;
+    return JSON.stringify(reply || AI_REVIEW);
+  };
+  next.rec.resumeExportPolls();
+  const settled = async () => {
+    await next.rec.summaryJobs.get(m.id)?.catch(() => {});
+    await next.rec.reviewJobs.get(m.id)?.catch(() => {});
+    await tick(30);
+  };
+  return { next, sent, settled };
+}
+const SUMMARY_REPLY = { overview: [{ text: 'They discussed the price.', source: 0 }] };
+const FINISHED = {
+  summary: { status: 'ready', at: 1, summary: { overview: [{ text: 'Finished elsewhere.', at: 1 }], keyPoints: [], decisions: [], actionItems: [] } },
+  coach: { status: 'ready', at: 1, review: AI_REVIEW },
+};
+
+for (const failed of [false, true]) {
+  const end = failed ? 'the request fails' : 'its own answer comes';
+  test('a summary finished while the next launch asks for one is kept byte for byte when ' + end, async () => {
+    const { dataDir, m } = await owedCall();
+    const file = path.join(m.dir, 'summary.json');
+    let kept;
+    const { next, sent, settled } = repairs(dataDir, m, what => {
+      if (what !== 'summary') return null;
+      store.writeJson(file, FINISHED.summary);
+      kept = fs.readFileSync(file, 'utf8');
+      return failed ? new Error('no answer') : SUMMARY_REPLY;
+    });
+    const text = fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8');
+    await settled();
+    assert.ok(sent.includes('summary'));
+    assert.equal(fs.readFileSync(file, 'utf8'), kept);
+    assert.equal(fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8'), text);
+    await next.rec.shutdown();
+  });
+
+  test('a coach review finished while the next launch asks for one is kept byte for byte when ' + end, async () => {
+    const { dataDir, m } = await owedCall();
+    const file = path.join(m.dir, 'coach.json');
+    let kept;
+    const { next, sent, settled } = repairs(dataDir, m, what => {
+      if (what !== 'coach') return SUMMARY_REPLY;
+      store.writeJson(file, FINISHED.coach);
+      kept = fs.readFileSync(file, 'utf8');
+      return failed ? new Error('no answer') : AI_REVIEW;
+    });
+    await settled();
+    assert.ok(sent.includes('coach'));
+    assert.equal(fs.readFileSync(file, 'utf8'), kept);
+    await next.rec.shutdown();
+  });
+}
+
+for (const what of ['summary', 'coach']) for (const failed of [false, true]) {
+  test('a ' + what + ' that failed for its own reason while the next launch asks for one keeps its mark when ' + (failed ? 'the request fails' : 'its answer comes'), async () => {
+    const { dataDir, m } = await owedCall();
+    const file = path.join(m.dir, what + '.json'), mark = JSON.stringify({ status: 'failed', at: 1, reason: 'credits', message: 'Not enough VideoDB credits.' });
+    const { next, sent, settled } = repairs(dataDir, m, now => {
+      if (now === what) fs.writeFileSync(file, mark);
+      return now === what && failed ? new Error('no answer') : now === 'summary' ? SUMMARY_REPLY : AI_REVIEW;
+    });
+    await settled();
+    assert.ok(sent.includes(what));
+    assert.equal(fs.readFileSync(file, 'utf8'), mark);
+    await next.rec.shutdown();
+  });
+}
+
+test('a request that fails at the next launch says so only for what was missing, and changes no other file of the call', async () => {
+  const { dataDir, m } = await owedCall();
+  const names = ['summary.md', 'transcript.md', 'metrics.md', 'events.jsonl'];
+  const read = () => names.map(name => fs.readFileSync(path.join(m.dir, name), 'utf8'));
+  const before = read();
+  const { next, sent, settled } = repairs(dataDir, m, () => new Error('no answer'));
+  await settled();
+  assert.deepEqual(sent, ['summary', 'coach']);
+  assert.deepEqual(read(), before);
+  assert.deepEqual(['summary.json', 'coach.json'].map(name => store.readJson(path.join(m.dir, name)).status), ['failed', 'failed']);
+  await next.rec.shutdown();
+});
+
+test('a coach review finished while the summary is written at the next launch is kept, and none is asked for', async () => {
+  const { dataDir, m } = await owedCall();
+  const file = path.join(m.dir, 'coach.json');
+  let kept;
+  const { next, sent, settled } = repairs(dataDir, m, () => {
+    store.writeJson(file, FINISHED.coach);
+    kept = fs.readFileSync(file, 'utf8');
+    return SUMMARY_REPLY;
+  });
+  await settled();
+  assert.deepEqual(sent, ['summary']);
+  assert.equal(fs.readFileSync(file, 'utf8'), kept);
+  await next.rec.shutdown();
+});
+
+test('a title changed while the next launch writes the summary stays, on the call and in summary.md', async () => {
+  const { dataDir, m } = await owedCall();
+  const file = path.join(m.dir, 'summary.md');
+  let next;
+  const run = repairs(dataDir, m, what => {
+    if (what === 'summary') {
+      assert.equal(next.rec.renameCall(m.id, 'My own name').ok, true);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^# .*$/m, '# My own heading'));
+    }
+    return what === 'summary' ? SUMMARY_REPLY : null;
+  });
+  next = run.next;
+  await run.settled();
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'My own name');
+  assert.match(fs.readFileSync(file, 'utf8'), /^# My own heading\n[^]*They discussed the price\./);
+  await next.rec.shutdown();
+});
+
+test('what a person wrote in summary.md while the next launch writes the summary stays byte for byte', async () => {
+  const { dataDir, m } = await owedCall();
+  const file = path.join(m.dir, 'summary.md'), mine = '# Mine\r\n\r\n## Overview\r\n\r\nWhat I noted myself.\r\n';
+  const { next, sent, settled } = repairs(dataDir, m, what => {
+    if (what !== 'summary') return null;
+    fs.writeFileSync(file, mine);
+    return SUMMARY_REPLY;
+  });
+  await settled();
+  assert.ok(sent.includes('summary'));
+  assert.equal(fs.readFileSync(file, 'utf8'), mine);
+  await next.rec.shutdown();
+});
+
+for (const [name, first, held] of [
+  ['its summary', 'summary', false],
+  ['its summary, with its review held at first', 'summary', true],
+  ['its review', 'coach', false],
+]) {
+  test('what a call is owed is asked for once a launch, also after signing in again: ' + name, async (t) => {
+    const { dataDir, m } = await owedCall();
+    if (first === 'coach') store.writeJson(path.join(m.dir, 'summary.json'), FINISHED.summary);
+    let full = false, busy = held;
+    const { renameSync, readFileSync } = fs;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (full && /(summary|coach)\.json$/.test(to)) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+      return renameSync(from, to);
+    });
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (busy && file === path.join(m.dir, 'coach.json')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return readFileSync(file, ...args);
+    });
+    // The answer is paid for, and then neither it nor the failure can be saved.
+    const { next, sent, settled } = repairs(dataDir, m, () => { full = true; return new Error('no answer'); });
+    busy = false;
+    await settled();
+    assert.deepEqual(sent, [first]);
+    full = false;
+    next.rec.resumeExportPolls();
+    await tick(30);
+    await settled();
+    assert.deepEqual(sent, [first]);
+    await next.rec.shutdown();
+  });
+}
+
+test('a review stays owed while nobody can read what was said, and is asked for at the launch after', async (t) => {
+  const { dataDir, m, info } = await owedCall();
+  store.writeJson(path.join(m.dir, 'summary.json'), FINISHED.summary);
+  const { readFileSync } = fs;
+  let blocked = true;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (blocked && file === path.join(m.dir, 'events.jsonl')) throw Object.assign(new Error('not allowed'), { code: 'EACCES' });
+    return readFileSync(file, ...args);
+  });
+  const first = repairs(dataDir, m, () => null);
+  await first.settled();
+  assert.deepEqual(first.sent, []);
+  assert.equal(first.next.rec.owed(m.id, info)?.writing, true);
+  await first.next.rec.shutdown();
+  blocked = false;
+  const second = repairs(dataDir, m, () => null);
+  await second.settled();
+  assert.deepEqual(second.sent, ['coach']);
+  assert.equal(second.next.rec.owed(m.id, info), null);
+  await second.next.rec.shutdown();
+});
+
+test('another recording in the folder of a call that is owed its summary gets nothing at the next launch', async () => {
+  const { dataDir, m, info } = await owedCall();
+  fs.renameSync(m.dir, m.dir + '-original');
+  fs.cpSync(m.dir + '-original', m.dir, { recursive: true });
+  // Finished, so nothing of its own is left to do at launch: whatever is written comes from the note.
+  store.writeJson(path.join(m.dir, 'info.json'), {
+    ...info, started_at: new Date(Date.parse(info.started_at) - 30_000).toISOString(),
+    status: 'complete', page_removed: true, page_pending: undefined, export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' },
+  });
+  fs.rmSync(m.dir + '-original', { recursive: true });
+  const next = setup({ dataDir });
+  let sent = 0;
+  next.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  next.rec.resumeExportPolls();
+  await tick(50);
+  assert.equal(next.rec.summaryJobs.size, 0);
+  assert.equal(sent, 0);
+  for (const file of ['summary.json', 'coach.json', 'coach-review.md']) assert.equal(fs.existsSync(path.join(m.dir, file)), false, file);
+  await next.rec.shutdown();
+});
+
+test('nothing is noted as owed for a call that another one replaced', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  const after = ctx.rec.afterMeeting;
+  ctx.rec.afterMeeting = function (...args) {
+    const file = path.join(m.dir, 'info.json'), info = store.readJson(file);
+    store.writeJson(file, { ...info, capture_session_id: 'another' });
+    return after.apply(this, args);
+  };
+  await ctx.rec.stop('user');
+  assert.equal(fs.existsSync(path.join(ctx.dataDir, 'owed.json')), false);
+  await ctx.rec.shutdown();
+});
+
+test('recovery after a crash keeps a finished summary and coach review byte for byte, and asks for nothing', async () => {
+  const ctx = setup();
+  const id = '2026-10-29-0900-old-call';
+  const dir = P.meetingDir(ctx.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const t0 = Date.now() - 30 * 60 * 60 * 1000;
+  store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+  const files = ['summary.json', 'coach.json'].map(name => path.join(dir, name));
+  store.writeJson(files[0], FINISHED.summary);
+  store.writeJson(files[1], FINISHED.coach);
+  const before = files.map(file => fs.readFileSync(file, 'utf8'));
+  let sent = 0;
+  ctx.state.generateReply = () => { sent++; return JSON.stringify(AI_REVIEW); };
+  assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+  await tick(50);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+  assert.equal(sent, 0);
+  await ctx.rec.shutdown();
+});
+
+for (const how of DRIVES) {
+  test('a meeting cut short by a crash gets its summary, its coach review and its page on a drive that ' + how, async (t) => {
+    const ctx = setup();
+    const id = '2026-10-29-0900-old-call';
+    const dir = P.meetingDir(ctx.dataDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const t0 = Date.now() - 30 * 60 * 60 * 1000;
+    store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+    store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+    const drive = onDrive(t, how);
+    ctx.state.generateReply = () => { drive.change(); return JSON.stringify(AI_REVIEW); };
+    assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+    drive.change();
+    assert.ok(ctx.rec.summaryJobs.has(id), 'the summary is being written');
+    assert.ok(fs.existsSync(path.join(dir, 'coach-review.md')));
+    await ctx.rec.reviewJobs.get(id);
+    assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
+    assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.t === 'ended').length, 1);
+    await ctx.rec.shutdown();
+  });
+}
+
 // -------------------------------------------------------------------- credits
 
 test('out of credits belongs to the account: signing in as another one clears it and checks the new balance; signing out clears it', async () => {
@@ -3186,6 +3749,120 @@ test('a broken index.md never keeps a meeting from being saved (REC-102)', async
   assert.ok(ctx.rec.exportPolls.has(m.id));
   await ctx.rec.shutdown();
 });
+
+/** Three meetings in index.md, and every read of it that `refuse(n)` names fails. */
+function heldIndex(t, ctx, refuse, code = 'EBUSY') {
+  const file = ctx.rec.paths.index;
+  const entry = (n) => ({ date: `2026-10-0${n}`, name: `Call ${n}`, path: `2026-10-0${n}-1030-call-${n}`, duration: '5m' });
+  const before = [1, 2, 3].reduce((text, n) => updateIndex(text, entry(n)), '');
+  store.writeFileAtomic(file, before);
+  const read = fs.readFileSync;
+  const held = { file, before, earlier: [3, 2, 1].map((n) => entry(n).path), reads: 0 };
+  held.mock = t.mock.method(fs, 'readFileSync', function (target, ...rest) {
+    if (target === file && refuse(++held.reads)) throw Object.assign(new Error(`${code}: ${file}`), { code });
+    return read.call(this, target, ...rest);
+  }).mock;
+  held.rows = () => parseIndex(read(file, 'utf8')).map((e) => e.path);
+  held.skipped = () => ctx.logs.filter((l) => l.msg.startsWith('index row skipped'));
+  return held;
+}
+
+for (const code of ['EBUSY', 'EACCES', 'EIO']) {
+  test(`an index.md that cannot be read three times (${code}) keeps every row, and the meeting is still saved`, async (t) => {
+    const ctx = setup();
+    const m = await talkedMeeting(ctx);
+    const index = heldIndex(t, ctx, () => true, code);
+    const stopped = await ctx.rec.stop();
+    assert.equal(stopped.saved, true);
+    assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+    await until(() => index.skipped().length);
+    await tick(60);
+    assert.equal(index.reads, 3);
+    index.mock.restore();
+    assert.equal(fs.readFileSync(index.file, 'utf8'), index.before, 'index.md is unchanged');
+    // One line, with no name and no path.
+    const lines = index.skipped();
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].msg, `index row skipped: read error ${code}`);
+    assert.deepEqual(Object.keys(lines[0]).filter((key) => !['level', 'msg'].includes(key) && lines[0][key] !== undefined), []);
+    // The next meeting is listed beside the earlier ones.
+    const next = await talkedMeeting(ctx);
+    await ctx.rec.stop();
+    assert.deepEqual(index.rows(), [next.id, ...index.earlier]);
+    await ctx.rec.shutdown();
+  });
+}
+
+for (const refused of [1, 2]) {
+  test(`an index.md that is busy for ${refused} read${refused > 1 ? 's' : ''} still gets the meeting's row`, async (t) => {
+    const ctx = setup();
+    const m = await talkedMeeting(ctx);
+    const index = heldIndex(t, ctx, (n) => n <= refused);
+    assert.equal((await ctx.rec.stop()).saved, true);
+    await until(() => index.rows().length === 4);
+    assert.deepEqual(index.rows(), [m.id, ...index.earlier]);
+    assert.equal(index.reads, refused + 1);
+    assert.deepEqual(index.skipped(), []);
+    await ctx.rec.shutdown();
+  });
+}
+
+test('an index.md that cannot be read for another reason is left alone at once', async (t) => {
+  const ctx = setup();
+  await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, () => true, 'EISDIR');
+  assert.equal((await ctx.rec.stop()).saved, true);
+  await tick(60);
+  assert.equal(index.reads, 1);
+  assert.deepEqual(index.rows(), index.earlier);
+  assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: read error EISDIR']);
+  await ctx.rec.shutdown();
+});
+
+test('an index.md that cannot be replaced is logged without a name or a path, and the meeting is saved', async (t) => {
+  const ctx = setup();
+  const m = await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, () => false);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === index.file) throw Object.assign(new Error(`EPERM: ${from} -> ${to}`), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  assert.equal((await ctx.rec.stop()).saved, true);
+  assert.equal(fs.readFileSync(index.file, 'utf8'), index.before);
+  const lines = ctx.logs.filter((l) => /index/.test(l.msg));
+  assert.deepEqual(lines.map((l) => l.msg), ['index row skipped: write error EPERM']);
+  assert.ok(![m.id, m.title, ctx.dataDir].some((text) => JSON.stringify(lines).includes(text)));
+  await ctx.rec.shutdown();
+});
+
+test('Stop does not wait for a busy index.md, and Quit does', async (t) => {
+  const ctx = setup({ timing: { indexReadMs: [1500] } });
+  const m = await talkedMeeting(ctx);
+  const index = heldIndex(t, ctx, (n) => n === 1);
+  assert.equal((await ctx.rec.stop()).saved, true);
+  assert.equal(index.reads, 1);
+  assert.deepEqual(index.rows(), index.earlier);
+  await ctx.rec.shutdown();
+  assert.deepEqual(index.rows(), [m.id, ...index.earlier]);
+});
+
+for (const change of ['gone', 'replaced']) {
+  test(`a meeting that is ${change} while index.md is busy gets no row`, async (t) => {
+    const ctx = setup({ timing: { indexReadMs: [1500] } });
+    const m = await talkedMeeting(ctx);
+    const index = heldIndex(t, ctx, (n) => n === 1);
+    await ctx.rec.stop();
+    const infoFile = path.join(m.dir, 'info.json');
+    const info = store.readJson(infoFile);
+    if (change === 'gone') fs.rmSync(m.dir, { recursive: true });
+    else store.writeJson(infoFile, { ...info, started_at: '2026-10-09T10:30:00.000Z' });
+    await Promise.all(ctx.rec.indexWrites);
+    assert.deepEqual(index.rows(), index.earlier);
+    assert.deepEqual(index.skipped().map((l) => l.msg), ['index row skipped: the meeting changed']);
+    await ctx.rec.shutdown();
+  });
+}
 
 test('a sleep during a recording is written down, and clip times leave it out (REC-71, REC-155)', async () => {
   const ctx = setup();
@@ -4310,6 +4987,241 @@ test('PATCH 404 retains the original ID and cannot create a replacement on the n
   assert.ok(store.readJson(ctx.file).page_pending);
 });
 
+/** A finished call with speech, a pause, a summary and a coach's take. hold: file names another program has open. */
+function heldPageCall(t, { hold = [], timing, ...options } = {}) {
+  const sent = [];
+  const settings = {
+    timing: { pageRetryMs: 40, pageResumeGapMs: 0, ...timing },
+    fetchImpl: async (url, init) => {
+      if (url.includes('/artifact')) sent.push({ method: init.method, url, html: JSON.parse(init.body || '{}').content || '' });
+      return Response.json({ id: 'one' });
+    },
+  };
+  const ctx = consoleCall(t, { ...settings, ...options });
+  const t0 = Date.parse('2026-10-30T10:30:00Z');
+  const line = (src, text, from, to) => ({ t: 'transcript', ts: t0 + to * 1000, src, text, start: t0 + from * 1000, end: t0 + to * 1000 });
+  const files = {
+    'events.jsonl': [
+      { t: 'started', ts: t0, started_at: '2026-10-30T10:30:00Z' },
+      line('me', 'We agreed to ship on Friday.', 1, 8),
+      { t: 'paused', ts: t0 + 20_000 },
+      { t: 'resumed', ts: t0 + 40_000 },
+      line('them', 'Friday works for everyone here.', 45, 55),
+    ].map((e) => `${JSON.stringify(e)}\n`).join(''),
+    'summary.md': '## Overview\nThe release plan is set.\n',
+    'coach.json': JSON.stringify({ status: 'ready', review: { headline: 'A clear conversation.' } }),
+  };
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(ctx.dir, name), text);
+  const read = () => store.readJson(ctx.file);
+  store.writeJson(ctx.file, { ...read(), status: 'complete', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } });
+  const held = new Set(hold);
+  const realRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'string' && path.dirname(file) === ctx.dir && held.has(path.basename(file))) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${file}'`), { code: 'EBUSY', path: file }); // as Node says it
+    return realRead(file, ...args);
+  });
+  const heldLines = () => ctx.logs.filter((l) => /could not be read/.test(l.msg));
+  const update = (rec = ctx.rec) => rec.pages.update(ctx.id, { immediate: true });
+  const settled = () => until(() => !read().page_pending && !ctx.rec.pages.hasWork(ctx.id), 2000, 'the page');
+  return { ...ctx, settings, files, held, sent, read, update, settled, heldLines };
+}
+
+const PAGE_PARTS = { 'events.jsonl': /We agreed to ship on Friday[^]*Paused once, for 20s|Paused once, for 20s[^]*We agreed to ship on Friday/, 'summary.md': /The release plan is set\./, 'coach.json': /A clear conversation\./ };
+function assertWholePage(html) {
+  for (const [name, part] of Object.entries(PAGE_PARTS)) assert.match(html, part, `the page has what ${name} says`);
+  assert.doesNotMatch(html, /No speech was transcribed/);
+}
+
+test('a page updated while the transcript is held never says nobody spoke, and does not stay that way', async t => {
+  const ctx = heldPageCall(t);
+  const coach = path.join(ctx.dir, 'coach.json');
+  fs.unlinkSync(coach);
+  await ctx.update();
+  assert.equal(ctx.sent.length, 1);
+  // The coach's take is the last step this page goes through.
+  fs.writeFileSync(coach, ctx.files['coach.json']);
+  ctx.held.add('events.jsonl');
+  await ctx.update();
+  ctx.held.clear();
+  await ctx.settled();
+  await ctx.update();
+  assertWholePage(ctx.sent.at(-1).html);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'PATCH']);
+  assert.equal(ctx.read().page_step, 'ready:ready:ready');
+});
+
+for (const name of ['events.jsonl', 'summary.md', 'summary.json', 'coach.json']) {
+  test(`a first page waits for ${name} while another program holds it, and is created once`, async t => {
+    const ctx = heldPageCall(t, { hold: [name] });
+    const failed = name === 'summary.json';
+    if (failed) {
+      // Only a summary that is not in summary.md yet takes its state from this file.
+      fs.unlinkSync(path.join(ctx.dir, 'summary.md'));
+      store.writeJson(path.join(ctx.dir, name), { status: 'failed', reason: 'error' });
+    }
+    const reply = await ctx.update();
+    assert.deepEqual([reply.ok, reply.status, reply.message], [false, 'busy', 'Processing…']);
+    assert.equal(ctx.sent.length, 0);
+    const { page_pending: pending } = ctx.read();
+    assert.equal(pending.status, 'busy');
+    assert.ok(!pending.post_in_flight);
+    assert.equal(ctx.read().page_step, undefined);
+    await tick(100);
+    assert.equal(ctx.sent.length, 0, 'still held');
+    ctx.held.clear();
+    await ctx.settled();
+    await tick(60);
+    assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+    assert.equal(ctx.read().page_step, failed ? 'ready:failed:ready' : 'ready:ready:ready');
+    if (!failed) assertWholePage(ctx.sent[0].html);
+  });
+
+  test(`a page without ${name} is published as before`, async t => {
+    const ctx = heldPageCall(t);
+    fs.rmSync(path.join(ctx.dir, name), { force: true });
+    assert.ok((await ctx.update()).ok);
+    assert.equal(ctx.sent.length, 1);
+    if (PAGE_PARTS[name]) assert.doesNotMatch(ctx.sent[0].html, PAGE_PARTS[name]);
+    assert.ok(!ctx.read().page_pending);
+  });
+}
+
+for (const name of ['events.jsonl', 'summary.md', 'summary.json', 'coach.json']) {
+  test(`a page that waits for ${name} says so in the log once, with the error's code and never the call's title or path`, async t => {
+    const ctx = heldPageCall(t);
+    const line = { level: 'warn', msg: "A shared page was not sent: one of the call's files could not be read", file: name, code: 'EBUSY' };
+    for (const lines of [[line], [line, line]]) {
+      ctx.held.add(name);
+      store.writeJson(ctx.file, { ...ctx.read(), page_step: 'processing' });
+      await ctx.update();
+      await until(() => ctx.rec.pages.jobs.get(ctx.id)?.attempts >= 3, 2000, 'three tries');
+      assert.deepEqual(ctx.heldLines(), lines, 'one line for each wait, not for each try');
+      ctx.held.clear();
+      await ctx.settled();
+    }
+    assert.doesNotMatch(JSON.stringify(ctx.heldLines()), /weekly/i);
+    assert.ok(!JSON.stringify(ctx.heldLines()).includes(ctx.dataDir));
+  });
+}
+
+test('a page that waits for a held file is sent at the next launch', async t => {
+  const ctx = heldPageCall(t, { hold: ['events.jsonl'] });
+  await ctx.update();
+  await ctx.rec.shutdown();
+  assert.equal(ctx.sent.length, 0);
+  assert.equal(ctx.read().page_pending.status, 'busy');
+  const next = setup({ dataDir: ctx.dataDir, ...ctx.settings });
+  t.after(() => next.rec.shutdown());
+  next.rec.resumeExportPolls();
+  await tick(80);
+  assert.equal(ctx.sent.length, 0, 'still held');
+  ctx.held.clear();
+  await until(() => !ctx.read().page_pending, 2000, 'the page');
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+  assertWholePage(ctx.sent[0].html);
+});
+
+test('a page taken down while its update waits for a held file stays down, and a refused Copy link is not replayed', async t => {
+  const ctx = heldPageCall(t);
+  await ctx.update();
+  const coach = path.join(ctx.dir, 'coach.json');
+  store.writeJson(coach, { status: 'failed', reason: 'error' });
+  ctx.held.add('events.jsonl');
+  assert.equal((await ctx.update()).status, 'busy');
+  assert.equal(ctx.read().shared_page.id, 'one', 'the page online stays');
+  assert.ok((await ctx.rec.unsharePage({ meeting: ctx.id })).ok);
+  const share = () => ctx.rec.share({ meeting: ctx.id, what: 'page' });
+  for (const clicks of [1, 2]) {
+    const refused = await share();
+    assert.deepEqual([refused.ok, refused.message], [false, 'Could not copy the link. Try again later.']);
+    assert.equal(ctx.heldLines().length, 1 + clicks, 'one line for the wait, and one for each click');
+  }
+  ctx.held.clear();
+  await tick(150);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'DELETE']);
+  assert.ok(ctx.read().page_removed);
+  assert.ok(!ctx.read().page_pending && !ctx.rec.pages.hasWork(ctx.id));
+  assert.equal((await share()).page.restored, true);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'DELETE', 'POST']);
+});
+
+test('Copy link after a lost reply sends nothing while a file is held, and one page once it is free', async t => {
+  const ctx = heldPageCall(t, { hold: ['summary.md'] });
+  const pending = { status: 'uncertain', post_id: 'lost' };
+  store.writeJson(ctx.file, { ...ctx.read(), page_pending: pending });
+  const copy = () => ctx.rec.copyCallPage(ctx.id, ctx.rec.pages.copyOffer(ctx.id));
+  const refused = await copy();
+  assert.deepEqual([refused.ok, refused.message], [false, 'Could not copy the link. Try again later.']);
+  assert.deepEqual(ctx.read().page_pending, pending);
+  ctx.held.clear();
+  await tick(100);
+  assert.equal(ctx.sent.length, 0);
+  assert.ok((await copy()).ok);
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+});
+
+test('a page that waits for a held file is never sent from another account', async t => {
+  const ctx = heldPageCall(t, { hold: ['events.jsonl'] });
+  await ctx.update();
+  const mine = ctx.auth.pageOwner;
+  ctx.auth.pageOwner = () => 'owner-b';
+  ctx.held.clear();
+  await until(() => ctx.rec.pages.jobs.get(ctx.id)?.waitingForOwner, 2000, 'the other account');
+  await tick(60);
+  assert.equal(ctx.sent.length, 0);
+  ctx.auth.pageOwner = mine;
+  ctx.rec.pages.signedIn();
+  await ctx.settled();
+  assert.deepEqual(ctx.sent.map((r) => r.method), ['POST']);
+  assertWholePage(ctx.sent[0].html);
+});
+
+test('tries for a held file space out, to one a minute at most', async t => {
+  const ctx = heldPageCall(t, { hold: ['events.jsonl'], timing: { pageRetryMs: 15_000 } });
+  const waits = [];
+  for (let i = 0; i < 4; i++) {
+    const asked = Date.now();
+    await ctx.update();
+    waits.push(Math.round((ctx.read().page_pending.retryAt - asked) / 1000));
+    const job = ctx.rec.pages.jobs.get(ctx.id);
+    clearTimeout(job.timer);
+    job.retryAt = 0;
+    store.writeJson(ctx.file, { ...ctx.read(), page_pending: { status: 'busy' } });
+  }
+  assert.deepEqual(waits, [15, 30, 60, 60]);
+  assert.equal(ctx.sent.length, 0);
+});
+
+for (const coach of ['with a coach\'s take', 'without a coach\'s take']) {
+  test(`Rename with the same title sends a page that is wrong again, at the same link (${coach})`, async t => {
+    const ctx = heldPageCall(t);
+    const events = path.join(ctx.dir, 'events.jsonl');
+    const taken = coach.startsWith('with a ');
+    if (!taken) fs.unlinkSync(path.join(ctx.dir, 'coach.json'));
+    // A wrong page as an earlier version left it: complete by its step, with none of the speech.
+    fs.unlinkSync(events);
+    await ctx.update();
+    assert.doesNotMatch(ctx.sent[0].html, PAGE_PARTS['events.jsonl']);
+    // Only a page without the coach's take says so in words.
+    assert.equal(/No speech was transcribed in this call\./.test(ctx.sent[0].html), !taken);
+    fs.writeFileSync(events, ctx.files['events.jsonl']);
+    const { shared_page: page, title } = ctx.read();
+    await ctx.update();
+    assert.equal(ctx.sent.length, 1, 'an ordinary update leaves it');
+    assert.equal(ctx.rec.renameCall(ctx.id, title).ok, true);
+    await until(() => ctx.sent.length === 2, 2000, 'the page again');
+    await ctx.settled();
+    assert.equal(ctx.sent[1].method, 'PATCH');
+    assert.ok(ctx.sent[1].url.endsWith('/artifact/' + page.id));
+    if (taken) assertWholePage(ctx.sent[1].html);
+    else {
+      assert.match(ctx.sent[1].html, PAGE_PARTS['events.jsonl']);
+      assert.doesNotMatch(ctx.sent[1].html, /No speech was transcribed/);
+    }
+    assert.deepEqual([ctx.sent.length, ctx.read().title, ctx.read().shared_page.url], [2, title, page.url]);
+  });
+}
+
 test('uncertain POST holds timeouts, malformed success and unexplained 503', async t => {
   for (const reply of [
     async () => { throw new Error('timeout'); },
@@ -4766,7 +5678,7 @@ function pageRoutes(recorder, auth, copied) {
   const context = vm.createContext({
     recorder, auth, P, process: { env: {} }, setup: {}, activeKeys: {}, IS_MAC: false, askGeneration: 0,
     analytics: { identify: noop, remember: () => ({}) }, clipboard: { writeText: value => copied.push(value) },
-    flash: noop, askSignIn: noop, notify: noop, accelText: noop, setPill: noop, track: noop, dropHeldCall: noop,
+    flash: noop, askSignIn: noop, notify: noop, accelText: noop, setPill: noop, track: noop, dropHeldCall: noop, dropWaitingStart: noop,
     showControls: noop, showSetup: noop, log: noop, refreshTray: noop, settingsChanged: noop,
     connectAfterSignIn: noop, setUserProperties: noop,
   });

@@ -274,6 +274,83 @@ test('a call recorded into a file: its process is kept after Stop, gets a fresh 
   await ctx.rec.shutdown();
 });
 
+test('a delivered recording is done at once while its event and summary link wait for held files', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady({ durationSeconds: 61 });
+  await until(() => relays(c).length === 1);
+  let on = true;
+  const targets = ['events.jsonl', 'summary.md'].map((name) => path.join(m.dir, name));
+  for (const [name, at] of [['openSync', 0], ['appendFileSync', 0], ['renameSync', 1]]) {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      if (on && targets.includes(args[at])) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return real(...args);
+    });
+  }
+  const url = 'https://console.videodb.io/player?url=file-1';
+  const links = () => fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8').split(url).length - 1;
+  const exported = () => eventsIn(m.dir).filter((e) => e.t === 'exported').length;
+  c.delivered();
+  c.delivered();
+  await until(() => infoOf(m.dir).export.status === 'ready' && !ctx.rec.delivery.job(infoOf(m.dir).capture_session_id), 1000, 'the job to end');
+  await until(() => !ctx.rec.notReady().length && did(c, 'shutdown'), 1000, 'nothing left to wait for');
+  assert.deepEqual([exported(), links()], [0, 0], 'the files are still held');
+  assert.equal(ctx.ui.flashes.filter((f) => f?.text === 'Pricing call is ready').length, 1);
+  on = false;
+  await until(() => exported() && links(), 2500, 'the event and the link');
+  await tick(50);
+  assert.deepEqual([exported(), links()], [1, 1]);
+  assert.equal(ctx.notes.filter((n) => /ready to play/.test(n.body)).length, 1);
+  assert.ok(!ctx.logs.some((entry) => entry.msg === 'a file of the recording could not be written'));
+});
+
+test('a second recording starts at once while the first call\'s files are held and its writing waits', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady({ durationSeconds: 300 });
+  await until(() => !ctx.rec.delivery.finishing());
+  // Another program keeps everything in the first call's folder.
+  const held = (file) => typeof file === 'string' && file.startsWith(m.dir + path.sep);
+  let on = true;
+  for (const name of ['readFileSync', 'renameSync', 'unlinkSync']) {
+    const real = fs[name];
+    t.mock.method(fs, name, (file, ...args) => {
+      if (on && held(file)) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return real(file, ...args);
+    });
+  }
+  const writing = ctx.rec.summarizeMeeting(m.id).catch(() => null);
+  await tick(5);
+  const began = performance.now();
+  assert.deepEqual(ctx.rec.start({ title: 'Pricing call' }), { ok: true, status: 'starting' }, 'the same title in the same minute too');
+  assert.ok(performance.now() - began < 100, 'the start is not held up');
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.status, 'recording');
+  assert.notEqual(ctx.rec.m.dir, m.dir);
+  assert.ok(!ctx.logs.some((entry) => entry.msg === 'start refused'));
+  on = false;
+  await writing;
+  assert.equal(ctx.rec.status, 'recording');
+});
+
+test('a start that is refused says why in the log, without a title', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  const why = () => ctx.logs.filter((entry) => entry.msg === 'start refused').map(({ level, msg, ...rest }) => rest);
+  assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
+  c.fileReady({ durationSeconds: 300 });
+  await until(() => !ctx.rec.delivery.finishing());
+  assert.equal(ctx.rec.start({ title: 'Next' }).ok, true);
+  assert.equal(ctx.rec.start({ title: 'Twice' }).status, 'starting');
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.start({ title: 'Again' }).status, 'recording');
+  assert.deepEqual(why(), [{ why: 'closing the last recording file' }, { why: 'starting' }, { why: 'recording' }]);
+});
+
 test('the next recording waits while the file is being closed, then starts: the kept process makes way and the new one goes on sending [FILE-21]', async () => {
   const ctx = setup();
   const { m, c } = await recordAndStop(ctx);
@@ -303,6 +380,217 @@ test('the next recording waits while the file is being closed, then starts: the 
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the first recording, delivered during the second call');
   assert.ok(!did(next, 'shutdown'), 'the process that records is never ended for it');
   await ctx.rec.shutdown();
+});
+
+/**
+ * Watches every state the recorder announces: whenever a start is offered it is accepted, and whenever it is accepted it is
+ * offered. bad: the moments that was not so.
+ */
+function watchOffers(t, ctx) {
+  let last = ctx.rec.snapshot();
+  ctx.rec.d.ui.state = (snap) => { last = snap; };
+  const offered = () => last.status === 'idle' && !last.closing;
+  const accepted = () => !ctx.rec.m && !ctx.rec.startPromise && !ctx.rec.stopPromise && !ctx.rec.delivery.finishing();
+  const bad = [];
+  const timer = setInterval(() => {
+    if (offered() !== accepted()) bad.push({ offered: offered(), accepted: accepted(), job: ctx.rec.delivery.summary() });
+  }, 1);
+  t.after(() => clearInterval(timer));
+  return { offered, accepted, bad };
+}
+
+test('a start is offered exactly when it is accepted, while the file is closed as usual', async (t) => {
+  const ctx = setup();
+  const seen = watchOffers(t, ctx);
+  const { c } = await recordAndStop(ctx);
+  await tick(30);
+  assert.equal(ctx.rec.status, 'idle', 'the recorder has saved the call');
+  assert.equal(seen.offered(), false, 'and still says no start is possible');
+  assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
+  c.fileReady();
+  assert.equal(seen.offered(), true, 'said at once, not at the next look');
+  assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+  await ctx.rec.startPromise;
+  await tick(20);
+  assert.deepEqual(seen.bad, []);
+  await ctx.rec.shutdown();
+});
+
+for (const [what, change] of [
+  ['the capture program ends while it closes the file', (c) => { c.dead = true; c.emit('shutdown'); }],
+  ['the capture program never closes the file', () => {}],
+]) {
+  test(`a start is offered again exactly when it is accepted: ${what}`, async (t) => {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const seen = watchOffers(t, ctx);
+    const { m, c } = await recordAndStop(ctx);
+    assert.equal(seen.offered(), false);
+    change(c, ctx);
+    await until(seen.offered, 2000, 'a start to be offered');
+    assert.equal(infoOf(m.dir).export.status, 'pending', 'the recording is not given up');
+    ctx.account.signedIn = true;
+    assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+    await ctx.rec.startPromise;
+    await tick(20);
+    assert.equal(ctx.rec.status, 'recording');
+    assert.notEqual(ctx.rec.m.dir, m.dir);
+    assert.deepEqual(seen.bad, []);
+    await ctx.rec.shutdown();
+  });
+}
+
+for (const [what, change] of [
+  ['the capture program answers but cannot list its files', (c) => { const list = c.listFiles.bind(c); c.listFiles = () => { throw new Error('busy'); }; return () => { c.listFiles = list; }; }],
+  ['the person is signed out and the file is not listed', (c, ctx) => { const files = FakeCaptureClient.files.splice(0); ctx.account.signedIn = false; return () => { FakeCaptureClient.files.push(...files); }; }],
+]) {
+  test(`a new recording waits past the time limit while nobody can say the file is closed: ${what}`, async () => {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const { c } = await recordAndStop(ctx);
+    const undo = change(c, ctx);
+    assert.equal(ctx.rec.start({ title: 'Too soon' }).message, 'The last recording is still being saved. Try again in a few seconds.');
+    await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
+    await tick(100);
+    assert.equal(ctx.rec.snapshot().closing, false, 'the bar and the menus no longer say Saving');
+    assert.deepEqual(ctx.rec.start({ title: 'Too soon' }), { ok: false, status: 'stopping', message: 'The last recording is still saving. To record now, quit and reopen Call.md. That may cut it short.' });
+    assert.ok(!did(c, 'shutdown'), 'the capture program goes on closing it');
+    undo();
+    ctx.account.signedIn = true;
+    await until(() => ctx.rec.startable(), 2000, 'the list to be read');
+    assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+    await ctx.rec.startPromise;
+    await ctx.rec.shutdown();
+  });
+
+  test(`past the time limit the answers differ: a new recording is refused, and a restart goes ahead: ${what}`, async () => {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const { m, c } = await recordAndStop(ctx);
+    change(c, ctx);
+    assert.equal(ctx.rec.delivery.finishing(), true, 'within the limit a restart waits too');
+    await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
+    assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
+    assert.ok(!did(c, 'shutdown'));
+    let gone = false;
+    ctx.rec.shutdown().then(() => { gone = true; });
+    await until(() => gone, 1000, 'Call.md to close without waiting for the file');
+    assert.ok(did(c, 'shutdown'));
+    assert.equal(infoOf(m.dir).export.status, 'pending', 'the next launch takes the file up');
+  });
+
+  test(`the same wait ends when the capture program closes the file or ends: ${what}`, async () => {
+    for (const how of ['closed', 'ended']) {
+      const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+      const { c } = await recordAndStop(ctx);
+      const { recordingId } = FakeCaptureClient.files[0];
+      change(c, ctx);
+      await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
+      assert.equal(ctx.rec.startable(), false);
+      let told = 0;
+      ctx.rec.d.ui.state = () => { told += 1; };
+      if (how === 'closed') c.binaryManager.emit('local-recording-ready', { recordingId, sessionId: 'cap-1', durationSeconds: 60 });
+      else c.crash();
+      await until(() => ctx.rec.startable(), 1000, 'a start to be accepted');
+      assert.ok(told > 0, 'and what waits for it hears so');
+      await ctx.rec.shutdown();
+    }
+  });
+}
+
+test('signed out past the time limit, and the person signs in: the list is read at once, not at the next look', async () => {
+  const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+  const { c } = await recordAndStop(ctx);
+  const files = FakeCaptureClient.files.splice(0);
+  ctx.account.signedIn = false;
+  await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
+  ctx.rec.delivery.t.lookEveryMs = 60_000;
+  await tick(100); // the looks already set are over
+  FakeCaptureClient.files.push(...files);
+  ctx.account.signedIn = true;
+  await tick(100);
+  assert.equal(ctx.rec.startable(), false, 'no look by itself');
+  const looks = () => c.calls.filter((x) => x[0] === 'command' && x[1] === 'listLocalRecordings').length;
+  const before = looks();
+  ctx.rec.signedIn();
+  await until(() => ctx.rec.startable(), 500, 'the list to be read');
+  await tick(100);
+  assert.equal(looks(), before + 1, 'once');
+  assert.ok(!did(c, 'shutdown'));
+  await ctx.rec.shutdown();
+});
+
+test('a file closed after its time was up is still delivered, with and without a new recording', async () => {
+  for (const next of [false, true]) {
+    const ctx = setup({ deliveryTiming: { finishWaitMs: 80 } });
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => !ctx.rec.delivery.finishing(), 2000, 'the wait to run out');
+    if (next) {
+      assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+      await ctx.rec.startPromise;
+      assert.ok(did(c, 'shutdown'), 'the old process is asked to end first');
+    } else c.fileReady({ durationSeconds: 300 });
+    const sender = next ? client() : c;
+    await until(() => relays(sender).length === 1, 2000, 'a token for the late file');
+    if (next) await until(() => ctx.rec.delivery.job('cap-1').partial, 1000, 'a look at the file');
+    sender.delivered({ sessionId: 'cap-1', videoId: 'm-late' });
+    await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the late recording');
+    assert.equal(infoOf(m.dir).export.video_id, 'm-late');
+    if (next) assert.equal(infoOf(m.dir).export.partial, 'salvaged', 'marked: its end may be missing');
+    await ctx.rec.shutdown();
+  }
+});
+
+test('a file still being closed when its time was up and Call.md restarted: the next launch delivers it, marked', async () => {
+  const first = setup({ deliveryTiming: { finishWaitMs: 80 } });
+  const { m, c } = await recordAndStop(first);
+  await until(() => !first.rec.delivery.finishing(), 2000, 'the wait to run out');
+  await first.rec.shutdown();
+  assert.ok(did(c, 'shutdown'));
+  assert.equal(infoOf(m.dir).export.status, 'pending', 'nothing is given up');
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  again.rec.resumeExportPolls();
+  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'a token for the late file');
+  client().delivered({ sessionId: 'cap-1', videoId: 'm-late' });
+  await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the late recording');
+  assert.deepEqual([infoOf(m.dir).export.video_id, infoOf(m.dir).export.partial], ['m-late', 'salvaged']);
+  await again.rec.shutdown();
+});
+
+test('a file whose capture process was ended while closing it, and which the next one reports as failed with no length: said so, and nothing on disk is deleted', async () => {
+  const ctx = setup({ deliveryTiming: { finishWaitMs: 80 } });
+  const { m, c } = await recordAndStop(ctx);
+  const before = fs.readdirSync(m.dir).filter((name) => !/^\.page-.*\.lock$/.test(name)); // not the page's locks: they come and go
+  await until(() => !ctx.rec.delivery.finishing(), 2000, 'the wait to run out');
+  assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
+  Object.assign(FakeCaptureClient.files[0], { stage: 'failed', durationSeconds: null });
+  await ctx.rec.startPromise;
+  await until(() => infoOf(m.dir).export.status === 'failed', 2000, 'the failure');
+  assert.equal(infoOf(m.dir).export.reason, 'file_failed');
+  assert.ok(did(c, 'shutdown'));
+  assert.deepEqual(before.filter((name) => !fs.existsSync(path.join(m.dir, name))), []);
+  const commands = FakeCaptureClient.instances.flatMap((x) => x.calls.filter((call) => call[0] === 'command').map((call) => call[1]));
+  assert.deepEqual([...new Set(commands)].filter((name) => !['listLocalRecordings', 'relayRecording', 'getWindows'].includes(name)), [], 'the capture program is told to delete nothing');
+  await ctx.rec.shutdown();
+});
+
+test('a relaunch that finds a file still open: a start is offered exactly when it is accepted', async (t) => {
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  c.fileReady();
+  await until(() => relays(c).length === 1);
+  await first.rec.shutdown();
+  // The new capture process says the file is still being closed.
+  Object.defineProperty(FakeCaptureClient.files[0], 'owner', { get: () => client(), configurable: true });
+  FakeCaptureClient.files[0].stage = 'finalizing';
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  const seen = watchOffers(t, again);
+  again.rec.resumeExportPolls();
+  await until(() => again.rec.delivery.finishing(), 2000, 'the file to be seen open');
+  assert.equal(seen.offered(), false);
+  client().fileReady({ sessionId: 'cap-1' });
+  await until(seen.offered, 1000, 'the list to say that no other file is open');
+  await tick(20);
+  assert.deepEqual(seen.bad, []);
+  assert.equal(infoOf(m.dir).export.status, 'pending');
+  await again.rec.shutdown();
 });
 
 test('Call.md was closed before the file was delivered: the next launch starts a capture process only to send it [FILE-22]', async () => {
@@ -371,6 +659,95 @@ test('signed out at the next launch: no capture process is started, and the file
   await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender after signing in');
   await again.rec.shutdown();
 });
+
+for (const later of ['in the same session', 'in the same session, with its video reported before that', 'at the next launch', 'at the next launch, after a last try at Quit', 'with another call in its folder']) {
+  test(`a call whose event log stays held through Stop: the capture stops, Stop is short, and the rest follows ${later}`, async (t) => {
+    const atQuit = later.endsWith('Quit');
+    const reported = later.endsWith('before that');
+    const first = setup({ timing: { eventRetryMs: atQuit ? 60_000 : 20 } }); // Stop's own waits are the real ones
+    t.after(() => first.rec.shutdown());
+    first.rec.start({ title: 'Held log' });
+    await first.rec.startPromise;
+    await tick(30);
+    const m = first.rec.m;
+    const c = client();
+    const append = fs.appendFileSync;
+    const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
+      if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return append(file, ...rest);
+    });
+    await first.rec.setMuted('me', true);
+    await tick(1100);
+    const began = performance.now();
+    const stop = await first.rec.stop('user');
+    const took = performance.now() - began;
+    assert.equal(stop.saved, false);
+    assert.equal(first.rec.status, 'idle');
+    assert.deepEqual(c.capturing(), { mic: false, system_audio: false });
+    assert.ok(did(c, 'stop'), 'the capture was told to stop');
+    assert.equal(FakeCaptureClient.files[0].stage, 'finalizing', 'and is closing its file');
+    assert.ok(took < 3000, `Stop took ${Math.round(took)} ms, of which at most 1500 for the log`);
+    c.fileReady({ durationSeconds: 600 });
+    await tick(150);
+    assert.equal(infoOf(m.dir).status, 'recording', 'not finished while the log is held');
+    if (reported) {
+      const before = Object.fromEntries(fs.readdirSync(m.dir).map((name) => [name, fs.readFileSync(path.join(m.dir, name), 'utf8')]));
+      for (let i = 0; i < 2; i++) c.delivered({ sessionId: 'cap-1', videoId: 'm-held' });
+      await tick(150);
+      assert.deepEqual(Object.fromEntries(fs.readdirSync(m.dir).map((name) => [name, fs.readFileSync(path.join(m.dir, name), 'utf8')])), before, 'nothing is written yet');
+      assert.ok(first.rec.delivery.job('cap-1'), 'and the video is not forgotten');
+    }
+    let rec = first.rec;
+    let sender = c;
+    if (later.startsWith('at the next launch')) {
+      if (atQuit) held.mock.restore();
+      const tries = held.mock.callCount();
+      const closing = performance.now();
+      await first.rec.shutdown();
+      assert.ok(performance.now() - closing < 1000, 'Quit is not held up');
+      if (!atQuit) assert.ok(held.mock.callCount() > tries, 'one more try');
+      held.mock.restore();
+      const kept = eventsIn(m.dir).filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t);
+      assert.deepEqual(kept, atQuit ? ['muted', 'ended'] : []);
+      assert.equal(infoOf(m.dir).status, 'recording', 'the next launch finishes it');
+      rec = setup({ dataDir: first.dataDir, keepCapture: true }).rec;
+      t.after(() => rec.shutdown());
+      assert.deepEqual(rec.resumeExportPolls(), [m.id]);
+      await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+      sender = client();
+      if (atQuit) assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
+    } else if (later === 'with another call in its folder') {
+      fs.renameSync(m.dir, `${m.dir}-moved`);
+      fs.mkdirSync(m.dir);
+      const other = JSON.stringify({ meeting_id: m.id, title: 'Another', status: 'recording', started_at: new Date().toISOString(), capture_session_id: 'cap-other' });
+      fs.writeFileSync(path.join(m.dir, 'info.json'), other);
+      held.mock.restore();
+      await tick(100);
+      assert.deepEqual(fs.readdirSync(m.dir), ['info.json']);
+      assert.equal(fs.readFileSync(path.join(m.dir, 'info.json'), 'utf8'), other);
+      return;
+    } else if (reported) {
+      held.mock.restore();
+      await until(() => infoOf(m.dir).export?.status === 'ready' && !first.rec.delivery.job('cap-1'), 3000, 'the recording');
+      assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
+    } else {
+      held.mock.restore();
+      await until(() => relays(c).length === 1, 2000, 'the token for the file');
+      const events = eventsIn(m.dir);
+      assert.deepEqual(events.filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t), ['muted', 'ended'], 'with the mark, once');
+      assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
+      assert.equal(first.notes.filter((n) => /closed while recording/.test(n.body)).length, 0);
+    }
+    assert.equal(infoOf(m.dir).status, reported ? 'complete' : 'processing');
+    for (const file of ['transcript.md', 'metrics.md', 'summary.md']) assert.ok(fs.existsSync(path.join(m.dir, file)), file);
+    if (!reported) sender.delivered({ sessionId: 'cap-1', videoId: 'm-held' });
+    await until(() => infoOf(m.dir).export.status === 'ready', 2000, 'the recording');
+    assert.equal(infoOf(m.dir).export.video_id, 'm-held');
+    await tick(50);
+    const order = eventsIn(m.dir).map((e) => e.t).filter((kind) => ['muted', 'ended', 'exported'].includes(kind));
+    assert.deepEqual(order, [...(later === 'at the next launch' ? [] : ['muted']), 'ended', 'exported'], 'the recording comes last, each once');
+  });
+}
 
 test('Call.md itself closed mid-call: the meeting is recovered, waits for its file instead of a mix, and says the recording stopped early [FILE-24]', async () => {
   const first = setup();
@@ -468,16 +845,16 @@ function quitMenu(recorder, updateReady = false) {
   const signals = main.slice(main.indexOf('  const onSignal ='), main.indexOf("  process.on('uncaughtException'"));
   const system = main.match(/^  powerMonitor.on\('shutdown'[^]*?^  }\);/m)[0];
   const powerMonitor = new EventEmitter();
-  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
+  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'startComing', 'heldReasons', 'updateHeld', 'installerHeld', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
   const menu = require('node:vm').runInNewContext([quit, routes, busy, ...gates, beforeQuit, signals, system, `({
     quitWaiting: () => Boolean(quitPending), restartForUpdate, updateView, requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, cancelFailedQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
   })`].join('\n'), {
     recorder, Q, questions, auth, NAME: 'Call.md', path, DATA: recorder.d.dataDir,
-    process, app, powerMonitor, BUSY_WORDS: {}, queueMicrotask,
+    process, app, powerMonitor, BUSY_WORDS: {}, QUIT_ASKS: '', queueMicrotask,
     store: { writeJson() {} }, log() {}, notify: (notice) => notices.push(notice),
     appWindow: { open: (_, { row }) => rows.push(row), post() {} }, settingsOpen: () => false,
     updater: updateReady ? { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) } : null,
-    updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
+    waitingStart: null, waitingCall: null, counting: false, countedUntil: 0, heldError: null, updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
     setPill: (slot, card) => questions.set(slot, card), report: assert.fail,
     setWidgetVisible: (visible) => events.push(visible ? 'shown' : 'hidden'),
     ask: async (kind, { card }) => { events.push(kind); questions.set(kind, card); },
@@ -852,7 +1229,7 @@ for (const failWrite of [false, true]) {
   });
 }
 
-test('Quit, installer, restart, sign-out and update agree across old pending phases without a poll', async (t) => {
+test('Quit, the plugin, restart and sign-out agree across old pending phases without a poll; an export never holds the installer', async (t) => {
   const ctx = setup({ signedIn: false });
   const { rec } = ctx;
   t.after(() => rec.shutdown());
@@ -869,7 +1246,7 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
   const linking = add(36, { status: 'ready', video_id: 'waiting-for-links' });
   ids.push(linking);
   const menu = quitMenu(rec);
-  assert.ok(menu.post({ when_idle: true, installer: true }).ok);
+  assert.ok(menu.post({ when_idle: true }).ok);
   rec.resumeExportPolls();
   assert.deepEqual(rec.notReady(), ids);
   menu.timers.shift()();
@@ -881,7 +1258,10 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
     assert.equal(menu.updatesBusy(), true);
     assert.equal(menu.signOut().ok, false);
     menu.restartApp();
-    assert.equal(menu.post({ when_idle: true, installer: true }).busy, true);
+    assert.equal(menu.post({ when_idle: true }).busy, true);
+    assert.equal(menu.status().update_held, false);
+    assert.equal(menu.post({ when_idle: true, installer: true }).ok, true);
+    menu.timers.length = 0; // only the answer counts here
     rec.exportFailed(id, 'timeout');
     if (id === linking) {
       assert.deepEqual(rec.notReady(), [linking]);
@@ -891,6 +1271,7 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
   assert.deepEqual(rec.notReady(), []);
   menu.auth.pending = true;
   assert.ok(menu.post({ when_idle: true }).busy);
+  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
   menu.auth.pending = false;
   assert.ok(menu.post({ when_idle: true, installer: true }).ok);
   menu.timers.shift()();
@@ -974,7 +1355,8 @@ test('an eight-day-old server check resumes after sign-in and a failed read with
   rec.resumeExportPolls();
   await until(() => rec.processingAuth.has(m.id));
   await menu.quit();
-  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  assert.ok(menu.post({ when_idle: true }).busy);
+  assert.ok(menu.post({ when_idle: true, installer: true }).ok, 'it goes on at the next launch');
   state.fail.getCaptureSession = [new Error('offline')];
   state.exported = true;
   account.signedIn = true;
@@ -1325,7 +1707,8 @@ test('Quit waits for the durable ready page step, not later summary or coach upd
   assert.equal(infoOf(m.dir).page_step, 'uploading');
   assert.deepEqual(menu.events, ['hidden']);
   assert.deepEqual(ctx.rec.notReady(), [m.id]);
-  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  assert.ok(menu.post({ when_idle: true }).busy);
+  assert.ok(menu.post({ when_idle: true, installer: true }).ok, 'it goes on at the next launch');
   ctx.rec.summaryJobs.set(m.id, Promise.resolve());
   ctx.rec.reviewJobs.set(m.id, Promise.resolve());
   ctx.rec.rerenderReview(m.id);
@@ -2251,6 +2634,32 @@ test('Quit keeps waiting after a transient page read error during backoff', asyn
   assert.equal(menu.notices.length, 1);
   assert.match(infoOf(m.dir).page_step, /^ready:/);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
+});
+
+test('Quit waits for a page held back by another program, then closes with the whole page sent', async t => {
+  const ctx = pageCall(t);
+  ctx.rec.pages.retry = 50;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading' && !ctx.rec.pages.hasWork(m.id));
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  const read = fs.readFileSync;
+  let held = true;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (held && file === path.join(m.dir, 'events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  c.fileReady();
+  c.delivered();
+  await until(() => infoOf(m.dir).page_pending?.status === 'busy');
+  menu.advance(4000);
+  assert.deepEqual(menu.exits, []);
+  assert.ok(!ctx.requests.some((r) => /<video/.test(r.html)));
+  held = false;
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step), 2000, 'the page');
+  menu.advance(4000);
+  assert.equal(menu.exits.length, 1);
+  assert.match(ctx.requests.at(-1).html, /<video/);
 });
 
 for (const scenario of ['delayed creation', 'existing page', 'relaunch']) {

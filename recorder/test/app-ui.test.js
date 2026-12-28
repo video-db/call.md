@@ -660,6 +660,8 @@ test('Ask names one reader or Both and counts down to the first expiry', (t) => 
     if (Object.keys(grants).length) {
       assert.equal(text.getAttribute('role'), 'status');
       assert.equal(text.getAttribute('aria-label'), text.textContent);
+      assert.equal(text.querySelector('.allow-who').getAttribute('aria-hidden'), 'true');
+      assert.equal(text.querySelector('.allow-left').getAttribute('aria-hidden'), 'true');
     }
     return text.textContent;
   };
@@ -781,6 +783,8 @@ test('filtering out the live row shows No calls match and never enables Record a
     assert.equal(mode.showRecord, !active, status);
     assert.equal(mode.canRecord, false, status);
   }
+  const closing = UI.listViewMode({ calls: [], recording: { active: false, status: 'idle', closing: true } }, '');
+  assert.deepEqual([closing.kind, closing.canRecord], ['empty', false], 'the last recording is still being closed');
   const staleFlag = UI.listViewMode({ calls: [], recording: { active: false, status: 'recording' } }, '');
   assert.equal(staleFlag.kind, 'empty');
   assert.equal(staleFlag.showRecord, false);
@@ -803,8 +807,10 @@ test('filtering out the live row shows No calls match and never enables Record a
     const enabled = [app.byId.get('record'), ...content.querySelectorAll('.empty .record')].filter((b) => !b.hidden && !b.disabled);
     assert.equal(enabled.length, 0, `no enabled Record a call during ${status}`);
   }
+  app.pushState({ calls: [], recording: { active: false, status: 'idle', closing: true, elapsedSec: 0 } });
+  assert.equal(app.byId.get('record').disabled, true, 'nor while the last recording is still being closed');
 
-  app.pushState({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  app.pushState({ calls: [], recording: { active: false, status: 'idle', closing: false, elapsedSec: 0 } });
   assert.equal(app.byId.get('record').hidden, false);
   assert.equal(app.byId.get('record').disabled, false);
   assert.equal(content.querySelector('.empty .record').disabled, false);
@@ -1010,6 +1016,11 @@ test('Coming up promotes the next joinable meeting, respecting skipped reminders
   const row = app.doc.querySelector('.cu-row.next.joinable');
   assert.ok(row);
   assert.equal(row.querySelector('.cu-act').textContent, 'Join and record');
+  assert.equal(row.querySelector('.cu-act').disabled, false);
+  // While the last recording is still being closed no start is accepted, so none is offered.
+  app.pushState({ ...state, recording: { status: 'idle', closing: true } });
+  assert.equal(row.querySelector('.cu-act').disabled, true);
+  app.pushState({ ...state, recording: { status: 'idle', closing: false } });
   assert.equal(row.querySelector('.cu-act').disabled, false);
   app.pushState({ ...state, reminders: { skipped: ['next'] } });
   assert.equal(row.classList.contains('joinable'), false);

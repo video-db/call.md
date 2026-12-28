@@ -24,6 +24,8 @@ const TILE_GLYPHS = {
   sparkle: 'sparkle',
 };
 function bannerOf(m) {
+  // Its recording failed: the call page's words, never "Saved".
+  if (m.kind === 'saved' && m.failed) return { tone: 'ask', icon: 'info', title: m.tag || m.text || '' };
   if (m.kind === 'saved') return { tone: 'ok', icon: 'saved', title: m.tag || 'Saved' };
   const reopen = Array.isArray(m.actions) && m.actions.some((a) => a.id === 'restart');
   if (m.kind === 'permission' || m.kind === 'side') {
@@ -41,7 +43,20 @@ function bannerOf(m) {
   return { tone: 'q', icon: 'info', title: m.tag || '' };
 }
 
+const READ_MS = 2000;
+/** A message that stays is read out by a screen reader once, and not again when it comes back from behind another. */
+function readOut(m) {
+  msgBox.setAttribute('aria-live', m.stays && m.read ? 'off' : 'polite');
+  if (!m.stays || m.read) return;
+  setTimeout(() => {
+    if (filledWith !== m) return; // covered before it was read
+    m.read = true;
+    msgBox.setAttribute('aria-live', 'off');
+  }, READ_MS);
+}
+
 function fillMessage(m, { isPill }) {
+  readOut(m); // before the words change
   panel.dataset.kind = m.kind || '';
   msgBox.querySelector('.wn-list')?.remove();
   msgBox.querySelector('.wn-foot')?.remove();
@@ -51,6 +66,7 @@ function fillMessage(m, { isPill }) {
   const isWhatsNew = !isPill && m.kind === 'whatsnew';
   const look = takeDown || (isPill && m.kind !== 'nudge') || m.kind === 'saved' || m.kind === 'tip' || isWhatsNew ? bannerOf(m) : null;
   panel.classList.toggle('toast', !isPill && !look);
+  panel.classList.toggle('stays', m.stays === true); // a click does not close it
   panel.dataset.tone = !isPill && m.warn ? 'warn' : m.kind === 'following' ? 'ok' : '';
   panel.classList.remove('running');
   // A card that goes by itself drains a line along its foot: a message as its time runs, a question until endsAt.
@@ -76,7 +92,7 @@ function fillMessage(m, { isPill }) {
   msgBox.classList.toggle('banner', Boolean(look));
   panel.classList.toggle('banner', Boolean(look));
   const title = look ? look.title : m.tag || '';
-  const line = look && look.titleIsText ? '' : m.text || '';
+  const line = look && (look.titleIsText || m.text === title) ? '' : m.text || '';
   if (look) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {

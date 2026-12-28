@@ -169,6 +169,14 @@ test('starting, saving and waiting for sign-in', () => {
   const saving = trayMenu({ ...base, status: 'stopping', title: 'x' });
   assert.equal(header({ ...base, status: 'stopping' }), 'Saving the recording');
   assert.equal(item(saving, 'Start Recording').enabled, false);
+  // Saved, and the capture program still closes its file: a start would be refused, so it looks the same.
+  const closing = trayMenu({ ...base, status: 'idle', closing: true });
+  assert.equal(closing[2].label, saving[2].label);
+  assert.equal(item(closing, 'Start Recording').enabled, false);
+  assert.equal(item(closing, 'Microphone').enabled, false);
+  assert.equal(item(trayMenu({ ...base, status: 'idle', closing: false }), 'Start Recording').enabled, true);
+  // It holds up nothing else.
+  for (const label of ['Restart Call.md', 'Set Up Call.md', 'Quit Call.md']) assert.equal(item(closing, label)?.enabled, item(trayMenu(base), label)?.enabled, label);
   for (const s of [
     { ...base, status: 'signin', signedIn: false, email: null, signingIn: true },
     { ...base, status: 'idle', signedIn: false, email: null, signingIn: true },
@@ -431,6 +439,8 @@ test('the Mac app menu: New Recording only when a recording can start, Restart o
     // The menu bar menu's Restart says the same.
     assert.equal(item(trayMenu({ ...base, status, updates: true }), 'Restart Call.md')?.enabled ?? false, false, status);
   }
+  assert.equal(at({ closing: true }).record.enabled, false, 'the last recording is still being closed');
+  assert.equal(at({ closing: true }).restart.enabled, true);
   assert.equal(at({ signedIn: false }).record.enabled, false, 'signed out: sign in first');
   assert.equal(at({ signedIn: false, signingIn: true }).record.enabled, false);
   // No record shortcut working: no key shown beside it.

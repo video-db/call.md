@@ -58,14 +58,35 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 
 // ----------------------------------------------------------------- data
 
-function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null)) {
+/**
+ * strict: a transcript that cannot be read throws, so it is never taken for a call without speech.
+ * whole: so do the summary and the coach's take, for a page other people see. A file that is not there reads as none.
+ * The error's file is the file's name.
+ */
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false, whole = false } = {}) {
+  const read = (name, how) => {
+    try {
+      return how(path.join(dir, name));
+    } catch (error) {
+      throw Object.assign(error, { file: name });
+    }
+  };
+  const text = (name) => read(name, (file) => store.readText(file, '', { strict: whole }));
+  const json = (name) => {
+    const saved = text(name);
+    try {
+      return JSON.parse(saved);
+    } catch {
+      return null;
+    }
+  };
   return {
     dir,
     info: info || {},
-    events: store.readJsonLines(path.join(dir, 'events.jsonl')),
-    summary: store.readText(path.join(dir, 'summary.md')) || '',
-    summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
-    coach: store.readJson(path.join(dir, COACH_JSON), null),
+    events: read('events.jsonl', (file) => store.readJsonLines(file, { strict: strict || whole })),
+    summary: text('summary.md'),
+    summaryData: json(SUMMARY.SUMMARY_JSON),
+    coach: json(COACH_JSON),
   };
 }
 
@@ -772,10 +793,10 @@ function momentsFor(model) {
 const page = () => require('./review-page');
 
 /** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp, info } = {}) {
+function writeReview(dir, { now = Date.now(), claudeApp, info, capture } = {}) {
   const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
   const md = path.join(dir, COACH_MD);
-  store.writeFileAtomic(md, renderCoachMarkdown(model));
+  if (store.writeFileAtomic(md, renderCoachMarkdown(model), undefined, { capture }) === false) return false;
   return { md, model };
 }
 

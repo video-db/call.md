@@ -32,6 +32,7 @@ import {
   request,
   ensureRecorder,
   runtimeState,
+  diskProblem,
   installStatus,
   installLogFile,
   quitByUser,
@@ -1056,7 +1057,7 @@ const commands = {
       add(Boolean(saved.signed_in), 'VideoDB account', saved.signed_in ? saved.account_email || 'signed in' : 'not signed in');
       if (saved.account) add(false, 'Credits', creditMessage(saved.account));
       if (saved.last_error) add(false, 'Last recording start', saved.last_error);
-      Object.assign(extra, { install: inst, runtime: { ready: rt.ready, dir: rt.dir, missing: rt.missing }, last_launch: launch, quit_by_user: quitByUser(dataDir), state: started.state });
+      Object.assign(extra, { install: inst, runtime: { ready: rt.ready, dir: rt.dir, missing: rt.missing, disk: rt.ready ? diskProblem(rt.dir) || 'ok' : null }, last_launch: launch, quit_by_user: quitByUser(dataDir), state: started.state });
     }
     add(true, 'Data folder', dataDir);
     add(true, 'Meetings folder', L.meetings);

@@ -2431,6 +2431,23 @@ test('a display pause the capture does not take is rolled back: the icon records
   await ctx.rec.shutdown();
 });
 
+test('a display pause stops the picture while events.jsonl cannot be written', async (t) => {
+  const ctx = setup({ screenDefault: 'display', timing: { eventRetryMs: 20 } });
+  FakeCaptureClient.displays = [{ id: 'display:1', name: 'Built-in Retina Display' }];
+  const m = await recording(ctx);
+  const real = fs.appendFileSync;
+  const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
+    if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return real(file, ...rest);
+  });
+  assert.deepEqual(await ctx.rec.pauseDisplay(true), { ok: true, paused: true });
+  assert.deepEqual(capClient().calls.filter((c) => c[0] === 'pause'), [['pause', ['screen']]]);
+  assert.equal(m.captureOn.screen, false);
+  held.mock.restore();
+  await until(() => eventsOf(m).some((e) => e.t === 'window' && e.state === 'off'), 1000, 'the mark');
+  await ctx.rec.stop('user');
+});
+
 test('after a capture restart a recorded display is not shown as recorded or paused: the icon says Audio only', async () => {
   const ctx = setup({ screenDefault: 'display' });
   FakeCaptureClient.displays = [{ id: 'display:1', name: 'Built-in Retina Display' }];

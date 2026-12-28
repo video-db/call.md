@@ -66,12 +66,13 @@ window.callmd.on('widget', (msg) => {
     compactState(before);
     if (state.sounds) chime(before.status, state.status);
     // A recording started another way, or signed out, while Record counted in: the countdown stops.
-    if (countdown && (state.status !== 'idle' || !state.signedIn)) {
+    if (countdown && (state.status !== 'idle' || state.closing || !state.signedIn)) {
       clearTimeout(countTimer);
       if (countdown > 0) endCountIn(); // past zero, the end was sent already
       countdown = 0;
     }
     CAP.applyState(caps, before, state, Date.now());
+    CAP.holdMessage(messages, state.held, Date.now());
     // Speaker names come with the state: the transcript names them as they change.
     if (before.names !== state.names || JSON.stringify(before.people) !== JSON.stringify(state.people)) caps.dirty = true;
     // "Let people know you're recording" is only about a recording that runs.

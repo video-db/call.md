@@ -1,0 +1,3 @@
+# The disk addon is built only from exactly these bytes (native/disk/recipes).
+native/disk/** -text
+scripts/build-disk-native.mjs -text

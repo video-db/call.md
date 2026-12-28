@@ -19,6 +19,7 @@ const AGENTS = Object.freeze({
   claude: Object.freeze({
     name: 'Claude Code',
     minVersion: '2.0.0', // stream-json with partial messages, --strict-mcp-config, auth status
+    answersVersion: '2.1.248', // --restricted, which keeps an answer's reading inside the call's folder (lib/claude-direct.js)
     // Anthropic's Claude Code documentation
     urls: Object.freeze({ install: 'https://code.claude.com/docs/en/setup#install-claude-code', signin: 'https://code.claude.com/docs/en/authentication', update: 'https://code.claude.com/docs/en/setup#update-claude-code' }),
   }),
@@ -39,6 +40,12 @@ function older(a, b) {
   return false;
 }
 
+/** Whether an agent is too old to answer about a call, though it may do for the rest (false when its version is unknown). */
+function answersNeedUpdate(agent, version) {
+  const least = AGENTS[agent] && AGENTS[agent].answersVersion;
+  return Boolean(least && version && older(version, least));
+}
+
 function statesFor(name) {
   return {
     ready: { text: `${name} is ready`, fix: null },
@@ -54,13 +61,14 @@ function statesFor(name) {
  *   found:    whether it is on this computer
  *   signedIn: 'in' | 'out' | null (null: couldn't tell, so not said)
  *   version:  'x.y.z' or null (unknown: not said)
+ *   answers:  for Chat with the meeting, which may need a newer one
  */
-function status({ agent = 'codex', found, signedIn = null, version = null }) {
+function status({ agent = 'codex', found, signedIn = null, version = null, answers = false }) {
   const a = AGENTS[agent] || AGENTS.codex;
   let state = 'ready';
   if (!found) state = 'not-found';
   else if (signedIn === 'out') state = 'signed-out';
-  else if (version && older(version, a.minVersion)) state = 'needs-update';
+  else if (version && (older(version, a.minVersion) || (answers && answersNeedUpdate(agent, version)))) state = 'needs-update';
   const s = statesFor(a.name)[state];
   return { state, text: s.text, fix: s.fix, fixText: s.fix ? FIX_TEXT[s.fix] : null };
 }
@@ -84,4 +92,4 @@ function fixUrl(fix, agent = 'codex') {
   return a && Object.prototype.hasOwnProperty.call(a.urls, fix) ? a.urls[fix] : null;
 }
 
-module.exports = { AGENTS, FIX_TEXT, parseVersion, older, status, readyLine, fixUrl };
+module.exports = { AGENTS, FIX_TEXT, parseVersion, older, answersNeedUpdate, status, readyLine, fixUrl };

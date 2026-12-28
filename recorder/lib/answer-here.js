@@ -7,6 +7,8 @@
  * This file holds what can be tested without Electron: whether it is offered, the words shown, the question asked.
  */
 
+const { AGENTS } = require('./local-agents');
+
 /** Each agent as the words name it: the answer's name, the program, and whose servers the call goes to. */
 const AGENT_WORDS = Object.freeze({
   codex: Object.freeze({ name: 'Codex', program: 'Codex', company: 'OpenAI', account: 'Codex' }),
@@ -69,7 +71,8 @@ function ending(result, id = 'codex') {
   const end = {
     cancelled: ['Stopped', null],
     'signed out': [`Sign in to ${w.program}, then ask again.`, 'signin'],
-    'needs update': [`Update ${w.program}, then ask again.`, 'update'],
+    'needs update': [id === 'claude' ? `Chat needs Claude Code ${AGENTS.claude.answersVersion} or newer. Update it, then ask again.` : `Update ${w.program}, then ask again.`, 'update'],
+    'own settings': [`Chat can't use the provider, proxy or key helper in your ${w.program} settings. Sign in with a ${w.account} account, then ask again.`, 'signin'],
     'not found': [`${w.program} isn't on this computer.`, 'install'],
     offline: ["You're offline. Ask again when you're back.", null],
     timeout: ['It took too long. Try a shorter question.', null],
@@ -82,9 +85,10 @@ function ending(result, id = 'codex') {
 /** The meta line alone (ending). */
 const metaLine = (result, id = 'codex') => ending(result, id).text;
 
-/** What the person agrees to once per agent, before its first answer (#ask-here-consent). */
+/** What the person agrees to once per agent, before its first answer (#ask-here-consent). Only Claude Code is kept to the folder. */
 function consentText(id = 'codex') {
   const w = words(id);
+  if (id === 'claude') return "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. It can't change anything.";
   return `${w.program} works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to ${w.company} under your ${w.account} account. It can't change anything.`;
 }
 

@@ -48,6 +48,8 @@ test('the line under an answer, for each way it ends, naming the next step, and 
   assert.deepEqual(A.ending({ ok: false, reason: 'signed out' }), { text: 'Sign in to Codex, then ask again.', fix: 'signin' });
   assert.deepEqual(A.ending({ ok: false, reason: 'signed out' }, 'claude'), { text: 'Sign in to Claude Code, then ask again.', fix: 'signin' });
   assert.deepEqual(A.ending({ ok: false, reason: 'needs update' }), { text: 'Update Codex, then ask again.', fix: 'update' });
+  assert.deepEqual(A.ending({ ok: false, reason: 'needs update' }, 'claude'), { text: 'Chat needs Claude Code 2.1.248 or newer. Update it, then ask again.', fix: 'update' });
+  assert.deepEqual(A.ending({ ok: false, reason: 'own settings' }, 'claude'), { text: "Chat can't use the provider, proxy or key helper in your Claude Code settings. Sign in with a Claude account, then ask again.", fix: 'signin' });
   assert.deepEqual(A.ending({ ok: false, reason: 'not found' }, 'claude'), { text: "Claude Code isn't on this computer.", fix: 'install' });
   assert.equal(A.metaLine({ ok: false, reason: 'offline' }), "You're offline. Ask again when you're back.");
   assert.equal(A.metaLine({ ok: false, reason: 'timeout' }), 'It took too long. Try a shorter question.');
@@ -55,7 +57,7 @@ test('the line under an answer, for each way it ends, naming the next step, and 
   assert.equal(A.metaLine({ ok: false, reason: 'recording' }), 'Available after the call.');
   assert.equal(A.metaLine({ ok: false, reason: 'failed' }), "Codex couldn't answer this time. Try again.");
   assert.equal(A.consentText('codex'), "Codex works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can't change anything.");
-  assert.equal(A.consentText('claude'), "Claude Code works in this call's folder on your computer and is asked to read only its transcript and notes. What it reads goes to Anthropic under your Claude account. It can't change anything.");
+  assert.equal(A.consentText('claude'), "Claude Code can read only this call's folder on your computer. What it reads goes to Anthropic under your Claude account. It can't change anything.", 'only Claude Code is kept to the folder');
 });
 
 test('the question: one clean line of at most 2,000 characters; empty or invisible-only is no question', () => {
@@ -139,4 +141,28 @@ test('a question asked with no default shown is refused once a default exists, a
   use = 'chatgpt';
   assert.equal(context.askUnsetIsStale({ unset: true }), true, 'a default was set after the page drew: nothing is sent to it');
   assert.equal(context.askUnsetIsStale({ assistant: 'claude' }), false, 'a named assistant is asked as named');
+});
+
+test('Claude Code too old to answer: still the chosen one, never swapped for Codex, and its version is read again before it is said', async () => {
+  const vm = require('node:vm');
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.js'), 'utf8');
+  const take = (name) => main.match(new RegExp(`(async )?function ${name}\\([\\s\\S]*?\\n\\}`))[0];
+  const localAgents = require('../lib/local-agents');
+  const checks = { claude: { version: '2.1.200', file: 'claude' }, codex: { version: '0.180.0', file: 'codex' } };
+  let reads = 0, installed = '2.1.200';
+  const context = vm.createContext({
+    answerHere: A, localAgents, localChecks: checks, answerIds: () => ['claude', 'codex'], getSettings: () => ({}), localFile: (id) => id,
+    localCard: () => ({ state: 'ready' }), acp: { adapterFor: () => ({ id: 'codex', file: 'codex' }) }, claudeDirect: { agentFor: () => ({ id: 'claude', file: 'claude' }) },
+    checkLocal: async (id) => { reads += 1; checks[id].version = installed; },
+  });
+  vm.runInContext(`${take('answerHereState')}\n${take('claudeVersion')}`, context);
+  const state = (s) => context.answerHereState({ answer_here: true, ...s });
+  assert.deepEqual([state({ answer_here_agent: 'claude' }).agent, state({ answer_here_agent: 'claude' }).on], ['claude', true], 'the question then says what to do');
+  assert.equal(state({}).agent, 'codex', 'with no choice made, the one that can answer');
+  assert.equal(await context.claudeVersion(), '2.1.200');
+  installed = '2.1.300'; // updated since
+  assert.equal(await context.claudeVersion(), '2.1.300');
+  assert.equal(await context.claudeVersion(), '2.1.300');
+  assert.equal(reads, 2, 'a version that will do is not read again');
+  assert.equal(state({}).agent, 'claude');
 });

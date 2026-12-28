@@ -39,6 +39,8 @@ test('each state with its fix', () => {
   assert.deepEqual([s({ checking: true }).state, s({ checking: true }).fix], ['checking', null]);
   assert.deepEqual([s({ card: { state: 'signed-out' } }).state, s({ card: { state: 'signed-out' } }).fix], ['signed-out', { action: 'sign-in' }]);
   assert.deepEqual(s({ card: { state: 'needs-update' } }).fix, { action: 'update', url: 'https://u/claude' });
+  const chatOnly = { chatCard: { state: 'needs-update' } };
+  assert.deepEqual([s(chatOnly).state, s(chatOnly, 'meetings').state, s(chatOnly, 'summary').state], ['needs-update', 'ready', 'ready'], 'too old for chat alone');
   const cal = s({}, 'meetings', { calendar: { 'claude-code': false } });
   assert.deepEqual([cal.state, cal.fix], ['needs-calendar', { action: 'connect-calendar', url: 'https://c/claude', account: 'alex@example.com' }]);
   assert.equal(s({}, 'chat', { calendar: { 'claude-code': false } }).state, 'ready', 'a calendar matters to meetings only');

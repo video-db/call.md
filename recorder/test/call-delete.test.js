@@ -145,6 +145,19 @@ test('every call with a session needs a clear answer about its video, else nothi
   }
 });
 
+test('while VideoDB is still making the video nothing is deleted, and any other state of it changes nothing', async t => {
+  const timeout = { export: { status: 'failed', reason: 'timeout' } }, file = { capture_local: true, export: { status: 'failed', source: 'file', reason: 'delivery_failed' } };
+  const refused = reason => ({ ok: false, accepted: false, reason }), gone = { ok: true, accepted: true };
+  for (const [info, exportStatus, video, reply] of [[timeout, 'exporting', null, refused('busy')], [file, 'exporting', null, refused('busy')], [timeout, 'exporting', 'm-late', gone],
+    [timeout, 'failed', null, gone], [file, 'failed', null, refused('other')]]) {
+    const x = await ready(t, { info });
+    x.db.answers.session = () => { const { data } = session(video)(); return { success: true, data: { ...data, exportStatus } }; };
+    assert.deepEqual(await x.remove(), reply, JSON.stringify([exportStatus, video, info]));
+    if (reply.ok) deleted(x);
+    else untouched(x);
+  }
+});
+
 test('a late video that another call names is not deleted', async t => {
   const x = await ready(t, { info: { export: { status: 'failed', reason: 'timeout' } } });
   x.db.answers.session = session('m-beta');

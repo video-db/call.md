@@ -699,7 +699,9 @@ class VideoDB {
     if (response?.success === false || data?.id !== sessionId || data.collectionId !== collectionId) {
       throw Object.assign(new Error('Another session answered'), { code: 'unknown_media' });
     }
-    return data.exportedVideoId || null;
+    if (data.exportedVideoId) return data.exportedVideoId;
+    if (data.exportStatus === 'exporting') throw Object.assign(new Error('VideoDB is still making the video'), { code: 'busy' });
+    return null;
   }
 
   async labelVideo(collectionId, videoId, { name = null, desiredName, metadata = null, index = true, languageCode = null, guard = () => {} } = {}) {

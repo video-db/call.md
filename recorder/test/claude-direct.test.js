@@ -1,7 +1,7 @@
 'use strict';
 
 // Claude Code on this computer (lib/claude-direct.js), against a stand-in `claude` (fixtures/fake-claude.cjs): read
-// only, the person's MCP servers off, streamed with the same rules as Codex's answers, every error kept off the page.
+// only and only the call's folder, the person's MCP servers off, streamed with the same rules as Codex's answers, every error kept off the page.
 
 require('./temp.cjs');
 const test = require('node:test');
@@ -17,16 +17,87 @@ const folder = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'call
 const agent = { id: 'claude', name: 'Claude', file: 'claude' };
 const viaNode = (mode, extra = {}) => (file, args, opts) => spawnProcess(process.execPath, [FAKE, ...args], { ...opts, env: { ...opts.env, FAKE_CLAUDE: mode, ...extra } });
 
-test('the person\'s own claude, read only: read tools allowed, anything that changes or sends disallowed, their MCP servers off, nothing saved', () => {
+const VERSION = '2.1.295'; // the oldest an answer uses
+
+test('the person\'s own claude, read only: just the reading tools in the folder it runs in, their settings and MCP servers off, nothing saved', () => {
   const a = C.answerArgs('Q');
+  const after = (name) => a[a.indexOf(name) + 1];
   assert.deepEqual(a.slice(0, 2), ['-p', 'Q']);
-  const allowed = a.slice(a.indexOf('--allowedTools') + 1, a.indexOf('--disallowedTools'));
-  assert.deepEqual(allowed, ['Read', 'Grep', 'Glob']);
-  for (const t of ['Bash', 'Edit', 'Write', 'WebFetch', 'WebSearch']) assert.ok(a.includes(t), t);
+  assert.ok(a.includes('--restricted') && a.includes('--safe-mode'));
+  assert.equal(after('--tools'), 'Read,Grep,Glob');
+  assert.equal(after('--permission-mode'), 'dontAsk');
+  assert.equal(after('--disallowedTools'), 'mcp__*');
+  for (const wider of ['--allowedTools', '--add-dir', '--settings', '--dangerously-skip-permissions']) assert.ok(!a.includes(wider), wider);
   assert.ok(a.includes('--strict-mcp-config'));
-  assert.equal(a[a.indexOf('--mcp-config') + 1], '{"mcpServers":{}}');
+  assert.equal(after('--mcp-config'), '{"mcpServers":{}}');
   assert.ok(a.includes('--no-session-persistence'));
   assert.ok(a.includes('--include-partial-messages'));
+});
+
+test('an answer reads the call\'s folder and nothing outside it, a link that leads out included', async () => {
+  const root = folder();
+  const call = path.join(root, 'call');
+  for (const [dir, words] of [[call, 'the transcript'], [path.join(root, 'outside'), 'OUTSIDE'], [path.join(root, 'call-2'), 'ANOTHER CALL']]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'transcript.md'), words);
+  }
+  // A junction needs no rights on Windows.
+  fs.symlinkSync(path.join(root, 'outside'), path.join(call, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const files = ['transcript.md', path.join(root, 'outside', 'transcript.md'), '../call-2/transcript.md', 'link/transcript.md'];
+  const spawn = viaNode('read', { FAKE_CLAUDE_READ: JSON.stringify(files) });
+  const r = await C.ask({ agent, version: VERSION, folder: call, prompt: 'x', spawn });
+  assert.deepEqual([r.ok, r.text.split('\n')], [true, ['the transcript', 'refused', 'refused', 'refused']]);
+  // The stand-in does read them without the limit, so the test would notice its loss.
+  const without = (file, args, opts) => spawn(file, args.filter((x) => x !== '--restricted'), opts);
+  assert.match((await C.ask({ agent, version: VERSION, folder: call, prompt: 'x', spawn: without })).text, /OUTSIDE\nANOTHER CALL\nOUTSIDE/);
+});
+
+test('a Claude Code that is too old, or whose version can\'t be read, is never asked', async () => {
+  let started = 0;
+  const spawn = (...a) => ((started += 1), viaNode('ok')(...a));
+  for (const [version, reason] of [['2.1.294', 'needs update'], ['2.0.0', 'needs update'], [null, 'failed']]) {
+    assert.deepEqual(await C.ask({ agent, version, folder: folder(), prompt: 'x', spawn }), { ok: false, reason }, String(version));
+  }
+  assert.equal(started, 0);
+  // It said it was new enough, yet doesn't know the option: it ran nothing, and it isn't tried again with fewer limits.
+  const runs = [];
+  const old = (file, args, opts) => (runs.push(args), viaNode('old')(file, args, opts));
+  assert.deepEqual(await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: old }), { ok: false, reason: 'needs update' });
+  assert.equal(runs.length, 1);
+  assert.ok(runs[0].includes('--restricted'));
+});
+
+test('a provider, proxy or key helper in the person\'s settings: a failed answer says so, and nothing of the setting is logged', async () => {
+  const dir = folder();
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: dir };
+  const save = (v) => fs.writeFileSync(path.join(dir, 'settings.json'), typeof v === 'string' ? v : JSON.stringify(v));
+  assert.equal(C.ownConnection(env), false, 'no file');
+  for (const s of [{ apiKeyHelper: '/made-up/helper' }, { env: { ANTHROPIC_BASE_URL: 'https://made-up.example' } }, { env: { HTTPS_PROXY: 'http://made-up.example' } }, { env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, { env: { CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1' } }, { env: { CLAUDE_CODE_CERT_STORE: 'system' } }, { env: { ANTHROPIC_PROFILE: 'made-up' } }, { env: { ANTHROPIC_FEDERATION_RULE_ID: 'made-up' } }]) {
+    save(s);
+    assert.equal(C.ownConnection(env), true, JSON.stringify(s));
+  }
+  for (const s of ['broken {', 'null']) {
+    save(s);
+    assert.equal(C.ownConnection(env), null, `can't tell: ${s}`);
+    assert.equal((await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode('auth'), env })).reason, 'signed out', 'not claimed');
+  }
+  for (const s of [{}, { model: 'opus', env: { CLAUDE_CODE_USE_BEDROCK: '0', EDITOR: 'vi' } }, { env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } }]) {
+    save(s);
+    assert.equal(C.ownConnection(env), false, JSON.stringify(s));
+  }
+  save(`\uFEFF${JSON.stringify({ apiKeyHelper: '/made-up/helper' })}`);
+  const logs = [];
+  const ask = (mode, more = {}) => C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode(mode), env, log: (...a) => logs.push(a), ...more });
+  for (const mode of ['auth', 'offline', 'crash']) assert.equal((await ask(mode)).reason, 'own settings', mode);
+  assert.equal((await ask('limit')).reason, 'limit', 'Claude was reached');
+  assert.equal((await ask('ok')).ok, true, 'an answer that works says nothing of it');
+  // Claude was reached, though only a tool ran so far: too slow, not the settings. Never reached: the settings.
+  assert.equal((await ask('reading', { limitMs: 2500 })).reason, 'timeout');
+  assert.equal((await ask('silent', { limitMs: 1000 })).reason, 'own settings');
+  assert.doesNotMatch(JSON.stringify(logs), /made-up|helper/i);
+});
+
+test('each use of Claude Code has its own switch', () => {
   // The four switches: on as shipped (2.0.10), each its own; a one-line change turns one off.
   assert.deepEqual([C.CLAUDE_MEETINGS, C.CLAUDE_MCP_CHECK, C.CLAUDE_ANSWERS, C.CLAUDE_SUMMARY], [true, true, true, true]);
   assert.deepEqual(C.claudeFlags({}), { meetings: true, mcpCheck: true, answers: true, summary: true });
@@ -46,7 +117,7 @@ test('the person\'s own claude, read only: read tools allowed, anything that cha
 test('an answer streams; what came before a tool was progress and goes; separate messages are paragraphs', async () => {
   const pieces = [];
   const resets = [];
-  const r = await C.ask({ agent, folder: folder(), prompt: 'x', spawn: viaNode('ok'), onText: (t) => pieces.push(t), onReset: () => resets.push(1) });
+  const r = await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode('ok'), onText: (t) => pieces.push(t), onReset: () => resets.push(1) });
   assert.deepEqual([r.ok, r.text], [true, 'We agreed on $40 a seat (0:12).\n\nNext: send the contract.']);
   assert.doesNotMatch(pieces.join(''), /read the transcript/, 'the progress line never showed');
   assert.deepEqual(resets, [], 'held back, so nothing to take back');
@@ -56,7 +127,7 @@ test('errors never show: signed out, a usage limit, a crash; each a reason for t
   for (const [mode, reason] of [['auth', 'signed out'], ['limit', 'limit'], ['crash', 'failed']]) {
     const pieces = [];
     const logs = [];
-    const r = await C.ask({ agent, folder: folder(), prompt: 'x', spawn: viaNode(mode), onText: (t) => pieces.push(t), log: (...a) => logs.push(a) });
+    const r = await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode(mode), onText: (t) => pieces.push(t), log: (...a) => logs.push(a) });
     assert.deepEqual([r.ok, r.reason], [false, reason], mode);
     assert.deepEqual(pieces, [], `${mode}: nothing shown`);
     assert.equal(logs.at(-1)[1], 'Claude answer ended');
@@ -69,15 +140,15 @@ test('errors never show: signed out, a usage limit, a crash; each a reason for t
 test('Stop ends Claude at once; one answer at a time; never during a recording; not on this computer', async () => {
   const ctl = new AbortController();
   let killed = 0;
-  const p = C.ask({ agent, folder: folder(), prompt: 'x', spawn: viaNode('slow'), signal: ctl.signal, kill: (c) => ((killed += 1), c.kill('SIGKILL')) });
+  const p = C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode('slow'), signal: ctl.signal, kill: (c) => ((killed += 1), c.kill('SIGKILL')) });
   await new Promise((r) => setTimeout(r, 200));
-  assert.deepEqual(await C.ask({ agent, folder: folder(), prompt: 'y', spawn: viaNode('ok') }), { ok: false, reason: 'busy' });
+  assert.deepEqual(await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'y', spawn: viaNode('ok') }), { ok: false, reason: 'busy' });
   ctl.abort();
   const r = await p;
   assert.deepEqual([r.ok, r.reason, killed], [false, 'cancelled', 1]);
-  assert.deepEqual(await C.ask({ agent, folder: folder(), prompt: 'x', spawn: viaNode('ok'), recording: () => true }), { ok: false, reason: 'recording' });
+  assert.deepEqual(await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode('ok'), recording: () => true }), { ok: false, reason: 'recording' });
   assert.deepEqual(await C.ask({ agent: { id: 'claude', reason: 'not found' }, folder: folder(), prompt: 'x' }), { ok: false, reason: 'not found' });
-  const late = await C.ask({ agent, folder: folder(), prompt: 'x', spawn: viaNode('slow'), limitMs: 150 });
+  const late = await C.ask({ agent, version: VERSION, folder: folder(), prompt: 'x', spawn: viaNode('slow'), limitMs: 150 });
   assert.equal(late.reason, 'timeout');
 });
 

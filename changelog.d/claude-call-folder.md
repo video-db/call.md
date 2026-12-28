@@ -1,0 +1,1 @@
+- Claude Code now reads only the call's own folder when you ask about a call.

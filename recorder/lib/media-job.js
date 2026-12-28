@@ -8,6 +8,7 @@ const { deadline } = require('./deadline');
 const { playbackLinks, playable } = require('./player');
 const P = require('./paths');
 const store = require('./store');
+const { noFolderWait } = require('./meeting-guard');
 
 // Old versions could assign page_owner to whoever published first.
 function mediaOwner(info) {
@@ -37,6 +38,17 @@ class MediaPaused extends Error {}
 
 // A missing receipt is distinct from one we cannot read. Keep a reply
 // in memory until the local commit succeeds, even if both files are busy.
+/** Waits, without holding up the main thread, until the drive has a file that was just moved to its name. */
+async function onDrive(file) {
+  const synced = async (at, flag) => {
+    const handle = await fs.promises.open(at, flag);
+    try { await handle.sync(); } finally { await handle.close(); }
+  };
+  await synced(file, 'r+');
+  if (process.platform === 'win32') return; // it has no such wait for a folder
+  await synced(path.dirname(file), 'r').catch(error => { if (!noFolderWait(error)) throw error; });
+}
+
 class MediaReceipt {
   constructor(recorder, key) {
     this.answers = recorder.mediaAnswers;
@@ -73,6 +85,13 @@ class MediaReceipt {
     const answer = { revision: this.key, next };
     this.answers.set(this.cacheKey, answer);
     persist(this.file, answer);
+  }
+
+  /** The call's record has the answer now. Its copy here goes once the drive has that record; until then a power cut could lose both. */
+  async handOver(record) {
+    this.answers.delete(this.cacheKey);
+    try { await onDrive(P.userPath(record)); } catch { return; } // the copy stays: it only counts for the record as it was
+    this.clear();
   }
 
   clear() {
@@ -266,10 +285,11 @@ class MediaJob {
           // A local fault does not count against the service's attempt limit.
         }
         if (saved) {
-          if (this.rec.mediaAnswers.has(this.expected)) receipt.clear();
+          const kept = this.rec.mediaAnswers.has(this.expected);
           this.info = info;
           this.expected = revision(info);
           if (changedWait) this.rec.indexRecording(this.id, info);
+          if (kept) await receipt.handOver(this.file);
           return;
         }
       }

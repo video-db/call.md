@@ -115,7 +115,7 @@ const DIRECT = {
   'recorder/lib/pages.js': [8, "the page's lock folders, made in a folder that has to be there, and its replies, moved inside the guard"],
   'recorder/lib/recorder.js': [3, 'a start that failed removes its new folder inside the guard, and Quit flushes a log it opens without creating'],
   'recorder/lib/call-delete.js': [4, 'Delete, which is off in this version'],
-  'recorder/lib/media-job.js': [1, "removes a receipt in the data folder"],
+  'recorder/lib/media-job.js': [2, "removes a receipt in the data folder, and opens the call's record to wait for the drive"],
   'recorder/boot/boot.js': [2, DATA],
   'recorder/boot/standalone.js': [3, DATA],
   'recorder/lib/agent-skills.js': [7, "the assistants' own skill folders"],

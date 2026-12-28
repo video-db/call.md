@@ -429,6 +429,36 @@ for (const where of ['in memory', 'on disk']) {
   }
 }
 
+test('a saved answer goes only once the drive has the record that took it over', async (t) => {
+  const ctx = setup(t), { id, dir } = stuck(ctx), order = [], record = path.join(dir, 'info.json');
+  const { open } = fs.promises, { rmSync } = fs;
+  let broken = true;
+  t.mock.method(fs.promises, 'open', async (file, ...rest) => {
+    const handle = await open(file, ...rest), sync = handle.sync.bind(handle);
+    handle.sync = async () => {
+      if ([record, dir].includes(String(file))) order.push(path.basename(String(file)));
+      if (broken) throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' });
+      return sync();
+    };
+    return handle;
+  });
+  t.mock.method(fs, 'rmSync', (file, ...rest) => { if (path.dirname(String(file)).endsWith('media')) order.push('the answer goes'); return rmSync(file, ...rest); });
+  const saved = async () => {
+    const job = begun(ctx, id, dir), receipt = new MediaReceipt(ctx.rec, job.expected);
+    const next = { ...infoOf(dir).export, tracks: [{ rtstream_id: 'rts-mic', side: 'me', state: 'pending', job_url: JOB }] };
+    receipt.write(next);
+    order.length = 0;
+    await job.commit(next);
+    assert.equal(infoOf(dir).export.tracks[0].job_url, JOB);
+    return fs.existsSync(receipt.file);
+  };
+  assert.equal(await saved(), true, 'a drive that fails: both copies stay');
+  assert.deepEqual(order, ['info.json']);
+  broken = false;
+  assert.equal(await saved(), false);
+  assert.deepEqual(order, ['info.json', ...(process.platform === 'win32' ? [] : [path.basename(dir)]), 'the answer goes']);
+});
+
 test('a saved answer that cannot be read: the file is not taken, and the asking ends', async (t) => {
   const ctx = setup(t, { sending: { finishWaitMs: 100 } });
   const { id, dir } = stuck(ctx);

@@ -1954,31 +1954,30 @@ for (const delayed of [false, true]) {
     c.delivered();
     const write = store.writeJson, append = store.appendJsonLine;
     let writes = 0, acknowledgements = 0, receipts = 0, lockedUntil = 0;
+    // The disk is busy for 55 ms from the first write, however long the reply took to get there.
+    const locked = () => performance.now() < (lockedUntil ||= performance.now() + 55);
     const busy = code => Object.assign(new Error('busy'), { code });
     t.mock.method(store, 'writeJson', (file, data, ...args) => {
       if (file === path.join(m.dir, 'page-ack.json')) {
         acknowledgements++;
-        if (delayed ? performance.now() < lockedUntil : acknowledgements === 1) throw busy('EAGAIN');
+        if (delayed ? locked() : acknowledgements === 1) throw busy('EAGAIN');
       }
       if (file === path.join(m.dir, 'info.json') && data.shared_page) {
         writes++;
-        if (delayed ? performance.now() < lockedUntil : writes === 1) throw busy(delayed ? 'EAGAIN' : 'EBUSY');
+        if (delayed ? locked() : writes === 1) throw busy(delayed ? 'EAGAIN' : 'EBUSY');
       }
       return write(file, data, ...args);
     });
     t.mock.method(store, 'appendJsonLine', (file, data) => {
       if (data.t === 'page_created') {
         receipts++;
-        if (delayed ? performance.now() < lockedUntil : receipts === 1) throw busy('EAGAIN');
+        if (delayed ? locked() : receipts === 1) throw busy('EAGAIN');
       }
       return append(file, data);
     });
     const closing = ctx.rec.shutdown();
     await until(() => ctx.rec.pages.closed);
-    if (delayed) {
-      await tick(1150); // The initial close grace elapsed while the server held the request.
-      lockedUntil = performance.now() + 55;
-    }
+    if (delayed) await tick(1150); // The initial close grace elapsed while the server held the request.
     create.resolve(Response.json({ id: 'accepted' }));
     await closing;
     assert.ok(writes && receipts);

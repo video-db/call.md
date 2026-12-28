@@ -5428,7 +5428,7 @@ class Recorder {
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
     }, { sessionId });
-    if (record.partial) this.log('warn', 'the delivered recording stopped early', { meetingId, reason: record.partial });
+    if (record.partial) this.log('warn', record.partial === 'missing_audio_sources' ? "a side's sound is not in the delivered recording" : 'the delivered recording stopped early', { meetingId, reason: record.partial });
     return ready;
   }
 

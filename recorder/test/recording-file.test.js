@@ -337,6 +337,21 @@ test('a second recording starts at once while the first call\'s files are held a
   assert.equal(ctx.rec.status, 'recording');
 });
 
+test("a file without a side's sound is still the recording: the page and the log say what is missing, not that it stopped early", async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady({ durationSeconds: 300, partial: true, partialReason: 'missing_audio_sources' });
+  await until(() => relays(c).length === 1, 1000, 'the token');
+  c.delivered({ videoId: 'm-one-side' });
+  await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
+  assert.equal(infoOf(m.dir).export.partial, 'missing_audio_sources');
+  assert.match(pageOf(m.dir), /(Your microphone|One side&#39;s sound) isn&#39;t in this recording\./);
+  assert.doesNotMatch(pageOf(m.dir), /stopped early/);
+  const said = ctx.logs.filter((entry) => entry.reason === 'missing_audio_sources').map((entry) => entry.msg);
+  assert.deepEqual(said, ["a side's sound is not in the delivered recording"]);
+});
+
 test('a start that is refused says why in the log, without a title', async (t) => {
   const ctx = setup();
   t.after(() => ctx.rec.shutdown());

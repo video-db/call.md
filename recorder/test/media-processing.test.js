@@ -10,6 +10,7 @@ const { Recorder } = require('../lib/recorder');
 const V = require('../lib/videodb');
 const P = require('../lib/paths');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
 const { useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
 
 const id = '2026-11-03-1000-sync';
@@ -2782,17 +2783,19 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
     const job = f.rec[method](id);
     await until(() => requests === 1);
     assert.equal(store.readJson(state).status, 'pending');
-    const exists = fs.existsSync, read = fs.readFileSync, write = store.writeJson;
+    const exists = fs.existsSync, read = fs.readFileSync, save = Gate.replace;
     let busy = true, reads = 0, saves = 0;
     const locked = () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); };
-    t.mock.method(fs, 'existsSync', file => file === f.info && busy ? false : exists(file));
+    const folder = fs.realpathSync.native(dir);
+    const isInfo = file => file === f.info || file === path.join(folder, 'info.json');
+    t.mock.method(fs, 'existsSync', file => isInfo(file) && busy ? false : exists(file));
     t.mock.method(fs, 'readFileSync', (file, ...args) => {
-      if (file === f.info && busy) { reads++; locked(); }
+      if (isInfo(file) && busy) { reads++; locked(); }
       return read(file, ...args);
     });
-    t.mock.method(store, 'writeJson', (file, value, ...args) => {
-      if (file === state && ++saves === 1) locked();
-      return write(file, value, ...args);
+    t.mock.method(Gate, 'replace', (c, file, ...args) => {
+      if (file === path.join(folder, path.basename(state)) && ++saves === 1) locked();
+      return save(c, file, ...args);
     });
     reply.resolve(JSON.stringify({ headline: 'Saved review', overview: [{ text: 'Saved summary', source: 0 }] }));
     await tick(30);
@@ -3171,13 +3174,16 @@ for (const kind of ['session', 'later']) for (const step of ['the words arrive',
       return [{ word: 'FIRST', start: 1, end: 2 }, { word: 'words.', start: 2, end: 3 }];
     } });
     const page = t.mock.method(f.rec.pages, 'update', () => {});
-    for (const name of ['appendJsonLine', 'writeFileAtomic', 'writeJson']) {
-      const write = store[name];
-      t.mock.method(store, name, (target, ...args) => {
-        if (filling && path.basename(target) === step) take();
-        return write(target, ...args);
-      });
-    }
+    const save = Gate.replace, open = fs.openSync;
+    t.mock.method(Gate, 'replace', (c, target, ...args) => {
+      if (filling && path.basename(target) === step) take();
+      return save(c, target, ...args);
+    });
+    // Lines are added to the log through the file itself.
+    t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+      if (filling && !base && step === 'events.jsonl' && path.basename(String(target)) === step && typeof flags === 'number' && flags & fs.constants.O_APPEND) take();
+      return open(target, flags, ...args);
+    });
     await f.rec.review(id, { open: false, spend: false });
     await until(() => filling && !f.rec.headFills.size, 3000);
     if (step === 'none') {

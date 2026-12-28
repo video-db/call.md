@@ -9,6 +9,7 @@ const path = require('path');
 
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
 const { CallWrites } = require('../lib/call-writes');
 const { InvalidRequestError } = require('videodb');
 const { BILLING_URL } = require('../lib/credits');
@@ -2076,15 +2077,18 @@ test('a capture that starts again while no file can be written still leaves a mu
   await ctx.rec.setMuted('me', true);
   const release = holdEvents(t, 'EBUSY');
   FakeCaptureClient.local = true; // the new process records into a file, so info.json changes too
-  const write = store.writeJson;
-  const held = t.mock.method(store, 'writeJson', (file, ...rest) => {
-    if (String(file).endsWith('info.json')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
-    return write(file, ...rest);
+  const save = Gate.replace;
+  let refused = 0;
+  const held = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+    if (c.id !== m.id || path.basename(file) !== 'info.json') return save(c, file, ...rest);
+    refused += 1;
+    throw Object.assign(new Error('held'), { code: 'EBUSY' });
   });
   FakeCaptureClient.instances[0].crash();
   await until(() => flashed(ctx, /running again/).length === 1, 1000, 'the restarted capture');
   assert.deepEqual(FakeCaptureClient.instances[1].capturing(), { mic: false, system_audio: true });
   assert.equal(m.info.capture_local, true);
+  assert.ok(refused > 0, 'the record was held');
   held.mock.restore();
   release();
   await until(() => eventsOf(m).some((e) => e.message === CAPTURE_UP_NOTICE), 1000, 'the notice');

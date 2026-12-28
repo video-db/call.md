@@ -8,6 +8,8 @@ const path = require('node:path');
 const S = require('../lib/summary-ai');
 const md = require('../lib/export-md');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
+const drive = require('../lib/drive');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
 const { useMeetingsDir, DRIVES, onDrive } = require('./helpers');
@@ -763,51 +765,36 @@ test('review pins the call before the export wait, including the timeout repair 
   assert.deepEqual(snapshot(dir), before);
 });
 
-for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.md']) {
-  test('a swap just before exclusive open leaves no private bytes in ' + output + ' or its temp', async t => {
+for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.md']) for (const numbers of [true, false]) {
+  test('a swap just before exclusive open leaves no private bytes in ' + output + ' or its temp' + (numbers ? '' : ', on a drive without file numbers'), async t => {
     const { rec, id, dir } = fixture(t, { meeting: { capture_session_id: 'first' } });
-    const open = fs.openSync, write = fs.writeFileSync, close = fs.closeSync;
-    const effects = [];
-    let fd, temp, closed = false;
+    const root = path.dirname(dir), effects = [];
+    if (!numbers) onDrive(t, DRIVES[0]);
+    await drive.ask(fs.realpathSync.native(root));
+    assert.equal(drive.verdict(fs.realpathSync.native(root)).steady, numbers);
     // Select the exact write, including the second JSON write after generation.
-    let target = false;
-    const atomic = output.endsWith('.json') ? 'writeJson' : 'writeFileAtomic';
-    const save = store[atomic];
-    t.mock.method(store, atomic, (file, data, ...args) => {
-      if (file === path.join(dir, output) && data.status !== 'pending') target = true;
-      return save(file, data, ...args);
+    let target = false, second;
+    const save = Gate.replace, open = fs.openSync;
+    t.mock.method(Gate, 'replace', (c, file, data, ...args) => {
+      if (path.basename(file) === output && !String(data).includes('"status": "pending"')) target = true;
+      return save(c, file, data, ...args);
     });
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-      if (!target || flags !== 'wx' || temp) return open(file, flags, ...args);
-      temp = file;
-      replaceCall(dir, { capture_session_id: 'second' });
-      fd = open(file, flags, ...args);
-      return fd;
-    });
-    t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-      // Exercise the former pathname write too, before it can put bytes in the replacement.
-      if (target && !temp && typeof file === 'string' && file.startsWith(path.join(dir, output) + '.') && file.endsWith('.tmp')) {
-        temp = file;
+      // The file that gets the words: the empty one of the save beside the calls, opened again, or a new one in the call's folder.
+      if (target && !second && flags === (numbers ? 'r+' : 'wx')) {
         replaceCall(dir, { capture_session_id: 'second' });
-        const result = write(file, ...args);
-        if (fs.statSync(file).size) effects.push('private write');
-        return result;
+        second = snapshot(dir);
       }
-      if (file === fd && !closed) effects.push('private write');
-      return write(file, ...args);
-    });
-    t.mock.method(fs, 'closeSync', file => {
-      if (file === fd) closed = true;
-      return close(file);
+      return open(file, flags, ...args);
     });
     rec.pages = { update: () => effects.push('page') };
     if (output.startsWith('summary')) await rec.summarizeMeeting(id);
     else await rec.coachReview(id);
-    assert.ok(temp);
+    assert.ok(second, 'the write was reached');
     assert.deepEqual(effects, []);
-    assert.ok(closed);
-    assert.equal(fs.statSync(temp).size, 0);
-    assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(temp), 'info.json'].sort());
+    assert.deepEqual(Object.keys(second), ['info.json']);
+    assert.deepEqual(snapshot(dir), second);
+    assert.deepEqual(fs.readdirSync(root, { recursive: true }).filter(name => path.basename(name) === 'payload' || path.basename(name).startsWith('.callmd-save-')), []);
   });
 }
 
@@ -984,11 +971,10 @@ for (const [kind, phase] of [['summary', 'pending'], ['coach', 'pending'], ['sum
     } });
     rec.renderReview = () => {};
     const file = path.join(dir, kind + '.json');
-    const write = store.writeJson, read = store.readInfo;
-    t.mock.method(store, 'writeJson', (dest, data, ...args) => {
-      const result = write(dest, data, ...args);
-      if (phase === 'pending' && dest === file && data.status === 'pending') remaining = 1;
-      return result;
+    const save = Gate.replace, read = store.readInfo;
+    t.mock.method(Gate, 'replace', (c, dest, data, ...args) => {
+      save(c, dest, data, ...args);
+      if (phase === 'pending' && path.basename(dest) === kind + '.json' && data.includes('"status": "pending"')) remaining = 1;
     });
     t.mock.method(store, 'readInfo', dest => {
       if (remaining && dest === path.join(dir, 'info.json') && --remaining === 0) {

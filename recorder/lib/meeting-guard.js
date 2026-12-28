@@ -310,7 +310,12 @@ const tempName = (c, dir) => path.join(dir, plainName(c) + randomUUID());
 function replacePlainly(c, file, data, before, intent) {
   const temp = tempName(c, path.dirname(file));
   try {
-    fs.writeFileSync(temp, data, { flag: 'wx', mode: 0o600, flush: true });
+    // Nothing of the call is written before the folder is checked once more with the file open in it.
+    const fd = fs.openSync(temp, 'wx', 0o600);
+    try {
+      standing(c);
+      fs.writeFileSync(fd, data, { flush: true });
+    } finally { fs.closeSync(fd); }
     before();
     standing(c);
     try { fs.renameSync(temp, file); }

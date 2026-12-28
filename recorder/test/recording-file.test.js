@@ -20,6 +20,7 @@ const path = require('path');
 
 const { Recorder } = require('../lib/recorder');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
 const P = require('../lib/paths');
 const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
@@ -2683,13 +2684,13 @@ for (const scenario of ['delayed creation', 'existing page', 'relaunch']) {
     const { m, c } = await recordAndStop(ctx);
     await until(() => delayed ? infoOf(m.dir).page_pending?.post_in_flight : infoOf(m.dir).page_step === 'uploading');
     let failures = 0;
-    const write = store.writeFileAtomic;
-    t.mock.method(store, 'writeFileAtomic', (file, ...args) => {
-      if (file === path.join(m.dir, R.COACH_MD) && !failures) {
+    const save = Gate.replace;
+    t.mock.method(Gate, 'replace', (c, file, ...args) => {
+      if (c.id === m.id && path.basename(file) === R.COACH_MD && !failures) {
         failures++;
         throw new Error('coach write failed');
       }
-      return write(file, ...args);
+      return save(c, file, ...args);
     });
     let menu = quitMenu(ctx.rec);
     await menu.quit();

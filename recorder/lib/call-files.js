@@ -218,7 +218,7 @@ function waitingRow({ id }) {
     hint(id, false);
     return false;
   }
-  return row({ id, source, ...Gate.whoIs(info) });
+  return row({ id, ...Info.caller(info), source });
 }
 
 // ------------------------------------------------------- finish and recover

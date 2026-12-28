@@ -648,6 +648,29 @@ test('Call.md was closed before the file was delivered: the next launch starts a
   await again.rec.shutdown();
 });
 
+test('a call whose only folder was renamed by hand: after a relaunch its token is counted there, and its recording is sent and kept', async () => {
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  c.fileReady({ durationSeconds: 1800 });
+  await until(() => taken(c).length === 1);
+  await first.rec.shutdown();
+  const renamed = `${m.dir}-with-alex`;
+  fs.renameSync(m.dir, renamed);
+  const counted = () => Object.values(store.readJson(path.join(renamed, 'delivery-tokens.json'), {}));
+  assert.deepEqual(counted(), [1]);
+  FakeCaptureClient.files[0].stage = 'uploading';
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  again.rec.resumeExportPolls();
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender and its token');
+  assert.deepEqual(counted(), [2], 'counted before it was handed over');
+  client().delivered({ sessionId: 'cap-1', videoId: 'm-late', streamUrl: 'https://stream.example/late.m3u8' });
+  await until(() => infoOf(renamed).export.status === 'ready', 1000, 'the recording');
+  assert.deepEqual([infoOf(renamed).export.source, infoOf(renamed).export.video_id], ['file', 'm-late']);
+  await until(() => fs.readFileSync(path.join(renamed, 'summary.md'), 'utf8').includes('[Watch the recording]'), 1000, 'the link in the summary');
+  assert.equal(fs.existsSync(m.dir), false, 'the old folder is not made again');
+  await again.rec.shutdown();
+});
+
 test('at the next launch VideoDB cannot be asked about the meeting: the file is expected all the same, and sent as soon as a token can be had [FILE-31]', async () => {
   const first = setup();
   const { m, c } = await recordAndStop(first);

@@ -259,7 +259,7 @@ function tryWriteCall(file, value, { writer, base, requires, strict, intent, cap
     else {
       const Gate = require('./meeting-guard');
       Gate.withMutation(path.basename(path.dirname(file)), c => Gate.replace(c, userPath(file), `${JSON.stringify(value, null, 2)}\n`, undefined, intent, !intent),
-        { ...Gate.whoIs(info), source: Info.witness(info), reply });
+        { ...Info.caller(info), reply });
     }
   } catch (error) {
     if (capture && error.code === 'EANOTHER') return false;
@@ -377,7 +377,7 @@ function appendToCall(file, value, { writer, info, reply }) {
     } finally {
       fs.closeSync(fd);
     }
-  }, { ...Gate.whoIs(info), source: require('./meeting-info').witness(info), reply }));
+  }, { ...require('./meeting-info').caller(info), reply }));
 }
 
 /**

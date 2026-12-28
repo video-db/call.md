@@ -57,6 +57,7 @@ import {
 const require = createRequire(import.meta.url);
 const { pageBinding, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
 const Gate = require('../recorder/lib/meeting-guard.js');
+const Info = require('../recorder/lib/meeting-info.js');
 const drive = require('../recorder/lib/drive.js');
 const { realPath } = require('../recorder/lib/file-id.js');
 const { quoteTitle, quoteText } = require('../recorder/lib/ask.js');
@@ -748,7 +749,7 @@ const commands = {
     try {
       await beforeWriting(id);
       if (Gate.deleted(id)) saved = false;
-      else if (info !== store.READ_BUSY) saved = await store.patiently(() => step('recap', { id, source: Gate.look(id), ...Gate.whoIs(info), text: text.slice(at) }));
+      else if (info !== store.READ_BUSY) saved = await store.patiently(() => step('recap', { id, ...Info.caller(info), source: Gate.look(id), text: text.slice(at) }));
     } catch (error) {
       if (!store.TRANSIENT_IO.has(error.code)) throw error;
     }

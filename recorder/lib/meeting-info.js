@@ -16,6 +16,11 @@ function remember(file, value, raw) {
   return value;
 }
 function witness(value) { return reads.get(value)?.source; }
+/**
+ * Which call a write is for that goes on with this record: the one it was read from. The name in it goes along, because a
+ * folder somebody renamed keeps the old one. Not for Delete and Rename, which need a record that names its folder.
+ */
+function caller(info) { return { called: info.meeting_id, source: witness(info), ...gate.whoIs(info) }; }
 function read(file) {
   // Backup tools give a file a second name (a hard link). Saving replaces the name here, never that one.
   if (!stat(file)?.isFile()) fail();
@@ -79,7 +84,7 @@ function commit(file, value, { base = value, requires = [], strict = false, cont
     reads.set(value, reads.get(merged));
     return value;
   };
-  return context ? run(context) : gate.withMutation(id, run, { ...gate.whoIs(before), called: before.meeting_id, source: saved.source, claim, person });
+  return context ? run(context) : gate.withMutation(id, run, { ...caller(before), source: saved.source, claim, person });
 }
 
 /** What a value was read from, to send with a change made elsewhere; restore() makes a base of it again. */
@@ -90,4 +95,4 @@ function restore(raw, source) {
   return value;
 }
 
-module.exports = { read, remember, witness, commit, publish, base, restore };
+module.exports = { read, remember, witness, caller, commit, publish, base, restore };

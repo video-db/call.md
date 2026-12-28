@@ -275,9 +275,11 @@ for (const what of ['the drive is unplugged', 'the drive is unplugged, and comes
     await until(() => asked, 5000, 'the page is sent');
     assert.equal(await rec.writes.settled(5000), true, 'nothing waits any more');
     const away = root + ' away';
-    if (what.startsWith('the drive')) fs.renameSync(root, away);
-    if (what === 'its folder is renamed') fs.renameSync(m.dir, m.dir + ' mine');
-    if (what === 'its folder is deleted') fs.rmSync(m.dir, { recursive: true });
+    // A next step may be writing in the folder by now, and Windows moves or removes none that is in use: then it is tried again.
+    const once = (run) => until(() => { try { run(); return true; } catch (error) { if (!['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(error.code)) throw error; return false; } }, 5000, what);
+    if (what.startsWith('the drive')) await once(() => fs.renameSync(root, away));
+    if (what === 'its folder is renamed') await once(() => fs.renameSync(m.dir, m.dir + ' mine'));
+    if (what === 'its folder is deleted') await once(() => fs.rmSync(m.dir, { recursive: true, force: true }));
     if (what === 'another calls folder is chosen') useMeetingsDir();
     answer();
     await tick(600);

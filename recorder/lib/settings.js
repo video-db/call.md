@@ -48,7 +48,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   answer_here: false, // "Answers in Call.md": a call's question answered here by the person's own agent (lib/answer-here.js)
   answer_here_agent: null, // which agent chats with the meeting (Inside Call.md › Chat): 'codex' or 'claude' (null: as local_agent)
   local_agent: null, // which agent on this computer answers and keeps the meetings: 'claude' or 'codex' (null: the first ready)
-  answer_here_consent: null, // { codex, claude }: when the person agreed to what each agent's answers send
+  answer_here_consent: null, // { codex, claude, claude_settings }: when the person agreed to what each agent's answers send (lib/answer-here.js agreed)
   meetings_consent: null, // { claude }: when the person agreed to what Claude Code's meetings runs read and send
   open_calls: 'browser', // where a call opens after Stop, from Recent Calls and notifications: 'browser' or 'app' (main.js openCall)
   meetings_job: { on: false, assistant: 'codex' }, // setup also saves configured and the confirmed account

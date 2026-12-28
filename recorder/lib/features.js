@@ -98,7 +98,7 @@ function featureFor(feature, { on = false, chosen = null, inputs = {} } = {}) {
 
 /**
  * All three, from what main.js knows. settings: getSettings(). agents: { codex, 'claude-code' } each
- * { card, checking, consented } plus 'claude-code'.account; calendar: { codex, 'claude-code' } (true | false | null);
+ * { card, chatCard (chat's own, which may need a newer version), checking, consented } plus 'claude-code'.account; calendar: { codex, 'claude-code' } (true | false | null);
  * last: { chat, meetings, summary } each { [engine]: { ok, at, reason } }; meetingsAgent: the agent main runs meetings
  * with; flags: claudeFlags(); urls: { update, calendar } by engine id.
  */
@@ -107,7 +107,7 @@ function build({ settings = {}, agents = {}, calendar = {}, last = {}, meetingsA
     const inputs = { common: { flags, urls }, last };
     for (const id of ['codex', 'claude-code']) {
       const a = agents[id] || {};
-      inputs[id] = { card: a.card || null, checking: Boolean(a.checking), consented: Boolean(a.consented), account: a.account || null, ...(feature === 'meetings' ? { calendar: calendar[id] ?? null, verifying: verifying === id } : {}) };
+      inputs[id] = { card: (feature === 'chat' && a.chatCard) || a.card || null, checking: Boolean(a.checking), consented: Boolean(a.consented), account: a.account || null, ...(feature === 'meetings' ? { calendar: calendar[id] ?? null, verifying: verifying === id } : {}) };
     }
     return inputs;
   };

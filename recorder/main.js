@@ -3807,11 +3807,11 @@ function checkLocal(id, { now = false } = {}) {
   return c.pending;
 }
 /** An agent's card for Settings › Assistants › On this computer: { state, text, fix, fixText } (lib/local-agents.js). */
-function localCard(id) {
+function localCard(id, { answers = false } = {}) {
   const c = localChecks[id];
   const found = Boolean(localFile(id));
   if (found) checkLocal(id);
-  return localAgents.status({ agent: id, found, signedIn: signedOutByRun[id] ? 'out' : c.signedIn, version: c.version });
+  return localAgents.status({ agent: id, found, signedIn: signedOutByRun[id] ? 'out' : c.signedIn, version: c.version, answers });
 }
 
 // Whether VideoDB is set up for ChatGPT, from Codex's app-server (lib/codex-connectors.js): asked when Assistants or
@@ -4018,7 +4018,7 @@ function featuresState(s = getSettings(), { forSettings = false } = {}) {
   const agent = (id) => {
     const found = Boolean(localFile(id));
     const c = localChecks[id];
-    return { card: found ? localCard(id) : { state: 'not-found' }, checking: found && c.running && c.signedIn === null, consented: Boolean(consent[id]), account: meetingsAccount(id) };
+    return { card: found ? localCard(id) : { state: 'not-found' }, chatCard: found ? localCard(id, { answers: true }) : null, checking: found && c.running && c.signedIn === null, consented: Boolean(consent[id]), account: meetingsAccount(id) };
   };
   const selected = meetingsAgent(s);
   const calendarDoc = forSettings && !meetingsSetup && !s.meetings_job?.needsSetup && job?.ok && job.calendar === true && job.via === selected ? store.readJson(L.upcoming) : null;
@@ -4070,6 +4070,18 @@ function answerConsent(s = getSettings()) {
   return c && typeof c === 'object' ? c : {};
 }
 
+const answersAgreed = (agent) => answerHere.agreed(agent, answerConsent(), claudeDirect.ownConnection);
+/** What the person is asked to agree to, and then saves: with the line on their own Claude Code settings only if it showed. */
+const consentShown = {};
+function askConsent(agent) {
+  consentShown[agent] = agent === 'claude' && claudeDirect.ownConnection() !== false;
+  return answerHere.consentText(agent, { ownSettings: consentShown[agent] });
+}
+function saveConsent(agent) {
+  const at = new Date().toISOString();
+  return trySettings({ answer_here_consent: { ...answerConsent(), [agent]: at, ...(agent === 'claude' && consentShown.claude ? { claude_settings: at } : {}) } });
+}
+
 /**
  * Whether Answers in Call.md is on and can run, and with which agent: { on, ready, agent, agents, reason, note,
  * hidden } (Settings and the call page). One choice for answers and meetings (local_agent, #local-agent): the chosen
@@ -4083,11 +4095,13 @@ function answerHereState(s = getSettings()) {
     const stale = r.ready && card.state === 'needs-update';
     const ready = r.ready && !signedOut && !stale;
     const note = signedOut ? answerHere.signedOutNote(id) : stale ? `Update ${answerHere.AGENT_WORDS[id].program} to use this.` : r.note;
-    return { id, name: answerHere.AGENT_WORDS[id].name, ready, found: card.state !== 'not-found', reason: signedOut ? 'signed out' : stale ? 'needs update' : r.reason, note };
+    // Only too old to answer (local-agents.js answersVersion): still offered, and a question says what to do.
+    const old = ready && localAgents.answersNeedUpdate(id, localChecks[id].version);
+    return { id, name: answerHere.AGENT_WORDS[id].name, ready, old, found: card.state !== 'not-found', reason: signedOut ? 'signed out' : stale ? 'needs update' : r.reason, note };
   });
   const chosen = answerIds().length > 1 ? s.answer_here_agent || s.local_agent : null;
   const asked = rows.find((r) => r.id === chosen);
-  const pick = (asked && asked.ready ? asked : rows.find((r) => r.ready)) || asked || rows[0];
+  const pick = (asked && asked.ready ? asked : rows.find((r) => r.ready && !r.old) || rows.find((r) => r.ready)) || asked || rows[0];
   const onlySpaced = pick.id === 'codex' && (pick.reason === 'path has a space' || pick.reason === 'checking') && !rows.some((r) => r.ready);
   // With both offered and neither ready, the reason names both (#local-lede leads the section).
   const both = rows.length > 1 && !rows.some((r) => r.ready);
@@ -4152,6 +4166,16 @@ const upgrade = createUpgrade({
   track,
 });
 
+/** Claude Code's version for an answer: read again when it isn't known, is another program's or was too old (updated since?). */
+async function claudeVersion() {
+  const c = localChecks.claude;
+  if (!c.version || c.file !== localFile('claude') || localAgents.answersNeedUpdate('claude', c.version)) {
+    if (c.running) await c.pending;
+    await checkLocal('claude', { now: true });
+  }
+  return c.file === localFile('claude') ? c.version : null;
+}
+
 /**
  * One question about one call, answered by the person's Codex in that call's folder, read only (lib/acp.js). The
  * answer streams to the page as { type: 'ask-here', token, phase: 'start' | 'text' | 'reset' | 'end', text?, meta?, state? }
@@ -4172,8 +4196,8 @@ function askHere(msg) {
   if (!dir) return { ok: false };
   if (!question) return { ok: false, message: 'Type a question first.' };
   const agentId = state.agent;
-  // Nothing goes to an agent's company before the person agreed, once per agent (#ask-here-consent).
-  if (!answerConsent()[agentId]) return { ok: false, needsConsent: true, agent: agentId, text: answerHere.consentText(agentId) };
+  // Nothing goes to an agent's company before the person agreed, once per agent (#ask-here-consent, answersAgreed).
+  if (!answersAgreed(agentId)) return { ok: false, needsConsent: true, agent: agentId, text: askConsent(agentId) };
   if (askHereRun) askHereRun.abort(); // a new question replaces the answer
   const run = new AbortController();
   askHereRun = run;
@@ -4182,7 +4206,7 @@ function askHere(msg) {
   post({ phase: 'start', question });
   const common = { folder: dir, prompt: answerHere.prompt(question), signal: run.signal, recording: () => Boolean(recorder && recorder.m), onText: (text) => post({ phase: 'text', text }), onReset: () => post({ phase: 'reset' }), log };
   const go = () => (agentId === 'claude'
-    ? claudeDirect.ask({ ...common, agent: claudeDirect.agentFor(), kill: meetingsJob.killTree })
+    ? claudeVersion().then((version) => (run.signal.aborted ? { ok: false, reason: 'cancelled' } : claudeDirect.ask({ ...common, agent: claudeDirect.agentFor(), version, kill: meetingsJob.killTree })))
     : acp.ask({ ...common, agent: acp.adapterFor('codex'), fork: acp.utilityFork(utilityProcess) }))
     .then((result) => {
       // Stopped because a recording started: said as such.
@@ -4794,7 +4818,7 @@ async function appAction(msg) {
     case 'answer-here-consent': {
       // The person agreed, on the call's page, to what this agent's answers send (answerHere.consentText).
       const agent = answerHereState().agents.some((a) => a.id === msg.agent) ? msg.agent : null;
-      return { ok: Boolean(agent) && trySettings({ answer_here_consent: { ...answerConsent(), [agent]: new Date().toISOString() } }) };
+      return { ok: Boolean(agent) && saveConsent(agent) };
     }
     case 'assistants-check': checkChatGPT(); checkClaudeMcp(); return assistantsState(); // the Connect page shows
     case 'claude-connectors': return openClaudeConnector().then((opened) => ({ opened })); // Open Claude, on Connect
@@ -5536,10 +5560,10 @@ async function featureMessage(event, msg) {
       if (feature === 'meetings') {
         if (agent !== 'claude') return refused();
         if (!trySettings({ meetings_consent: { ...(getSettings().meetings_consent || {}), claude: new Date().toISOString() } })) return refused();
-      } else if (engine !== 'videodb' && !trySettings({ answer_here_consent: { ...answerConsent(), [agent]: new Date().toISOString() } })) return refused();
+      } else if (engine !== 'videodb' && !saveConsent(agent)) return refused();
       log('info', 'engine agreed', { feature, engine });
-    } else if (transcript && engine !== 'videodb' && !answerConsent()[agent]) {
-      return { ...settingsData(), needsConsent: { feature, engine, text: answerHere.consentText(agent) } };
+    } else if (transcript && engine !== 'videodb' && !answersAgreed(agent)) {
+      return { ...settingsData(), needsConsent: { feature, engine, text: askConsent(agent) } };
     }
     if (feature === 'meetings') {
       const r = await settingsInvoke(event, { type: 'local-agent', agent });

@@ -272,7 +272,7 @@ const storedState = () => ({
   asked: false, // that question got no answer once
   errors: 0,
   busy: false,
-  noCredit: false, // a start was refused for lack of credit
+  noCredit: false, // a start was refused for lack of credit, or by the plan's limit ('plan')
   told: false, // the controls said that the transcript did not come back
 });
 /** Whether VideoDB's stored lines of a call are still to be read: until then nothing is taken from the recording. */
@@ -7465,7 +7465,7 @@ class Recorder {
       return isCancelled() ? false : streams;
     } catch (error) {
       const noCredit = this.guardCredit(error);
-      if (noCredit) m.late.over = true; // said in its own words
+      if (noCredit && !credits.asPlanLimit(error)) m.late.over = true; // said in its own words; a plan's limit is only in the log
       if (noCredit || isCancelled()) return false;
       this.log('warn', 'the audio streams did not open', { error: String(error) });
       return null;
@@ -7639,8 +7639,8 @@ class Recorder {
    * (transcriptHalted). Without credit nothing is tried again.
    */
   notStarted(m, side) {
-    m.startSaid[side] = true;
     const s = m.stored[side];
+    m.startSaid[side] = s.noCredit !== 'plan'; // a plan's limit is only in the log: lateLive speaks
     if (!m.away[side] && s.wantedAt !== null) this.liveAway(m, side, s.wantedAt);
     const away = m.away[side];
     if (!away) return;
@@ -7711,7 +7711,7 @@ class Recorder {
     } catch (error) {
       m.startWait[side] = null;
       if (this.guardCredit(error)) {
-        m.stored[side].noCredit = true;
+        m.stored[side].noCredit = credits.asPlanLimit(error) ? 'plan' : true;
         return 'credits';
       }
       if (isAuthError(error)) return 'auth';

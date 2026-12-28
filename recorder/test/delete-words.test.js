@@ -15,7 +15,7 @@ test('the dialog says what is deleted and what stays, with this computer\'s own 
 test('every reason the checks can give has a line, and none shows the reason itself', () => {
   const source = fs.readFileSync(path.join(__dirname, '../lib/delete-checks.js'), 'utf8');
   const reasons = [...source.slice(0, source.indexOf('*/')).matchAll(/^ \*   (\w+) {2,}\S/gm)].map(found => found[1]);
-  assert.deepEqual(reasons, ['busy', 'other', 'drive', 'unmatched', 'account', 'unavailable', 'gone', 'failed']);
+  assert.deepEqual(reasons, ['busy', 'other', 'drive', 'unmatched', 'account', 'unavailable', 'files', 'gone', 'failed']);
   for (const reason of [...reasons, 'restart', undefined, 'constructor', '/Users/name']) {
     const line = Words.refused(reason, 'darwin');
     assert.match(line, /^[A-Z].*\.$/);

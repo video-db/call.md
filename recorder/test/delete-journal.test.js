@@ -35,6 +35,21 @@ test('a Delete goes through its states, one file each, and leaves nothing', () =
   assert.equal(journal.has(A), false);
 });
 
+test('the end makes the removal of earlier states last before the last one goes', { skip: process.platform === 'win32' }, t => {
+  const at = setup(), key = digest(A);
+  const first = at.journal.begin(facts());
+  const old = fs.readFileSync(path.join(dirOf(at), `${key}.1.json`));
+  const second = at.journal.save(first, { phase: 'online', asked: ['page'] });
+  fs.writeFileSync(path.join(dirOf(at), `${key}.1.json`), old, { mode: 0o600 }); // it was held before
+  const seen = [];
+  for (const name of ['unlinkSync', 'fsyncSync']) {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => { seen.push(name === 'unlinkSync' ? path.basename(args[0]) : 'flush'); return real(...args); });
+  }
+  at.journal.end(second);
+  assert.deepEqual(seen, [`${key}.1.json`, 'flush', `${key}.2.json`, 'flush']);
+});
+
 test('only this person can read the journal', { skip: process.platform === 'win32' }, () => {
   const at = setup();
   at.journal.begin(facts());
@@ -57,6 +72,7 @@ test('no state goes back, forgets a request or changes what the Delete is about'
   assert.throws(() => journal.save(online, { phase: 'prepared' }), bad);
   assert.throws(() => journal.save(online, { asked: [] }), bad);
   assert.throws(() => journal.save(online, { gone: ['m-1'] }), bad, 'gone without having been asked');
+  assert.throws(() => journal.save(online, { files: [['info.json', 's3']] }), bad, 'a new list of files before everything online is gone');
   assert.throws(() => journal.save(first, { phase: 'undoing' }), { code: 'ESTALE' }, 'an older state is no base');
   assert.deepEqual(journal.read(digest(A)), online);
 });

@@ -15,6 +15,8 @@ function unknownMedia(exp) {
   return exp.save?.reason === 'timeout' && !exp.video_id && !exp.save.job_url && !exp.save.no_job;
 }
 
+const { renamedVideos } = require('./call-attempts');
+
 const validAsset = value => typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value);
 
 function validJob(url) {
@@ -61,6 +63,7 @@ function madeFor(info) {
   };
   collect(info.export);
   collect(info.label);
+  for (const id of renamedVideos(info)) asset(id); // one that another video of this call replaced since
   if (!whole) return null;
   const exp = info.export;
   const file = !exp?.video_id && Boolean(info.capture_local || info.capture_unsure || exp?.source === 'file' || exp?.stage === 'delivering');

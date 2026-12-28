@@ -10,6 +10,8 @@ const Info = require('../lib/meeting-info');
 const { ADDON, TARGETS, load } = require('../lib/disk-native');
 const { DeleteDisk } = require('../lib/delete-disk');
 const { DeleteJournal } = require('../lib/delete-journal');
+const Checks = require('../lib/delete-checks');
+const lock = require('../lib/meeting-lock');
 const { folders, record, finishing } = require('./call-fixture.cjs');
 
 const OWNER = 'user-1';
@@ -32,16 +34,18 @@ function setup() {
   const at = folders();
   at.data = fs.realpathSync.native(at.data);
   F.useData(at.data);
+  lock.useProfile(at.data);
   const tools = { dataDir: at.data, disk: disk(), journal: new DeleteJournal(at.data, disk()) };
   return { ...at, ...tools, tools };
 }
 
 const READY = { status: 'ready', source: 'file', video_id: 'm-video', stream_url: 'https://stream.example/1', player_url: 'https://player.example/1' };
-/** Recorded, stopped, saved. info: what is different in its record. */
+/** Recorded by this profile, stopped, saved. info: what is different in its record. */
 function finished(id, { info = {}, ago = 5 * 60 * 60 * 1000 } = {}) {
   const call = record(id);
   F.step('finish', finishing(call));
-  change(call, { status: 'ready', export: READY, media_owner: OWNER, page_owner: OWNER, page_pending: undefined, index_pending: undefined, ...info });
+  if (!Checks.ownMark()) throw new Error('This profile has no mark'); // else a call has to rest, and nobody can set the time of a file's last change
+  change(call, { status: 'ready', export: READY, media_owner: OWNER, page_owner: OWNER, made_by: Checks.ownMark(), page_pending: undefined, index_pending: undefined, ...info });
   if (ago) rested(call.dir, ago);
   return call;
 }

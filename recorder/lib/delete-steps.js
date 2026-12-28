@@ -11,7 +11,7 @@ const path = require('node:path');
 const { isDeepStrictEqual: equal } = require('node:util');
 const Gate = require('./meeting-guard');
 const { stat, identify, absent, readText } = require('./file-id');
-const { matches, lasting, refused } = require('./delete-files');
+const { matches, lookAgain, namesIn, SYSTEM, lasting, refused } = require('./delete-files');
 const { fail, flushNames } = require('./delete-disk');
 const { judge } = require('./delete-checks');
 
@@ -71,17 +71,14 @@ function look(c) {
   return c;
 }
 
-/** What a crash left of saves and requests, as the check found it. */
+/** What a crash left of saves and requests, as the check found it. A folder goes only when nothing new is in it. */
 function clear(c, left) {
   if (!Gate.sweepStages(c.id)) throw refused('failed', 'damaged leftover');
   for (const name of left) {
     const file = path.join(c.dir, name), s = stat(file);
     if (!s) continue; // the sweep had it
     if (!s.isDirectory()) fs.unlinkSync(file);
-    else {
-      for (const holder of fs.readdirSync(file)) fs.rmdirSync(path.join(file, holder)); // only empty ones
-      fs.rmdirSync(file);
-    }
+    else try { fs.rmdirSync(file); } catch { throw refused('busy', 'page request'); }
   }
 }
 
@@ -120,6 +117,26 @@ function undoLocked(c, entry, { journal, disk }) {
 
 // ------------------------------------------------------------------- files
 
+/**
+ * A new list of the files, when the person tries a Delete again whose files changed after the click. Everything
+ * online is gone by then. Never at a launch: a change nobody saw has to stop the Delete.
+ */
+function relist(id, { journal }) {
+  return Gate.withDelete(id, c => {
+    const entry = journal.read(c.key);
+    if (!entry) return true;
+    if (entry.phase !== 'files') fail('EINVAL');
+    sameRoot(c, entry);
+    if (placeOf(c, entry) !== 'aside') return true; // removeFiles says what that means
+    if (matches(c.tombstone, entry.files, { partly: true })) return true;
+    if (!marked(c.tombstone, entry)) fail('ESTALE');
+    const files = lookAgain(c.tombstone, entry.files);
+    if (Gate.fingerprint(c.tombstone) !== c.target) fail('ESTALE');
+    journal.save(entry, { files });
+    return true;
+  });
+}
+
 /** index.md without this call's row. Other rows, text of the person's own and line ends stay as they are. */
 function withoutRow(text, id) {
   return text.split(/(?<=\n)/).filter(line => {
@@ -143,7 +160,7 @@ function removeFiles(id, tools, drop = () => {}) {
     const place = placeOf(c, entry);
     if (place === 'here') fail('ESTALE'); // it was put back by hand: nothing in it is touched
     if (place === 'aside') {
-      const dir = c.tombstone, names = () => fs.readdirSync(dir).filter(name => name !== Gate.MARKER);
+      const dir = c.tombstone, names = () => namesIn(dir);
       // Without its marker only an empty folder is left of an earlier try.
       if (!marked(dir, entry) && (names().length || !absent(path.join(dir, Gate.MARKER)))) fail('ESTALE');
       if (!matches(dir, entry.files, { partly: true })) throw refused('failed', 'changed after the click');
@@ -154,6 +171,7 @@ function removeFiles(id, tools, drop = () => {}) {
       if (names().length) fail('EBUSY'); // Windows keeps a name until the last program has closed the file
       if (!c.source) Gate.updateIndexLocked(c, text => withoutRow(text, id)); // an older version can have made a new call of this name
       fs.rmSync(path.join(dir, Gate.MARKER), { force: true });
+      for (const name of SYSTEM) fs.rmSync(path.join(dir, name), { force: true }); // not a folder: that is refused
       fs.rmdirSync(dir);
       flushNames(c.root);
     } else if (c.target) fail('ESTALE'); // the folder that is aside isn't this Delete's
@@ -163,4 +181,4 @@ function removeFiles(id, tools, drop = () => {}) {
   }, { index: true });
 }
 
-module.exports = { setAside, undo, removeFiles, withoutRow };
+module.exports = { setAside, undo, relist, removeFiles, withoutRow };

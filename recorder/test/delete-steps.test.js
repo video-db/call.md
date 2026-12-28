@@ -10,7 +10,7 @@ const Steps = require('../lib/delete-steps');
 const F = require('../lib/call-files');
 const Gate = require('../lib/meeting-guard');
 const { DeleteDisk } = require('../lib/delete-disk');
-const { FOLDER } = require('../lib/delete-journal');
+const { FOLDER, DeleteJournal } = require('../lib/delete-journal');
 const { record, other } = require('./call-fixture.cjs');
 const { OWNER, setup, finished, change, rested } = require('./delete-fixture.cjs');
 
@@ -33,8 +33,12 @@ async function ready({ info } = {}) {
 }
 /** The call's files, as names and bytes. */
 const bytes = dir => Object.fromEntries(fs.readdirSync(dir).filter(name => name !== Gate.MARKER).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
-/** What a Delete puts beside the calls. A lock that a crash cut short is an empty folder of the locks' own. */
-const ours = name => name.startsWith('.callmd-') && !/^\.callmd-(lock-|index\.lock)/.test(name);
+/**
+ * What a Delete puts beside the calls. A lock that a crash cut short is an empty folder of the locks' own, and so is a
+ * save of the list that was cut short before it had any words (meeting-guard.js replace).
+ */
+const ours = (name, i, all, root = process.env.CALL_MD_MEETINGS_DIR) => name.startsWith('.callmd-') && !/^\.callmd-(lock-|index\.lock)/.test(name) &&
+  !(name.startsWith('.callmd-init-') && (fs.statSync(path.join(root, name, 'payload'), { throwIfNoEntry: false })?.size ?? 0) === 0);
 /** Nothing of a Delete is left, and the call is what it was. */
 function untouched(at, was) {
   assert.deepEqual(bytes(at.call.dir), was);
@@ -117,11 +121,12 @@ test('leftovers of a crash go before the list counts', async () => {
   const call = finished(A);
   const dead = other('console.log(process.pid)').stdout.trim() + '-01234567-89ab-cdef-0123-456789abcdef';
   fs.mkdirSync(call.file('.page-post.lock') + '/' + dead, { recursive: true });
+  rested(call.file('.page-post.lock'), 5 * HOUR);
   fs.writeFileSync(call.file('.callmd-01234567-89ab-cdef-0123-456789abcdef.tmp'), 'words');
   fs.writeFileSync(call.file('.callmd-save-' + Gate.digest(A) + '-01234567-89ab-cdef-0123-456789abcdef'), 'words');
   rested(call.dir, 5 * HOUR);
   const job = { id: A, account: OWNER }, looked = Checks.check(job, at.tools);
-  assert.equal(looked.left.length, 3, looked.why);
+  assert.equal(looked.left.length, 4, looked.why);
   Steps.setAside(job, looked, looked.assets, at.tools);
   assert.deepEqual(fs.readdirSync(Gate.tombstonePath(A)).filter(name => name.startsWith('.')), [Gate.MARKER]);
 });
@@ -153,6 +158,54 @@ test('one that changes between two removals stays too', async t => {
   assert.equal(fs.existsSync(path.join(at.tomb, 'info.json')), true);
 });
 
+test('only a new click makes a new list, and then everything goes', async t => {
+  const at = await ready();
+  online(at, at.aside());
+  fs.appendFileSync(path.join(at.tomb, 'summary.md'), 'mine');
+  fs.writeFileSync(path.join(at.tomb, 'coach.json'), '{}');
+  fs.writeFileSync(path.join(at.tomb, '.DS_Store'), 'x');
+  const gone = { code: 'EREFUSED' };
+  assert.throws(() => Steps.removeFiles(A, at.tools), gone);
+  assert.throws(() => Steps.relist(A, at.tools), gone, 'changed a moment ago');
+  const later = Date.now() + 61_000;
+  t.mock.method(Date, 'now', () => later);
+  fs.writeFileSync(path.join(at.tomb, 'mine.txt'), 'mine');
+  assert.throws(() => Steps.relist(A, at.tools), e => e.reason === 'files');
+  fs.unlinkSync(path.join(at.tomb, 'mine.txt'));
+  fs.mkdirSync(path.join(at.tomb, 'pictures'));
+  assert.throws(() => Steps.relist(A, at.tools), gone);
+  fs.rmdirSync(path.join(at.tomb, 'pictures'));
+  const marker = fs.readFileSync(path.join(at.tomb, Gate.MARKER));
+  fs.writeFileSync(path.join(at.tomb, Gate.MARKER), 'x');
+  assert.throws(() => Steps.relist(A, at.tools), { code: 'ESTALE' });
+  fs.writeFileSync(path.join(at.tomb, Gate.MARKER), marker);
+  assert.equal(Steps.relist(A, at.tools), true);
+  assert.equal(Steps.removeFiles(A, at.tools), true);
+  deleted(at);
+  assert.equal(Steps.relist(A, at.tools), true, 'nothing to do');
+});
+
+test('a file that came after the record was removed goes with a new list too', async t => {
+  const at = await ready();
+  online(at, at.aside());
+  for (const name of fs.readdirSync(at.tomb)) if (name !== Gate.MARKER) fs.unlinkSync(path.join(at.tomb, name));
+  fs.writeFileSync(path.join(at.tomb, 'summary.md'), 'late');
+  assert.throws(() => Steps.removeFiles(A, at.tools), { code: 'EREFUSED' });
+  const later = Date.now() + 61_000;
+  t.mock.method(Date, 'now', () => later);
+  Steps.relist(A, at.tools);
+  Steps.removeFiles(A, at.tools);
+  deleted(at);
+});
+
+test('there is no new list before everything online is gone', async () => {
+  const at = await ready();
+  const entry = at.aside();
+  assert.throws(() => Steps.relist(A, at.tools), { code: 'EINVAL' });
+  at.journal.save(entry, { phase: 'online', asked: ['m-video'] });
+  assert.throws(() => Steps.relist(A, at.tools), { code: 'EINVAL' });
+});
+
 test('another folder in the place of the one that is aside is never touched', async () => {
   const at = await ready();
   online(at, at.aside());
@@ -171,7 +224,8 @@ test('a drive that has another number after a restart is still the same one', as
   };
   at.aside();
   let mock = dev(5n);
-  const tools = { ...at.tools, disk: new DeleteDisk({ ...at.disk.native, moveExclusive: (from, to, id) => at.disk.native.moveExclusive(from, to, { ...id, dev: id.dev - 5n }) }) };
+  const disk = new DeleteDisk({ ...at.disk.native, moveExclusive: (from, to, id) => at.disk.native.moveExclusive(from, to, { ...id, dev: id.dev - 5n }) });
+  const tools = { ...at.tools, disk, journal: new DeleteJournal(at.data, disk) };
   const drives = require('../lib/drive');
   const answer = drives.handOver();
   drives.take({ ...answer, id: String(BigInt(answer.id.split(':')[0]) + 5n) + answer.id.slice(answer.id.indexOf(':')) });
@@ -221,7 +275,7 @@ test('only the call\'s own row goes', () => {
 });
 
 // Every place where the process can end, one after the other: before and after each write, flush, move and removal.
-test('a crash at any point ends in "untouched" or "deleted"', { timeout: 600_000 }, async () => {
+for (const kind of ['aside', 'files']) test(`a crash at any point ends in "untouched" or "deleted": ${kind}`, { timeout: 600_000 }, async () => {
   const run = (at, n, work) => spawnSync(process.execPath, ['-e', `
     const fs = require('node:fs'), at = ${n};
     const { disk } = require(${JSON.stringify(path.join(__dirname, 'delete-fixture.cjs'))});
@@ -242,29 +296,27 @@ test('a crash at any point ends in "untouched" or "deleted"', { timeout: 600_000
       ${work}
     }).catch(error => { console.error(error); process.exit(1); });`],
   { cwd: path.join(__dirname, '../lib'), env: { ...process.env, CALL_MD_DEV: '1' }, encoding: 'utf8', timeout: 30000 });
-  for (const kind of ['aside', 'files']) {
-    let n = 1, status;
-    do {
-      const at = await ready(), was = bytes(at.call.dir);
-      if (kind === 'files') online(at, at.aside());
-      const done = run(at, n, kind === 'aside' ? `Steps.setAside(${JSON.stringify(at.job)}, ${JSON.stringify(at.looked)}, ${JSON.stringify(at.looked.assets)}, tools);` : `Steps.removeFiles('${A}', tools);`);
-      status = done.status;
-      assert.ok(status === 42 || status === 0, `${kind} ${n}: ${done.stderr}`);
-      // The next launch.
-      await Gate.investigate(A);
-      if (kind === 'aside') {
-        Steps.undo(A, at.tools);
-        at.journal.sweep(Gate.digest(A));
-        Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
-        untouched(at, was);
-      } else {
-        Steps.removeFiles(A, at.tools);
-        at.journal.sweep(Gate.digest(A));
-        Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
-        deleted(at);
-      }
-      n++;
-    } while (status === 42);
-    assert.ok(n > 15, `${kind}: ${n}`);
-  }
+  let n = 1, status;
+  do {
+    const at = await ready(), was = bytes(at.call.dir);
+    if (kind === 'files') online(at, at.aside());
+    const done = run(at, n, kind === 'aside' ? `Steps.setAside(${JSON.stringify(at.job)}, ${JSON.stringify(at.looked)}, ${JSON.stringify(at.looked.assets)}, tools);` : `Steps.removeFiles('${A}', tools);`);
+    status = done.status;
+    assert.ok(status === 42 || status === 0, `${kind} ${n}: ${done.stderr}`);
+    // The next launch.
+    await Gate.investigate(A);
+    if (kind === 'aside') {
+      Steps.undo(A, at.tools);
+      at.journal.sweep(Gate.digest(A));
+      Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
+      untouched(at, was);
+    } else {
+      Steps.removeFiles(A, at.tools);
+      at.journal.sweep(Gate.digest(A));
+      Gate.withDelete(A, () => Gate.sweepStages(A), { index: true });
+      deleted(at);
+    }
+    n++;
+  } while (status === 42);
+  assert.ok(n > 15, `${kind}: ${n}`);
 });

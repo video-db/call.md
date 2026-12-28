@@ -65,7 +65,8 @@ test('requests nobody knows the end of hold up a Delete', async () => {
   const hour = ago => new Date(now - ago * HOUR).toISOString();
   for (const [info, reason] of [
     [{ page_pending: { post_in_flight: true, post_id: 'p' } }, 'busy'], [{ page_pending: { status: 'uncertain' } }, 'busy'], [{ page_pending: { patch_id: 'p' } }, 'busy'],
-    [{ page_pending: {} }], [{ page_pending: undefined, label_attempts: { one: { at: hour(100) } } }, 'busy'], [{ label_attempts: {} }],
+    [{ page_pending: {} }], [{ page_pending: undefined, label_attempts: { [READY.video_id]: { at: hour(100) } } }, 'busy'],
+    [{ label_attempts: { 'm-before': { at: hour(1) } } }], [{ label_attempts: 'x' }, 'busy'], [{ label_attempts: {} }],
     [{ direct_clip_attempts: { one: { at: hour(23) } } }, 'busy'], [{ direct_clip_attempts: { one: { at: hour(25) } } }], [{ direct_clip_attempts: { one: {} } }, 'busy'],
     [{ direct_clip_attempts: 'x' }, 'busy'], [{ direct_clip_attempts: undefined, clips: [{ status: 'rendering' }] }, 'busy'], [{ clips: [{ stream_url: 'x' }] }],
     [{ clip_attempts: { k: { id: 'x' } } }, 'busy'], [{ clip_attempts: { k: { id: 'x', rejected: true } } }], [{ clip_receipts: { k: { attempt: 'x' } } }, 'busy'],
@@ -97,7 +98,9 @@ test('a call another process holds is busy', async () => {
   const call = finished(A);
   const gate = path.join(at.root, '.callmd-lock-' + Gate.digest(A));
   fs.mkdirSync(gate);
-  fs.writeFileSync(path.join(gate, L.token().replace(/^(\w+\.\w+\.\d+\.\d+)\.\w{12}/, '$1.0123456789ab').replace(/\.\d+\.0123/, '.' + process.ppid + '.0123')), '');
+  const holder = L.token().split('.'); // host, boot, process, its start (0: not known), launch, ...
+  [holder[2], holder[3], holder[4]] = [process.ppid, '0', '0123456789ab'];
+  fs.writeFileSync(path.join(gate, holder.join('.')), '');
   assert.equal(ask(at, call).refused, 'busy');
   assert.equal(fs.existsSync(gate), true);
 });
@@ -124,19 +127,24 @@ test('a claim: busy while its recorder may live, another computer\'s is never ta
 
 test('somebody else\'s call has to rest: its log for 4 hours, its other files for 10 minutes', async () => {
   const at = await ready();
-  const call = finished(A), now = Date.now();
-  const asked = () => Checks.check({ id: A, account: OWNER }, { ...at.tools, now });
+  const call = finished(A, { info: { made_by: undefined } }), now = Date.now() + 5 * HOUR; // nobody can set the time of a file's last change
+  const asked = (more = {}) => Checks.check({ id: A, account: OWNER }, { ...at.tools, now, ...more });
   const touch = (name, ago) => fs.utimesSync(call.file(name), new Date(now - ago), new Date(now - ago));
   for (const [name, ago, reason] of [['events.jsonl', 4 * HOUR - MIN, 'busy'], ['events.jsonl', 4 * HOUR + MIN], ['info.json', 9 * MIN, 'busy'], ['info.json', 11 * MIN],
     ['summary.md', 0, 'busy'], ['summary.md', -HOUR, 'busy'], ['summary.md', 11 * MIN], ['events.jsonl', -24 * 365 * HOUR, 'busy']]) {
     touch(name, ago);
     assert.equal(asked().refused, reason, `${name} ${ago / MIN} min`);
   }
+  // Content of long ago that got here just now, as a synced folder does it.
+  rested(call.dir, 5 * HOUR);
+  const said = now => { const { refused, why } = asked({ now }); return refused && why; };
+  assert.equal(said(Date.now() + 9 * MIN), 'changed lately');
+  assert.equal(said(Date.now() + 11 * MIN), undefined);
 });
 
 test('its own call doesn\'t have to rest, and the mark allows nothing else', async t => {
   const at = await ready();
-  const call = finished(A, { ago: 0 });
+  const call = finished(A, { ago: 0, info: { made_by: undefined } });
   refuses(at, call, 'busy');
   t.mock.method(L, 'holder', () => ({ profile: '0123456789ab', folder: 'ba9876543210' }));
   assert.equal(Checks.ownMark(), '0123456789ab.ba9876543210');
@@ -198,33 +206,50 @@ test('everything that was made is named: files of both sides, a second video, fi
 test('leftovers of a crash are told from everything else', async () => {
   const at = await ready();
   const call = finished(A);
-  const put = (name, folder, inside) => {
+  const put = (name, folder, inside, ago = 5 * HOUR) => {
     const to = path.join(call.dir, name);
     if (folder) { fs.mkdirSync(to); if (inside) fs.mkdirSync(path.join(to, inside)); }
     else fs.writeFileSync(to, 'words of the call');
-    rested(call.dir, 5 * HOUR);
+    if (inside) rested(to, ago);
+    rested(call.dir, ago);
     return () => fs.rmSync(to, { recursive: true });
   };
   const dead = other('console.log(process.pid)').stdout.trim() + '-' + randomUUID();
   const live = process.pid + '-' + randomUUID();
   for (const [args, reason] of [
     [['.callmd-save-' + Gate.digest(A) + '-' + randomUUID()]], [['.callmd-' + randomUUID() + '.tmp']], [['.page-post.lock', true, dead]], [['.page-ack.lock', true]],
-    [['.page-post.lock', true, live], 'busy'], [['.page-post.lock', true, 'other'], 'busy'],
+    [['.page-post.lock', true, live], 'busy'], [['.page-post.lock', true, 'other'], 'busy'], [['.page-post.lock', true, live, 25 * HOUR]],
+    [['.page-post.lock', true, dead, 9 * MIN], 'busy'], [['.page-ack.lock', true, '', 9 * MIN], 'busy'], [['.page-ack.lock', true, dead, 11 * MIN]],
     [['.callmd-save-' + Gate.digest(B) + '-' + randomUUID()], 'failed'], [['.callmd-something'], 'failed'], [['pictures', true], 'failed'], [['.page-other.lock', true], 'failed'],
   ]) {
     const remove = put(...args);
     if (reason) refuses(at, call, reason, { message: args[0] });
     else {
       const answer = ask(at, call);
-      assert.deepEqual([answer.refused, answer.left], [undefined, [args[0]]], args[0] + ' ' + answer.why);
+      assert.deepEqual([answer.refused, answer.left], [undefined, [...(args[2] ? [args[0] + '/' + args[2]] : []), args[0]]], args[0] + ' ' + answer.why);
       assert.ok(!answer.files.some(([name]) => name === args[0]));
     }
     remove();
   }
-  // The person's own file in the folder is one of its files.
-  put('notes.txt');
-  assert.ok(ask(at, call).files.some(([name]) => name === 'notes.txt'));
-  fs.linkSync(call.file('notes.txt'), path.join(at.data, 'second'));
+  fs.linkSync(call.file('metrics.md'), path.join(at.data, 'second'));
+  refuses(at, call, 'failed');
+});
+
+test('the person\'s own file in the folder is refused, and what the system puts there is not looked at', async () => {
+  const at = await ready();
+  const call = finished(A);
+  for (const name of ['.DS_Store', 'Thumbs.db', 'desktop.ini']) fs.writeFileSync(call.file(name), 'now');
+  const answer = ask(at, call);
+  assert.equal(answer.refused, undefined, answer.why);
+  assert.ok(!answer.files.some(([name]) => /DS_Store|Thumbs|desktop/.test(name)));
+  assert.equal(matches(call.dir, answer.files), true);
+  for (const name of ['notes.txt', 'info.json.bak', '.hidden']) {
+    fs.writeFileSync(call.file(name), 'mine');
+    refuses(at, call, 'files', { message: name });
+    fs.unlinkSync(call.file(name));
+  }
+  fs.rmSync(call.file('.DS_Store'));
+  fs.symlinkSync(at.data, call.file('.DS_Store'));
   refuses(at, call, 'failed');
 });
 

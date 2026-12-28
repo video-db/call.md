@@ -58,6 +58,7 @@ const ELSEWHERE = /^(L|this\.paths|rec\.paths)\.(state|current|upcoming|recorder
 
 const UNNAMED = {
   // The data folder, under a variable's name.
+  "recorder/lib/disk-note.js writeJson path.join(this.dataDir, 'disk-module.json')": [1, 'the note that the disk module is in use, in the data folder'],
   'recorder/lib/call-files.js writeJson hintFile': [1, 'the list of rows still to be added, in the data folder'],
   'recorder/lib/recording-owner.js writeJson proofFile': [2, 'what current.json said at launch, in the data folder'],
   'recorder/lib/clip-attempt.js writeJson file': [1, "a clip's receipt under media/ in the data folder: the line above it takes info.json"],
@@ -114,6 +115,10 @@ const DIRECT = {
   'recorder/lib/pages.js': [8, "the page's lock folders, made in a folder that has to be there, and its replies, moved inside the guard"],
   'recorder/lib/recorder.js': [3, 'a start that failed removes its new folder inside the guard, and Quit flushes a log it opens without creating'],
   'recorder/lib/call-delete.js': [4, 'Delete, which is off in this version'],
+  'recorder/lib/delete-disk.js': [3, "Delete's own folder and files in the data folder, and its marker beside the calls"],
+  'recorder/lib/delete-journal.js': [5, "Delete's journal, in the data folder"],
+  'recorder/lib/delete-steps.js': [9, 'Delete itself, under the lock of its call'],
+  'recorder/lib/disk-trial.js': [2, 'a folder of its own in the data folder'],
   'recorder/lib/media-job.js': [1, "removes a receipt in the data folder"],
   'recorder/boot/boot.js': [2, DATA],
   'recorder/boot/standalone.js': [3, DATA],

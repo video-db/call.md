@@ -53,6 +53,7 @@ const { SERVERS } = require('./release');
 const Pages = require('./pages');
 const { CallDeletes, unknownMedia } = require('./call-delete');
 const { ownMark } = require('./delete-checks');
+const Attempts = require('./call-attempts');
 const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
@@ -6428,7 +6429,7 @@ class Recorder {
     if (this.deletes?.state(meetingId) || !info || !videoId || !info.collection_id) return Promise.resolve(null);
     let name = videoName(info);
     if (renameOnly && videoId !== (info.export?.video_id || info.label?.video_id)) return Promise.resolve(null);
-    if (!info.video_title_pending && info.label && info.label.video_id === videoId && info.label.named && info.label.indexed !== false && info.label.name === name) {
+    if (!info.video_title_pending && !Attempts.renameOwed(info, videoId) && info.label && info.label.video_id === videoId && info.label.named && info.label.indexed !== false && info.label.name === name) {
       return Promise.resolve(info.label);
     }
     // Whether this video's spoken words are indexed already, as the label said when this began: only a real true counts, and
@@ -6446,9 +6447,9 @@ class Recorder {
     let vdb;
     const saveLabel = (read, label) => store.patiently(() => {
       const fresh = read();
-      const next = { ...fresh, label };
-      const synced = next.video_title_pending === videoId && label.named && label.name === videoName(next);
-      if (synced) delete next.video_title_pending;
+      const next = { ...(label.named ? Attempts.renameSettled(fresh, videoId) : fresh), label };
+      const synced = label.named && label.name === videoName(next);
+      if (synced && next.video_title_pending === videoId) delete next.video_title_pending;
       if (store.writeJson(infoFile, next, undefined, { ...LABEL, base: fresh, capture: origin?.read }) === false) throw new MediaPaused();
       if (synced) this.pendingRenames.delete(meetingId);
     });
@@ -6471,9 +6472,9 @@ class Recorder {
         name = videoName(guard());
         return name;
       };
-      const r = await vdb.labelVideo(info.collection_id, videoId, {
+      const r = await this.sendName(infoFile, videoId, guard, () => vdb.labelVideo(info.collection_id, videoId, {
         name: desiredName(), desiredName, metadata: videoMetadata(info), index: askIndex, languageCode: language && language !== 'auto' ? language : null, guard,
-      });
+      }));
       const now = guard();
       // Naming may have finished during the initial update or indexing.
       // Save the index first so a later rename can never repeat it.
@@ -6506,7 +6507,8 @@ class Recorder {
           if (fresh.label?.video_id !== videoId || fresh.label.at !== label.at || videoName(fresh) !== name) throw new MediaPaused();
           return fresh;
         };
-        const renamed = await vdb.labelVideo(info.collection_id, videoId, { name: desiredName(), metadata: videoMetadata(now), index: false, guard: sameLabel });
+        const renamed = await this.sendName(infoFile, videoId, sameLabel,
+          () => vdb.labelVideo(info.collection_id, videoId, { name: desiredName(), metadata: videoMetadata(now), index: false, guard: sameLabel }));
         const later = sameLabel();
         if (renamed.named) {
           await saveLabel(sameLabel, { ...later.label, named: true, name, v: VIDEO_NAMES_V });
@@ -6679,6 +6681,25 @@ class Recorder {
       await Promise.race([read, limit]);
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Sends a video's name, noted in the call's record first. The note goes with the label that says so, or here when
+   * VideoDB clearly refused it. In every other case it stays, and the name is sent again.
+   */
+  async sendName(file, videoId, guard, send) {
+    const save = (next) => store.patiently(() => {
+      const now = guard();
+      const changed = next(now, videoId);
+      if (changed !== now) store.writeJson(file, changed, undefined, { ...LABEL, base: now, intent: true });
+    });
+    if (!Attempts.renameOwed(guard(), videoId)) await save(Attempts.noteRename);
+    try {
+      return await send();
+    } catch (error) {
+      if (!(error instanceof MediaPaused) && !isRetryableRenameError(error)) await save(Attempts.renameSettled).catch(() => {}); // else it is sent again
+      throw error;
     }
   }
 
@@ -7124,7 +7145,11 @@ class Recorder {
     // Registration must survive a signed-out launch, even when legacy page
     // recovery has to wait for evidence of capture ownership.
     const labelVideoId = info.export?.video_id || info.label?.video_id;
-    const rename = labelVideoId && info.video_title_pending === labelVideoId;
+    const age = Date.now() - Date.parse(info.ended_at || info.started_at);
+    const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
+    // A name whose answer was lost goes again. A video that has no label yet gets one further down, with its word index.
+    const rename = labelVideoId && (info.video_title_pending === labelVideoId ||
+      (Attempts.renameOwed(info, labelVideoId) && (info.label?.video_id === labelVideoId || !recent || index >= 30)));
     if (rename) this.pendingRenames.set(id, labelVideoId);
     if (!info.media_owner && info.status !== 'recording' &&
         (info.page_pending || Pages.needsRecordingUpdate(info, { legacy: true }) || info.export?.status === 'pending' || this.saveRecord(id, info))) {
@@ -7132,8 +7157,6 @@ class Recorder {
       job.verifyOwner().then(() => this.resumeMeeting(id, index, job.guard())).catch(() => {});
       return;
     }
-    const age = Date.now() - Date.parse(info.ended_at || info.started_at);
-    const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
     const mix = age < EXPORT_STALE_MS || recent;
     let retryRepair = false;
     if (info.export?.status === 'ready' && this.pendingRecordings.get(id) === 'export') {
@@ -8646,14 +8669,15 @@ class Recorder {
         sameVideo();
         let r;
         try {
-          r = await vdb.labelVideo(next.collection_id, next.label.video_id, { name, metadata: videoMetadata(next), index: false, guard: sameVideo });
+          r = await this.sendName(infoFile, next.label.video_id, sameVideo,
+            () => vdb.labelVideo(next.collection_id, next.label.video_id, { name, metadata: videoMetadata(next), index: false, guard: sameVideo }));
         } finally {
           sameVideo();
         }
         if (r?.named) {
           await store.patiently(() => {
             const later = sameVideo();
-            store.writeJson(infoFile, { ...later, label: { ...later.label, named: true, name, v: VIDEO_NAMES_V } }, undefined, { ...LABEL, base: later });
+            store.writeJson(infoFile, { ...Attempts.renameSettled(later, next.label.video_id), label: { ...later.label, named: true, name, v: VIDEO_NAMES_V } }, undefined, { ...LABEL, base: later });
           });
           this.clearLabelRetry(meetingId);
         } else {
@@ -8723,12 +8747,12 @@ class Recorder {
           const ours = current !== null && earlierVideoNames(info).has(current);
           guard();
           if (ours && current !== name) {
-            await client.labelVideo(info.collection_id, label.video_id, { name, index: false, guard });
+            await this.sendName(file, label.video_id, guard, () => client.labelVideo(info.collection_id, label.video_id, { name, index: false, guard }));
             counts.renamed++;
           } else counts.kept++;
           await store.patiently(() => {
             const now = guard();
-            store.writeJson(file, { ...now, label: { ...now.label, v: VIDEO_NAMES_V, ...(ours ? { name } : { kept_name: true }) } }, undefined, { ...LABEL, base: now });
+            store.writeJson(file, { ...Attempts.renameSettled(now, label.video_id), label: { ...now.label, v: VIDEO_NAMES_V, ...(ours ? { name } : { kept_name: true }) } }, undefined, { ...LABEL, base: now });
           });
         } catch (error) {
           if (error instanceof MediaPaused) continue;
@@ -8971,23 +8995,38 @@ class Recorder {
     const vdb = await this.client();
     guard(vdb?.apiKey);
     if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
-    let made;
+    // Publishing and other clips can finish while VideoDB cuts this clip.
+    const file = path.join(dir, 'info.json');
+    const attempt = Attempts.newClip();
+    const forget = () => store.patiently(() => {
+      const now = guard(vdb.apiKey);
+      writeClipJson(file, Attempts.clipSettled(now, attempt), now);
+    }).catch(() => {}); // the note stays: after a day it no longer counts
+    let made, sent = false;
+    const sending = () => {
+      const now = guard(vdb.apiKey);
+      store.writeJson(file, Attempts.noteClip(now, attempt), undefined, { writer: 'clip', requires: ['export', 'media_owner'], base: now, intent: true });
+      sent = true;
+    };
     try {
-      made = await vdb.clip(info.collection_id, rec.video_id, rs, re, () => guard(vdb.apiKey));
+      made = await vdb.clip(info.collection_id, rec.video_id, rs, re, () => guard(vdb.apiKey), sending);
     } catch (error) {
+      if (sent && refusedMediaWrite(error)) await forget();
       guard();
+      if (!sent && store.TRANSIENT_IO.has(error.code)) return clipUnavailable(true);
       const blocked = credits.asInsufficientCredit(error, this.billingUrl());
       if (blocked) return this.blockAccount(blocked);
       throw error;
     }
     guard();
     const { playerUrl, streamUrl } = playbackLinks(made);
-    if (!playerUrl) return clipUnavailable();
+    if (!playerUrl) {
+      await forget();
+      return clipUnavailable();
+    }
     const clipInfo = { title: clean(title, 120) || null, start: T.formatClock(s), end: T.formatClock(e), player_url: playerUrl, stream_url: streamUrl, created_at: new Date().toISOString() };
-    // Publishing and other clips can finish while VideoDB cuts this clip.
-    const file = path.join(dir, 'info.json');
     const fresh = guard();
-    writeClipJson(file, { ...fresh, clips: [...(fresh.clips || []), clipInfo] }, fresh);
+    writeClipJson(file, { ...Attempts.clipSettled(fresh, attempt), clips: [...(fresh.clips || []), clipInfo] }, fresh);
     return { ok: true, meeting_id: id, ...clipInfo, access: 'Anyone with the link can play it.' };
   }
 

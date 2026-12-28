@@ -32,7 +32,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
  * files      everything online is gone; the call's files are being removed.
  */
 const NEXT = { prepared: ['prepared', 'undoing', 'online', 'files'], undoing: ['undoing'], online: ['online', 'files'], files: ['files'] };
-/** What says which Delete this is. It never changes after the first state. */
+/** What says which Delete this is. It never changes after the first state, but for the files: see save. */
 const FIXED = ['v', 'id', 'generation', 'root', 'folder', 'session', 'started', 'collection', 'owner', 'page', 'assets', 'files', 'row'];
 
 const text = value => typeof value === 'string' && value.length > 0;
@@ -53,7 +53,7 @@ function sound(e, key) {
     // Without an account and a collection there is nothing online that may be asked for.
     (e.owner !== null || (e.page === null && !e.assets.length)) && (e.collection !== null || !e.assets.length) &&
     Array.isArray(e.files) && e.files.every(f => Array.isArray(f) && f.length === 2 && plain(f[0]) && text(f[1])) &&
-    new Set(e.files.map(f => f[0])).size === e.files.length && e.files.some(f => f[0] === 'info.json') &&
+    new Set(e.files.map(f => f[0])).size === e.files.length && (e.phase === 'files' || e.files.some(f => f[0] === 'info.json')) &&
     e.row && typeof e.row === 'object' && Object.hasOwn(NEXT, e.phase) && Number.isSafeInteger(e.number) &&
     list(e.asked, target => targets.includes(target)) && list(e.gone, target => e.asked.includes(target)) &&
     (!['prepared', 'undoing'].includes(e.phase) || !e.asked.length) &&
@@ -116,9 +116,12 @@ class DeleteJournal {
     return entry;
   }
 
-  /** The next state. entry stays as it was; the new one is returned once it is on the disk. */
+  /**
+   * The next state. entry stays as it was; the new one is returned once it is on the disk. files: a new list, only for
+   * a Delete whose files are being removed and only when the person tries it again (delete-steps.js relist).
+   */
   save(entry, change) {
-    if (Object.keys(change).some(name => !['phase', 'asked', 'gone'].includes(name))) fail('EINVAL');
+    if (Object.keys(change).some(name => !['phase', 'asked', 'gone', ...(entry.phase === 'files' ? ['files'] : [])].includes(name))) fail('EINVAL');
     const next = { ...entry, ...change, number: entry.number + 1 };
     const grows = name => entry[name].every(target => next[name].includes(target));
     if (!NEXT[entry.phase].includes(next.phase) || !grows('asked') || !grows('gone')) fail('EINVAL');
@@ -154,9 +157,15 @@ class DeleteJournal {
     this.current(entry);
     const key = digest(entry.id);
     this.sweep(key);
-    for (const number of this.numbers(key).reverse()) fs.unlinkSync(this.file(key, number));
+    const [last, ...before] = this.numbers(key);
+    for (const number of before.reverse()) fs.unlinkSync(this.file(key, number));
+    if (before.length) flushNames(this.dir); // else a power cut could bring back an earlier state without the last one
+    fs.unlinkSync(this.file(key, last));
     flushNames(this.dir);
   }
+
+  /** The same for every call, at launch: only this thread writes any. */
+  sweepAll() { for (const key of new Set(this.names().map(name => STAGE.exec(name)?.[1]).filter(Boolean))) this.sweep(key); }
 
   /** Removes unfinished states of a call. They never had a say, and hold what the journal holds. */
   sweep(key) {

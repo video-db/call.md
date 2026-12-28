@@ -803,11 +803,13 @@ class VideoDB {
   }
 
   /** A clip of the exported recording between two offsets (seconds). */
-  async clip(collectionId, videoId, start, end, guard = () => {}) {
+  /** sending: called right before the request that makes it. When it throws, nothing is made. */
+  async clip(collectionId, videoId, start, end, guard = () => {}, sending = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
     guard();
     const video = await coll.getVideo(videoId);
     guard();
+    sending();
     const streamUrl = await video.generateStream([[start, end]]);
     return playbackLinks({ streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) });
   }

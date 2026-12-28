@@ -11,6 +11,7 @@
  *   unmatched    its record doesn't name what was made in VideoDB
  *   account      not the account that the call belongs to
  *   unavailable  the disk module is missing or off
+ *   files        the person's own files are in its folder
  *   gone         there is no such call
  *   failed       anything else
  */
@@ -26,6 +27,7 @@ const lookup = require('./system-lookup');
 const { stat, realPath } = require('./file-id');
 const { look, lasting, refused } = require('./delete-files');
 const { madeFor } = require('./delete-media');
+const { renameOwed } = require('./call-attempts');
 
 /** The mark a call gets from the profile that records it, or null when this profile can't be told from another one. */
 function ownMark() {
@@ -99,7 +101,7 @@ const map = value => {
 function unsettled(info, now) {
   const page = info.page_pending;
   if (page && (page.post_in_flight || page.patch_id || page.conflict || page.status === 'uncertain')) return 'page';
-  if (map(info.label_attempts).length) return 'rename';
+  if (map(info.label_attempts).length && [info.export?.video_id, info.label?.video_id].some(id => id && renameOwed(info, id))) return 'rename';
   // A lost direct clip is only a link into the recording. After a day it no longer holds up a Delete.
   if (map(info.direct_clip_attempts).some(clip => !(now - Date.parse(clip?.at) >= CLIP_WAITS_MS))) return 'clip';
   if (map(info.clip_receipts).length || map(info.clip_attempts).some(clip => clip?.rejected !== true || clip.reserved || clip.previous) ||

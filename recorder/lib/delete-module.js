@@ -10,7 +10,7 @@ const path = require('node:path');
 const { DiskNote } = require('./disk-note');
 
 const TRIAL = path.join(__dirname, 'disk-trial.js');
-const LIMIT_MS = 10_000;
+const LIMIT_MS = 30_000; // a busy computer, or a virus scan of the module at its first start, can take over ten seconds
 
 class DeleteModule {
   /** fork(file, args): starts a file of the app in a process of its own. It answers with a message. */

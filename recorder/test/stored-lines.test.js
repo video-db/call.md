@@ -13,6 +13,8 @@ const { Recorder } = require('../lib/recorder');
 const { VideoDB } = require('../lib/videodb');
 const store = require('../lib/store');
 const { saidWhileMuted } = require('../lib/transcript');
+const { buildReview, loadMeeting } = require('../lib/review');
+const { summarySources } = require('../lib/summary-ai');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { FakeTranscripts } = require('./fake-transcripts');
@@ -689,6 +691,25 @@ for (const [what, uses] of [
   });
 }
 
+test('after Stop, the file is held after the first of two missing lines was written: each is there once', async (t) => {
+  const c = await call(t, { timing: { storedTriesMs: [80], storedOfflineMs: 60_000, storedHeldMs: [5, 10] } });
+  c.server.say('me', 'Hello there.');
+  await until(() => c.texts().length === 1, 10_000, 'the live line');
+  c.server.gone('me');
+  await tick(10);
+  c.server.say('me', 'Nobody sent this one.');
+  c.server.say('me', 'Nor this one.');
+  await c.rec.stop('user');
+  const reading = c.rec.storedReads.get(c.m.id);
+  const held = hold(t, c, (name, how) => name === 'events.jsonl' && how === 'append' && c.texts().includes('Nobody sent this one.'));
+  await until(() => held.tries.length > 3, 10_000, 'the looks');
+  assert.deepEqual(c.texts(), ['Hello there.', 'Nobody sent this one.'], 'held in the middle');
+  held.let();
+  assert.equal(await reading, 2);
+  assert.deepEqual(c.texts(), ['Hello there.', 'Nobody sent this one.', 'Nor this one.']);
+  for (const x of c.texts()) assert.equal(count(c.transcript(), x), 1, `${x} in transcript.md`);
+});
+
 test('after Stop, the details of the call are held from the start: the lines are still read once they are free', async (t) => {
   const c = await call(t, { timing: { storedTriesMs: [40], storedHeldMs: [5] } });
   c.server.say('me', 'Hello there.');
@@ -778,7 +799,14 @@ test('after Stop, VideoDB answers with errors: one more round when the recording
   assert.equal(await filling, 1);
   assert.equal(c.logged(/stored could not be read/).length, tried + 4);
   assert.deepEqual([seen.reads, seen.open, c.info().stored_lines.status], [1, 'failed', 'failed']);
-  assert.ok(c.texts().includes('Welcome to the call.'));
+  // Nothing says whose words these are: they are saved without a side, and stand everywhere the call is read.
+  const opening = 'Welcome to the call.';
+  assert.deepEqual(c.events().filter((e) => e.t === 'unnamed').map((e) => [e.text, e.src]), [[opening, undefined]]);
+  assert.ok(!c.texts().includes(opening));
+  assert.match(c.transcript(), /Unknown speaker:\*\* Welcome to the call\./, 'transcript.md');
+  const page = buildReview(loadMeeting(c.m.dir, c.info(), { strict: true }));
+  assert.deepEqual(page.lines.filter((l) => l.text === opening).map((l) => l.unnamed), [true], "the call's page");
+  assert.deepEqual(summarySources(page.lines).filter((l) => l.quote === opening).map((l) => l.speaker), ['Unknown speaker'], 'the summary');
   assert.ok(c.info().transcript_head);
   c.server.broken = false;
   assert.equal(await c.rec.readStoredLines(c.m.id, { last: true }), null, 'and no stored line is added after that');

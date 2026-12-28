@@ -70,6 +70,8 @@ const TITLE_MAX = 40;
 const RECENT_TITLE_MAX = 32;
 
 const recordingNow = (s) => s.status === 'recording' || s.status === 'paused';
+// Saved, but its file is still being closed (closing): a start is refused, as while saving.
+const savingNow = (s) => s.status === 'stopping' || (s.status === 'idle' && s.closing === true);
 
 /** A title short enough for a menu line or a button, cut at a word where it can be. */
 function shortTitle(title, max = TITLE_MAX) {
@@ -83,7 +85,7 @@ function shortTitle(title, max = TITLE_MAX) {
 /** What Call.md is doing, in a few words: the first line of the menu bar menu and the icon's tooltip. */
 function header(s) {
   if (recordingNow(s)) return `${s.status === 'paused' ? 'Paused' : 'Recording'} · ${shortTitle(s.title || 'Meeting')}`;
-  if (s.status === 'stopping') return 'Saving the recording';
+  if (savingNow(s)) return 'Saving the recording';
   if (s.status === 'signin') return 'Waiting for sign-in';
   if (s.status === 'starting') return 'Starting';
   if (s.signingIn) return 'Waiting for sign-in';
@@ -173,7 +175,7 @@ function recordingItems(s) {
   if (s.status === 'signin') return signInItems();
   if (s.status === 'starting') return [{ label: 'Cancel Recording', icon: ICONS.cancel, accelerator: keys.stop, action: 'stop' }];
   if (!recordingNow(s)) {
-    return [{ label: 'Start Recording', icon: ICONS.record, accelerator: keys.record, enabled: s.status === 'idle', action: 'start' }];
+    return [{ label: 'Start Recording', icon: ICONS.record, accelerator: keys.record, enabled: s.status === 'idle' && !savingNow(s), action: 'start' }];
   }
   return [
     { label: s.status === 'paused' ? 'Resume' : 'Pause', icon: s.status === 'paused' ? ICONS.resume : ICONS.pause, accelerator: keys.record, action: 'toggle-pause' },
@@ -188,7 +190,7 @@ function recordingItems(s) {
  */
 function audioItems(s) {
   const muted = s.muted || {};
-  const enabled = s.status === 'idle' || recordingNow(s);
+  const enabled = (s.status === 'idle' && !savingNow(s)) || recordingNow(s);
   return [
     { label: 'Microphone', type: 'checkbox', icon: ICONS.microphone, checked: !muted.me, enabled, action: 'microphone' },
     // No Computer Audio switch; only when it was turned off
@@ -300,7 +302,7 @@ function appMenu(s, { dev = false } = {}) {
       submenu: [
         { label: 'Open Call.md Window', action: 'open-app' },
         // As Record on the bar, without its count-in (as the record shortcut it shows): only when a recording can start.
-        { label: 'New Recording', ...(keys.record ? { accelerator: keys.record } : {}), enabled: s.status === 'idle' && Boolean(s.signedIn) && !s.signingIn, action: 'start' },
+        { label: 'New Recording', ...(keys.record ? { accelerator: keys.record } : {}), enabled: s.status === 'idle' && !savingNow(s) && Boolean(s.signedIn) && !s.signingIn, action: 'start' },
         SEP,
         // Not the system's Close: that would close the floating controls too, when a card's field has the keyboard.
         { label: 'Close Window', accelerator: 'CommandOrControl+W', menuKey: true, action: 'close-window' },
@@ -356,7 +358,7 @@ function accountItems(s) {
 /** The menu bar menu. */
 function trayMenu(s) {
   const now = recordingNow(s);
-  const items = [{ label: 'Open Call.md', icon: ICONS.controls, action: 'open-app' }, SEP, { label: s.status === 'idle' && !s.signingIn ? `Call.md · ${header(s)}` : header(s), enabled: false }];
+  const items = [{ label: 'Open Call.md', icon: ICONS.controls, action: 'open-app' }, SEP, { label: s.status === 'idle' && !s.signingIn && !savingNow(s) ? `Call.md · ${header(s)}` : header(s), enabled: false }];
   const sending = sendingLine(s);
   if (sending) items.push({ label: sending, enabled: false });
   // Out of credits: the fix is on the first screen of the menu, not only in the account submenu.

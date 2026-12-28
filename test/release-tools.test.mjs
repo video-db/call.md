@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkReleaseSource, compareVersions, changelogTop, versionProblems, releaseConfigProblems } from '../scripts/release-preflight.mjs';
 import { decideWorktree, decideBranch } from '../scripts/release-cleanup.mjs';
+import { putAddons } from './sim/disk-addons.mjs';
+
+const RELEASE = JSON.parse(readFileSync(new URL('../recorder/lib/release.json', import.meta.url), 'utf8'));
 
 const plugin = { version: '2.0.4' };
 const marketplace = { plugins: [{ version: '2.0.4' }] };
@@ -23,11 +26,17 @@ test('a release needs the same version in plugin.json, marketplace.json and the 
   assert.equal(versionProblems({ plugin, marketplace, changelog: '## Unreleased (2.0.4)\n' }).length, 1);
 });
 
-test('a release is on production with Sign in with VideoDB and capture pinned for Windows and Linux [RT-03]', () => {
-  const good = { servers: null, sign_in: 'browser', oauth_client_ids: { production: 'x' }, capture: { checksums: { 'win32-x64': 'a', 'linux-x64': 'b' } } };
+test('a release is on production with Sign in with VideoDB and capture pinned for Windows and Linux [RT-03]', (t) => {
+  const diskSource = mkdtempSync(join(tmpdir(), 'callmd-disk-'));
+  t.after(() => rmSync(diskSource, { recursive: true, force: true }));
+  const good = { servers: null, sign_in: 'browser', oauth_client_ids: { production: 'x' }, capture: { checksums: { 'win32-x64': 'a', 'linux-x64': 'b' } }, disk: putAddons(diskSource, RELEASE).disk };
   assert.deepEqual(releaseConfigProblems(good), []);
   assert.equal(releaseConfigProblems({ ...good, servers: 'dev' }).length, 1);
   assert.equal(releaseConfigProblems({ ...good, capture: { checksums: { 'win32-x64': 'a' } } }).length, 1);
+  assert.deepEqual(releaseConfigProblems({ ...good, disk: undefined }), ['release.json has no usable "disk" entry']);
+  const open = structuredClone(good.disk);
+  open.targets['win32-x64'].sha256 = null;
+  assert.deepEqual(releaseConfigProblems({ ...good, disk: open }), ['release.json pins no disk addon for win32-x64']);
 });
 
 const tree = { isSelf: false, isMain: false, underConductor: false, dirty: false, inUse: false, extraIgnored: [], unpublished: [], releases: [], notInMain: 0, pushed: true, openPr: false, branch: 'next-feature', behind: 0 };

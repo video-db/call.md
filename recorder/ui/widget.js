@@ -38,6 +38,7 @@ let askMarkOf = undefined; // the assistant whose mark Ask shows (null: the spar
 const statusEl = $('status');
 const timeEl = $('time');
 const speakerBtn = $('speaker');
+const speakerTip = speakerBtn.getAttribute('aria-label');
 const panel = $('panel');
 const txBox = $('tx'); // the live transcript's panel, between the bar and the panel above it
 let txOn = false; // the transcript's panel shows
@@ -113,6 +114,7 @@ function clock(ms) {
 
 function view() {
   const s = state.status;
+  if (s === 'idle' && state.closing) return 'stopping'; // the last recording's file is still being closed: no start is accepted yet
   if (s === 'idle' && state.blocked) return 'blocked';
   if (s === 'idle' && !state.signedIn) return 'signedout';
   if (s === 'idle' && countdown) return 'counting';
@@ -300,8 +302,13 @@ function renderBar(now) {
   );
   chMe.setAttribute('aria-pressed', String(micOff));
   const spkOff = isLive && Boolean(muted.them);
+  speakerBtn.inert = !spkOff;
   if (!frozenWidths) speakerBtn.hidden = !spkOff;
-  if (spkOff) setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
+  if (spkOff) setTip(speakerBtn, speakerTip);
+  else {
+    delete speakerBtn.dataset.tip;
+    speakerBtn.removeAttribute('aria-label');
+  }
   expandBtn.classList.toggle('warning', spkOff);
   // The People button: during a call with speaker names, how many there are; it opens their list.
   const people = isLive && state.names ? state.people || [] : [];

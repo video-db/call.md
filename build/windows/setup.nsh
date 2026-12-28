@@ -10,7 +10,7 @@ Caption "Call.md"
   System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\call.ico", i 1, i 0, i 0, i 0x50) p.r1'
   System::Call '*(&w64 "Call.md") p.r2'
   System::Call '*(&w100 "${title}") p.r3'
-  System::Call '*(&w200 "${body}") p.r4'
+  System::Call `*(&w200 "${body}") p.r4` ; backticks: a text may have an apostrophe
   System::Call '*(&w64 "${action}") p.r5'
   System::Call '*(i 100, p r5) p.r6'
   System::Call '*(i 96, p 0, p 0, i 10, i ${cancel}, p r2, p r1, p r3, p r4, i 1, p r6, i 100, i 0, p 0, i 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, i 0) p.r7'
@@ -76,10 +76,20 @@ Caption "Call.md"
         !else
           !insertmacro prompt "Call.md is recording" "Stop the recording, then install." "OK" 0
         !endif
+      ${ElseIf} $0 == 14
+        !insertmacro prompt "Call.md is busy" "Call.md is still saving a recording. Wait a few minutes and try again. If this keeps happening, restart your computer." "OK" 0
       ${Else}
-        !insertmacro prompt "Call.md is busy" "Wait for Call.md to finish, then try again." "OK" 0
+        !insertmacro prompt "Call.md is busy" "Wait for Call.md to finish, or quit it. If it stays open, quit again and choose Quit now when asked. Then try again." "OK" 0
       ${EndIf}
     ${EndIf}
+    !ifndef BUILD_UNINSTALLER
+      ; A restart Call.md asked for must not leave it closed: the version that is still there opens again.
+      ${If} ${Silent}
+      ${AndIf} ${isUpdated}
+      ${AndIf} ${isForceRun}
+        Exec '"$INSTDIR\Call.md.exe" --updated'
+      ${EndIf}
+    !endif
     SetErrorLevel 2
     Quit
   ${EndIf}

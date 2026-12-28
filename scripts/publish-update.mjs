@@ -25,11 +25,12 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, paths } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, paths, release } from './lib/common.mjs';
 import { archiveName, diskImageName, sha256Of, LIPO_ARCH } from './build-standalone.mjs';
 import { SIGNING_HOME, SIGNING_NAME, isDeveloperIdRequirement } from './lib/signing.mjs';
 import { PUBLISH_BASE, PUBLISH_PROJECT } from './lib/publish-target.mjs';
 import { stepsFor } from './lib/stepping-stones.mjs';
+import { checkArchiveNames, checkProduct } from './lib/disk-package.mjs';
 
 const require = createRequire(import.meta.url);
 const { verifiedPayload, winInstallerName, linuxPackageName } = require('../recorder/lib/updates.js');
@@ -49,6 +50,7 @@ function checksum(file) {
 function checkApp(zip, arch, version) {
   const dir = fs.mkdtempSync(paths.userPath(path.join(os.tmpdir(), 'callmd-publish-')));
   try {
+    checkArchiveNames(execFileSync('/usr/bin/zipinfo', ['-1', zip], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n').filter(Boolean));
     execFileSync('/usr/bin/ditto', ['-x', '-k', zip, dir]);
     const entries = fs.readdirSync(dir);
     if (entries.length !== 1 || entries[0] !== `${MAC_APP_NAME}.app`) throw new Error(`${path.basename(zip)} holds ${entries.join(', ')}, not just ${MAC_APP_NAME}.app`);
@@ -66,6 +68,7 @@ function checkApp(zip, arch, version) {
     }
     const archs = execFileSync('/usr/bin/lipo', ['-archs', path.join(app, 'Contents', 'MacOS', 'Electron')]).toString().trim().split(/\s+/);
     if (!archs.includes(LIPO_ARCH[arch])) throw new Error(`The ${arch} build's Electron is built for ${archs.join(', ')}`);
+    checkProduct({ dir: app, appDir: path.join(app, 'Contents', 'Resources', 'app'), key: `darwin-${arch}`, release: release.RELEASE });
   } finally {
     let safe = false;
     try {

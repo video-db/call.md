@@ -270,6 +270,7 @@
   /* A message that asks nothing is a toast: one line as
      wide as its words, no label, no x; a click closes it, and a thin line drains as its time runs. */
   .panel.toast { left: var(--popover-x); width: max-content; max-width: 520px; padding: 8px 14px; border-radius: 18px; cursor: pointer; overflow: hidden; }
+  .panel.toast.stays { cursor: default; }
   .panel.toast .tag, .panel.toast .close { display: none !important; }
   .panel.toast .msg { display: flex !important; align-items: center; gap: 9px; min-height: 20px; padding: 0; }
   .panel.toast .msg::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: rgb(var(--fg) / 0.6); }
@@ -971,7 +972,7 @@
       <svg aria-hidden="true" focusable="false" class="ico-alert" viewBox="0 0 18 18"><rect x="8" y="3" width="2" height="8" rx="1"/><circle cx="9" cy="14" r="1"/></svg>
     </button>
 
-    <button id="speaker" class="ch" type="button" hidden><svg aria-hidden="true" focusable="false" class="slashed" data-bar-icon="speakerSimpleHigh"></svg></button>
+    <button id="speaker" class="ch" type="button" aria-label="Computer audio off. Click to turn it on." hidden><svg aria-hidden="true" focusable="false" class="slashed" data-bar-icon="speakerSimpleHigh"></svg></button>
     <button id="expand" type="button" aria-label="Expand controls" data-tip="Expand controls">
       <span class="levels" aria-hidden="true"><svg focusable="false" viewBox="0 0 14 14"><rect x="1.5" y="4" width="2.5" height="6" rx="1.25" fill="currentColor"/></svg><svg focusable="false" viewBox="0 0 14 14"><rect x="5.75" y="1" width="2.5" height="12" rx="1.25" fill="currentColor"/></svg><svg focusable="false" viewBox="0 0 14 14"><rect x="10" y="3" width="2.5" height="8" rx="1.25" fill="currentColor"/></svg></span>
     </button>

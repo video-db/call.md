@@ -82,7 +82,8 @@ class MediaReceipt {
 }
 
 class MediaJob {
-  constructor(recorder, id, info, { readCurrent = store.readJson } = {}) {
+  constructor(recorder, id, info, { readCurrent = store.readJson, origin } = {}) {
+    this.origin = origin;
     this.readCurrent = readCurrent;
     this.rec = recorder;
     this.id = id;
@@ -92,8 +93,22 @@ class MediaJob {
     this.generation = recorder.balanceAccount;
   }
 
+  // An export check started by Review can outlive the review wait. Another
+  // call in the folder gets nothing of it. A folder that can't be reached now,
+  // as on a drive that was taken out, is not another call: the reply is kept.
+  readForCommit() {
+    if (!this.origin) return store.readJson(this.file);
+    const info = this.origin.read();
+    if (!info && (this.rec.deletes?.state(this.id) || store.readJson(this.file))) throw new MediaPaused();
+    return info === store.READ_BUSY ? null : info;
+  }
+
+  save(info) {
+    if (store.writeJson(this.file, info, undefined, { capture: this.origin?.read }) === false) throw new MediaPaused();
+  }
+
   current(info = this.readCurrent(this.file)) {
-    if (!info || this.expected !== revision(info)) throw new MediaPaused();
+    if (!info || (this.origin && !this.origin.current()) || this.expected !== revision(info)) throw new MediaPaused();
     return info;
   }
 
@@ -132,7 +147,7 @@ class MediaJob {
     const verified = revision({ ...this.info, media_owner: owner });
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
-      const now = store.readJson(this.file);
+      const now = this.readForCommit();
       if (!now) continue;
       if (revision(now) === verified) break; // another waiter saved this proof
       if (revision(now) !== this.expected) throw new MediaPaused();
@@ -194,7 +209,7 @@ class MediaJob {
       now.export = { status: 'ready', video_id: result.videoId, stream_url: streamUrl, player_url: playerUrl, length_sec: lengthSec };
       if (now.status === 'processing') now.status = 'complete';
     } else throw new MediaPaused();
-    store.writeJson(this.file, now);
+    this.save(now);
   }
 
   // Persist intent before a chargeable request. If the process disappears
@@ -204,7 +219,7 @@ class MediaJob {
     if (Object.hasOwn(info, 'media_pending')) throw new MediaPaused();
     info.media_pending = randomUUID();
     try {
-      store.writeJson(this.file, info);
+      this.save(info);
     } catch {
       throw new MediaPaused();
     }
@@ -227,7 +242,14 @@ class MediaJob {
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
-      const info = store.readJson(this.file);
+      let info;
+      try {
+        info = this.readForCommit();
+      } catch (error) {
+        // The reply may be paid for: the call takes it up wherever its folder is opened next. A deleted call never does.
+        if (!backedUp && !this.rec.deletes?.state(this.id)) try { receipt.write(next); } catch { /* kept in memory */ }
+        throw error;
+      }
       if (info && revision(info) !== this.expected) throw new MediaPaused();
       if (info) {
         const changedWait = Boolean(info.export?.status_check) !== Boolean(next.status_check);
@@ -238,7 +260,7 @@ class MediaJob {
         delete info.media_pending;
         let saved = false;
         try {
-          store.writeJson(this.file, info);
+          this.save(info);
           saved = true;
         } catch {
           // A local fault does not count against the service's attempt limit.
@@ -264,4 +286,13 @@ class MediaJob {
   }
 }
 
-module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner };
+/** The answer kept for a request whose call still says it has none: 'answer_saved', 'answer_unreadable', or null. */
+function savedAnswer(recorder, info) {
+  try {
+    return new MediaReceipt(recorder, revision(info)).read() ? 'answer_saved' : null;
+  } catch {
+    return 'answer_unreadable';
+  }
+}
+
+module.exports = { savedAnswer, MediaJob, MediaPaused, MediaReceipt, mediaOwner };

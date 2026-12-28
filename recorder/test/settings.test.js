@@ -629,4 +629,11 @@ test('About reports update progress without resetting a busy check and offers a 
   assert.equal(button.textContent, 'Try again');
   paint('unavailable');
   assert.match(hint.textContent, /package/);
+  assert.equal(button.hidden, true);
+  click();
+  assert.deepEqual(actions, ['update-check', 'update-restart']);
+  paint('idle');
+  assert.equal(button.hidden, false);
+  click();
+  assert.deepEqual(actions, ['update-check', 'update-restart', 'update-check']);
 });

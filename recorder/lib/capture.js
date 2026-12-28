@@ -49,10 +49,100 @@ const { WINDOW_RECORDING, captureConfig, capturePin, pinFor } = require('./relea
 // The name the capture program sends VideoDB with every request (x-videodb-client), so VideoDB can tell
 // which app recorded: capture 0.3.7 and later, SDK 0.4.3 with clientName. One place for every client Call.md makes.
 const CLIENT_NAME = 'call-md';
-function withCapturePin(client) {
+function withCapturePin(client, platform = process.platform) {
   const installer = client && client.binaryManager && client.binaryManager.installer;
   if (installer && installer.binaryConfig && typeof installer.binaryConfig === 'object') installer.binaryConfig = captureConfig(installer.binaryConfig);
+  if (client && client.binaryManager) followProcesses(client.binaryManager, platform === 'win32' ? realPixels(client.binaryManager) : undefined);
   return client;
+}
+
+const COMPAT_LAYER = '__COMPAT_LAYER'; // Windows gives a program it starts the compatibility settings named here
+
+/**
+ * Windows: the first time the capture program runs from a folder, Windows tells it a scaled display's size in scaled
+ * pixels (1280 x 800 for 1920 x 1200 at 150%). Without hardware video encoding that size is used, and a recording of
+ * the display never begins. HighDpiAware makes the program see the real size. The SDK gives it Call.md's own
+ * environment, so the setting is in there only while the SDK starts it: no other program Call.md starts gets it.
+ * An SDK that starts it in another way only leaves a line in the log. Returns what to call right after each start.
+ */
+function realPixels(binary) {
+  const { getBinaryCommand, start } = binary;
+  if (typeof getBinaryCommand !== 'function' || typeof start !== 'function') {
+    queueMicrotask(noRealPixels); // the log hears a client only once it is made
+    return undefined;
+  }
+  let back = null;
+  const restore = () => {
+    if (back) back();
+    back = null;
+  };
+  // The program should have started by now: it did not, or this SDK starts it later.
+  const missed = () => {
+    if (back) noRealPixels();
+    restore();
+  };
+  // The SDK asks for the command right before it starts the program, with nothing in between.
+  binary.getBinaryCommand = function command(...args) {
+    const found = getBinaryCommand.apply(this, args);
+    const old = process.env[COMPAT_LAYER];
+    if (!back && !/(^|\s)HighDpiAware(\s|$)/i.test(old || '')) {
+      back = () => {
+        if (old === undefined) delete process.env[COMPAT_LAYER];
+        else process.env[COMPAT_LAYER] = old;
+      };
+      process.env[COMPAT_LAYER] = old ? `${old} HighDpiAware` : 'HighDpiAware';
+      queueMicrotask(missed); // for a start that first had to install the program
+    }
+    return found;
+  };
+  binary.start = function begin(...args) {
+    try {
+      return start.apply(this, args);
+    } finally {
+      missed();
+    }
+  };
+  return restore;
+}
+
+let saidNoRealPixels = false;
+/** One line a launch. recorder.log copies what the console says in the SDK's name (capture-log.js). */
+function noRealPixels() {
+  if (saidNoRealPixels) return;
+  saidNoRealPixels = true;
+  console.warn('VideoDB Capture: the program did not get the setting for scaled displays');
+}
+
+// The capture programs this launch started that still run. They are inside the app, so an update waits for them.
+const running = new Set();
+
+/** Keeps each process the SDK starts: the SDK forgets its own as soon as it is told to end it. started: called right after each start. */
+function followProcesses(binary, started = () => {}) {
+  let current = binary.process;
+  const follow = (child) => {
+    if (!child || !child.pid || typeof child.once !== 'function') return;
+    running.add(child);
+    child.once('exit', () => running.delete(child));
+  };
+  follow(current);
+  Object.defineProperty(binary, 'process', {
+    configurable: true,
+    enumerable: true,
+    get: () => current,
+    set(child) {
+      started();
+      current = child;
+      follow(child);
+    },
+  });
+}
+
+/** Waits up to ms until every capture program this launch started has ended. It never ends one itself. */
+async function captureEnded(ms) {
+  const until = performance.now() + ms;
+  const left = () => [...running].some((child) => child.exitCode === null && child.signalCode === null);
+  while (left() && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+  return !left();
 }
 const { deadline } = require('./deadline');
 
@@ -343,16 +433,19 @@ class AudioCapture {
     // Capture 0.3.6 on macOS starts at once: the start means the file on this computer records, and recording-live says
     // when the live streams are there (or the LIVE_UNAVAILABLE notice that they will not be). instant: this binary does that.
     this.onLive = onLive;
+    this.recordingId = null; // what the capture program calls the recording that runs
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off (set at each start)
     this.instant = false;
     this.liveState = null; // null, 'connecting' (started, streams to come) or 'live'
     this.commandTimeoutMs = commandTimeoutMs;
     this.startTimeoutMs = startTimeoutMs;
     this.delivery = delivery;
-    this.local = false; // this capture process writes the recording into a file on this computer
+    this.local = false; // this capture process writes the recording into a file on this computer (null: it could not say)
+    this.wroteFile = false; // one of this call's capture processes said it does
     this.starts = 0; // capture processes that recorded in this session: more than one leaves more than one file
     this.client = null;
     this.closed = false; // stopped for good: nothing may start again
+    this.stopping = false; // and its process is being told so: it still notices calls
     this.token = null;
     this.sessionId = null;
     this.windowChannel = null; // the video channel the session records: "window:<token>", or the placeholder
@@ -386,6 +479,7 @@ class AudioCapture {
   async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, createSession = null, onCancel = null } = {}) {
     this.token = sessionToken;
     this.sessionId = sessionId;
+    this.recordingId = null;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off
     this.windowChannel = null;
     this.pendingChannel = null;
@@ -428,6 +522,7 @@ class AudioCapture {
     this.liveState = null;
     this.liveUnavailable = false;
     client.on('recording-started', (e) => {
+      if (this.client === client && !this.recordingId && e && typeof e.recordingId === 'string') this.recordingId = e.recordingId;
       if (this.client !== client || this.closed || this.liveState === 'live') return;
       if (e && e.live === 'connecting') this.liveState = 'connecting';
     });
@@ -682,6 +777,7 @@ class AudioCapture {
       await this.stopClient(client).catch(() => {});
       return bail();
     }
+    if (this.local) this.wroteFile = true;
     return { window, windowError, ...(display || displayError ? { display, displayError } : {}), placeholder: !window && !display && placeholder, caps: { ...this.caps }, local: this.local, instant: this.instant, missing: { ...this.absent } };
   }
 
@@ -706,20 +802,22 @@ class AudioCapture {
    * Whether this capture process writes the recording into a file on this
    * computer (a newer capture program on macOS): it lists one for this
    * session right after the start. One that does not know the command, or
-   * lists none, records as before.
+   * lists none, records as before. Null when it could not say (a damaged file
+   * of another call can fail the whole list): the delivery asks again after Stop.
    */
   async writesFile(client, sessionId) {
     if (!this.delivery || !client.binaryManager || typeof client.binaryManager.sendCommand !== 'function') return false;
     try {
       const answer = await withTimeout(Promise.resolve().then(() => client.binaryManager.sendCommand('listLocalRecordings', {})), LIST_FILES_TIMEOUT_MS, 'listLocalRecordings timed out');
-      const list = answer && Array.isArray(answer.recordings) ? answer.recordings : [];
-      const mine = list.some((r) => r && r.sessionId === sessionId && (r.stage === 'recording' || r.stage === 'finalizing'));
+      if (!answer || !Array.isArray(answer.recordings)) throw new Error('The answer has no list.');
+      const mine = answer.recordings.some((r) => r && r.sessionId === sessionId && (r.stage === 'recording' || r.stage === 'finalizing'));
       if (mine) this.log('info', 'the capture writes the recording into a file on this computer');
       return mine;
     } catch (error) {
       const code = binaryErrorCode(error);
-      if (code !== 'UNKNOWN_COMMAND') this.log('warn', 'asking the capture about its recording file failed', { code: code || null, timeout: Boolean(error && error.code === 'timeout') });
-      return false;
+      if (code === 'UNKNOWN_COMMAND') return false;
+      this.log('warn', 'asking the capture about its recording file failed', { code: code || null, timeout: Boolean(error && error.code === 'timeout') });
+      return null;
     }
   }
 
@@ -741,11 +839,11 @@ class AudioCapture {
     return this.client === client && !cancelled() ? found : null;
   }
 
-  /** The recording wrote a file: its process goes to the delivery, which keeps it until the file has arrived. */
+  /** The recording wrote a file, or may have: its process goes to the delivery, which keeps it until the file has arrived. */
   handOver(client) {
     if (this.client === client) this.client = null;
     const lengthSec = this.startedAt ? Math.round((Date.now() - this.startedAt) / 1000) : null;
-    this.delivery.keep(client, this.sessionId, { several: this.starts > 1, lengthSec });
+    this.delivery.keep(client, this.sessionId, { several: this.starts > 1, lengthSec, unsure: this.local === null && !this.wroteFile });
   }
 
   /**
@@ -944,9 +1042,10 @@ class AudioCapture {
    */
   async stop() {
     this.closed = true;
+    this.stopping = true;
     const client = this.client;
     if (!client) return;
-    const keep = this.local && this.delivery;
+    const keep = this.local !== false && this.delivery;
     try {
       await this.stopClient(client);
     } catch (e) {
@@ -966,7 +1065,7 @@ class AudioCapture {
   hearMeetings(client) {
     for (const [event, kind] of [['meeting-detected', 'detected'], ['meeting-ended', 'ended']]) {
       client.on(event, (e) => {
-        if (this.client !== client || this.closed || !this.onMeeting) return;
+        if (this.client !== client || (this.closed && !this.stopping) || !this.onMeeting) return;
         this.onMeeting(meetingSignal(kind, e));
       });
     }
@@ -991,7 +1090,7 @@ class AudioCapture {
    */
   kill() {
     this.closed = true;
-    if (this.local && this.delivery && this.client) {
+    if (this.local !== false && this.delivery && this.client) {
       this.handOver(this.client);
       return;
     }
@@ -1045,6 +1144,7 @@ class AudioCapture {
 
 module.exports = { CLIENT_NAME,
   withCapturePin,
+  captureEnded,
   meetingSignal,
   AudioCapture,
   platformSupport,

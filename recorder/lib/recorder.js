@@ -76,6 +76,9 @@ const AI_TIP_MIN_WORDS = 60; // and only when enough was said in the last five m
 const AI_TIP_TIMEOUT_MS = 30_000; // a tip that takes longer is no longer timely
 const AI_TIP_BACKOFF_MS = 300_000; // after a failed call, wait five minutes
 const AI_REVIEW_TIMEOUT_MS = 180_000;
+// The model that writes when VideoDB refuses the larger one, and how long that refusal is remembered.
+const SMALLER_MODEL = 'basic';
+const MODEL_REFUSED_MS = 10 * 60_000;
 /** The summary from the person's Claude Code (lib/claude-direct.js): { ok, text } or { ok: false, reason }. */
 function claudeText(prompt, log, canSend) {
   const agent = claudeDirect.agentFor();
@@ -2846,6 +2849,7 @@ class Recorder {
     this.balance = null;
     this.balanceTried = 0;
     this.creditCheck = null;
+    this.modelRefused = null;
     this.balanceAccount = (this.balanceAccount || 0) + 1; // a read still on its way was for the last account
     if (this.account) {
       this.account = null;
@@ -2914,6 +2918,41 @@ class Recorder {
     const balance = credits.balanceOf(usage);
     this.balance = Number.isFinite(balance) ? { balance, currency: credits.currencyOf(usage) } : null;
     this.balanceTried = Date.now();
+    const refused = this.modelRefused;
+    if (!refused || !this.balance) return;
+    // Credit was added: the next summary asks for the larger model again.
+    if (refused.balance !== null && balance > refused.balance) this.modelRefused = null;
+    else refused.balance = balance;
+  }
+
+  /** What VideoDB said when it refused the larger model for this account, while that still holds, or null. */
+  refusedModel() {
+    if (this.modelRefused && Date.now() - this.modelRefused.at >= MODEL_REFUSED_MS) this.modelRefused = null;
+    return this.modelRefused || null;
+  }
+
+  /**
+   * The summary's and the coach's text. A free account may not use the larger model, so when VideoDB refuses the model
+   * itself, the same prompt goes once to the smaller one. Every other failure is the caller's, as it is.
+   * goOn: whether the text is still wanted before the second request. Resolves { raw, model, refused }, or null when it isn't.
+   */
+  async writeText(vdb, collectionId, prompt, { model, ...options }, goOn, what) {
+    const ask = (name) => withTimeout(vdb.generateText(collectionId, prompt, { ...options, model: name }), AI_REVIEW_TIMEOUT_MS, what);
+    let refused = this.refusedModel();
+    if (!refused) {
+      const account = this.balanceAccount;
+      try {
+        return { raw: await ask(model), model, refused: null };
+      } catch (error) {
+        const refusal = credits.asModelRefusal(error);
+        if (!refusal) throw error;
+        refused = { ...refusal, at: Date.now(), balance: this.balance?.balance ?? null };
+        if (account === this.balanceAccount) this.modelRefused = refused;
+        this.log('info', 'VideoDB refused the larger model; the smaller one writes', { free: refused.free });
+      }
+      if (!await goOn()) return null;
+    }
+    return { raw: await ask(SMALLER_MODEL), model: SMALLER_MODEL, refused };
   }
 
   /**
@@ -7622,7 +7661,8 @@ class Recorder {
         return done;
       })
       .catch((error) => {
-        if (credits.asInsufficientCredit(error)) people.asks = SP.NAME_MAX_ASKS;
+        // A refused model stays refused for this call. The smaller one gets names wrong, and "Speaker A" is better than a wrong name.
+        if (credits.asInsufficientCredit(error) || credits.asModelRefusal(error)) people.asks = SP.NAME_MAX_ASKS;
         this.log('warn', 'speaker names failed', { error: String(error) });
         return [];
       })
@@ -7994,6 +8034,7 @@ class Recorder {
         // The calendar meeting's title only, as untrusted data; never its invitees.
         const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: settings.summary_language });
         let summary = null;
+        let written = null;
         let engine = 'videodb';
         const chosen = summaryEngines.engineOf(settings);
         if (chosen === 'claude' || chosen === 'codex') {
@@ -8025,14 +8066,14 @@ class Recorder {
           const stop = stopped();
           if (stop) return saveState(stop);
           if (!vdb) return saveState({ status: 'failed', ...fallback, reason: 'signin', message: this.credentialMessage('Sign in to VideoDB to write the summary.') });
-          const raw = await withTimeout(vdb.generateText(info.collection_id, promptText, {
+          written = await this.writeText(vdb, info.collection_id, promptText, {
             guard: () => { if (!writable()) throw new MediaPaused(); },
             model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
-          }), AI_REVIEW_TIMEOUT_MS, 'The summary');
+          }, async () => await guard.waitForCapture() && !stopped(), 'The summary');
           if (!await guard.waitForCapture()) return null;
           const after = stopped();
           if (after) return saveState(after);
-          summary = SUMMARY.parseSummary(raw, sources);
+          summary = SUMMARY.parseSummary(written?.raw, sources);
         }
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
         return commit(latest => {
@@ -8049,7 +8090,10 @@ class Recorder {
           if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
           if (store.writeFileAtomic(markdownFile, merged, undefined, { capture: guard.read }) === false) return null;
           // Once Markdown is committed only its JSON state needs retrying.
-          return saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
+          const model = engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : written.model;
+          // On the Free plan when it was written: the smaller model, and what a top-up takes when VideoDB said.
+          const free = written?.refused?.free ? { plan: 'free', ...(written.refused.minTopup ? { min_topup: written.refused.minTopup } : {}) } : {};
+          return saveState({ status: 'ready', engine, ...fallback, model, ...free, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
         });
       } catch (error) {
         const credit = credits.asInsufficientCredit(error, this.billingUrl());
@@ -8101,18 +8145,18 @@ class Recorder {
         if (!model) return null;
         const prompt = AI.reviewPrompt(model, AI.coachPromptFrom(settings));
         if (!await guard.waitForCapture()) return null;
-        const raw = await withTimeout(
-          vdb.generateText(info.collection_id, prompt, {
-            guard: () => { if (!writable()) throw new MediaPaused(); },
-            model: AI.REVIEW_MODEL, json: true, maxTokens: AI.REVIEW_MAX_TOKENS, temperature: 0.4,
-          }),
-          AI_REVIEW_TIMEOUT_MS,
-          'The coach'
-        );
+        const written = await this.writeText(vdb, info.collection_id, prompt, {
+          guard: () => { if (!writable()) throw new MediaPaused(); },
+          model: AI.REVIEW_MODEL, json: true, maxTokens: AI.REVIEW_MAX_TOKENS, temperature: 0.4,
+        }, async () => await guard.waitForCapture() && !this.closed && !this.quitting, 'The coach');
         if (!await guard.waitForCapture()) return null;
-        const review = AI.parseCoachReview(raw);
+        if (!written) {
+          await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+          return null;
+        }
+        const review = AI.parseCoachReview(written.raw);
         if (!review) throw new Error('The coach replied in a shape Call.md could not read.');
-        const saved = await saveState({ status: 'ready', at: Date.now(), model: AI.REVIEW_MODEL, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
+        const saved = await saveState({ status: 'ready', at: Date.now(), model: written.model, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
         if (saved?.review !== review) return null;
         if (review.partial) this.log('warn', 'the coach review was cut off at the length limit; what arrived whole is kept', { meetingId });
         this.log('info', 'coach review written', { meetingId, partial: Boolean(review.partial) });

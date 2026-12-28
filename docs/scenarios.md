@@ -193,6 +193,7 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 | The capture stops answering | After 10 s the controls show the real state, with "Could not pause the recording. Try again." | `recorder.test.js` | Same |
 | Out of credits, then credits added | The round button, shortcut and menu check the balance again and record | `recorder.test.js` | Same |
 | Credits run out mid-call | The recording continues; the controls say so once | `recorder.test.js` | Same |
+| A free account's summary and coach review | VideoDB gives a free account only its smaller models. Call.md asks for the larger one, and when VideoDB refuses that model it asks once more with the smaller one; the reply passes the same checks. The refusal is remembered for ten minutes, or until the balance grows or the account changes, so the next text after adding credit uses the larger model. A lost connection, a rate limit or no credit left never leads to the smaller model. Speaker names are not asked of it: the other side stays Speaker A | `smaller-model.test.js` | Same |
 | Status while a meeting is being saved | "saving now" | `cli.test.mjs` | Same |
 | Stopped, but the files could not be saved | Said on the controls, in a notification and to Claude; Call.md finishes them at the next start | `recorder.test.js`, `cli.test.mjs` | Same |
 | Call.md crashed mid-recording | At the next launch: files finished, page queued for publication on recovery, coach review run, recording link fetched, "Your recording from <time> is saved." | `recorder.test.js` | Same |

@@ -10,6 +10,7 @@
 const CONSOLE_URL = require('./release').SERVERS.console; // the test console in a team test build
 const BILLING_URL = CONSOLE_URL ? `${CONSOLE_URL}/?page=billing` : null;
 const CREDIT_PATTERN = /insufficient (?:credit|balance)|add credits|out of credits|not enough credits/i;
+const MODEL_PATTERN = /invalid model tier|model '[^']*' is not supported/i;
 
 /** The API's own message, unwrapped from the SDK's error shapes. */
 function apiDetail(error) {
@@ -28,8 +29,29 @@ function httpStatus(error) {
   return error && error.response && Number(error.response.status);
 }
 
+/** The API's own answer, wherever the SDK put it: { code, ...its fields }. A refusal that arrives while waiting has no HTTP status. */
+function answerOf(error) {
+  const body = [error?.data, error?.response?.data].find((d) => d && typeof d === 'object' && !Array.isArray(d)) || {};
+  const code = error?.code ?? body.error_code;
+  return { body, code: typeof code === 'string' ? code : null };
+}
+
+/**
+ * VideoDB refused the model itself, so asking the same model again won't help: { free, minTopup }, or null.
+ * free: the account is on the Free plan, which has only the smaller models. minTopup: the smallest top-up, in dollars, when named.
+ */
+function asModelRefusal(error) {
+  const { code, body } = answerOf(error);
+  if (code === 'feature_requires_pro' && (body.data?.feature ?? 'model') === 'model') {
+    const minTopup = Number(body.min_topup);
+    return { free: true, minTopup: minTopup > 0 && Number.isFinite(minTopup) ? minTopup : null };
+  }
+  return MODEL_PATTERN.test(apiDetail(error)) ? { free: false, minTopup: null } : null;
+}
+
 /** Returns the out-of-credit result, or null if the error is something else. */
 function asInsufficientCredit(error, billingUrl = BILLING_URL) {
+  if (asModelRefusal(error)) return null; // its message says "once you add credits", whatever the balance
   const detail = apiDetail(error).trim();
   if (!CREDIT_PATTERN.test(detail) && httpStatus(error) !== 402) return null;
   return insufficientCredit(detail, billingUrl);
@@ -84,4 +106,4 @@ function fromUsage(usage, billingUrl = BILLING_URL) {
   return { ...insufficientCredit('Your VideoDB credit balance is used up.', billingUrl), balance };
 }
 
-module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };
+module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };

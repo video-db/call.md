@@ -5,7 +5,7 @@
  * when it was, Copy link, the recording, and the links to ask about the call.
  */
 
-const { askLinks, dur, playerLink } = require('../review');
+const { askLinks, dur, playerLink, NO_MICROPHONE, NO_SIDE } = require('../review');
 const { timeLeft } = require('../menus'); // the same words as the menu's sending line
 const { MARKS } = require('../../ui/marks'); // the assistants' marks, as on the controls
 const { esc, ICONS, embeddedAssets, listNames } = require('./util');
@@ -88,12 +88,12 @@ function copyLinkButton(model) {
   return `<span class="copy-wrap"><button class="btn btn-ask top-open" type="button" data-copy="${esc(link)}" aria-describedby="copy-tip">${ICONS.link}${ICONS.copied}<span class="lbl-copy">Copy recording link</span><span class="lbl-done" aria-hidden="true">Copied</span></button><span class="tip tip-r copy-tip" id="copy-tip" role="tooltip">Anyone with this link can play the recording</span></span><span class="sr-only" id="link-copy-status" role="status"></span>`;
 }
 
-/** What a recording that isn't whole lacks: a part of the call, a side's sound, the rest of its video, or else its end. */
-const partialNote = ({ recording, video }) => {
+/** What a recording that isn't whole lacks: a part of the call, a side's sound, the rest of its video, or else its end. "Your microphone" would speak to every reader of a shared page. */
+const partialNote = ({ recording, video }, shared) => {
   if (!recording.partial) return '';
   const lacks = [
     recording.partMissing && 'Part of this call is missing from the recording.',
-    recording.missingSound,
+    shared && recording.missingSound === NO_MICROPHONE ? NO_SIDE : recording.missingSound,
     video && recording.partialReason === 'video_dropout' && 'The video stopped partway. The audio runs to the end.',
   ].filter(Boolean);
   return lacks.join(' ') || 'It stopped early, so the end of the call may be missing.';
@@ -101,7 +101,7 @@ const partialNote = ({ recording, video }) => {
 
 function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
   let action = '';
-  const lacks = model.recording.status === 'ready' ? partialNote(model) : '';
+  const lacks = model.recording.status === 'ready' ? partialNote(model, shared) : '';
   if (shared) {
     if (statusLine) {
       const ring = model.pageStage === 'failed' ? '' : '<span class="ring" aria-hidden="true"></span>';

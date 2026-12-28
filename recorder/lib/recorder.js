@@ -150,6 +150,7 @@ const TIMING = Object.freeze({
   warmMaxMs: 30000, // and any warm-up this long after it began
   reconnectMs: [1000, 2000, 4000, 8000, 15000], // then every reconnectEveryMs, for as long as the meeting runs
   reconnectEveryMs: 30000,
+  lateLiveMs: 30000, // recorded this long without a sign of the live transcript: said once
   downNoticeMs: 20000, // the user hears about a live transcript that stays down this long
   silentSocketMs: 4 * 60_000, // without ping support: no message at all this long while a side is heard means the connection is dead
   pingEveryMs: 15000,
@@ -1203,8 +1204,7 @@ class Recorder {
       if (!sameCollection) dropEarly();
       else if (warm) adopted.push('socket_session');
       const sessionOpen = sameCollection ? this.adoptSocket(m, 'session', earlySession) : lap('socket_session', this.openSocket(m, 'session'));
-      m.sidesOpen = Promise.all(SIDES.map((kind) => lap(`socket_${kind}`, this.openSocket(m, kind))));
-      m.sidesOpen.catch(() => {});
+      m.sidesOpen = Promise.allSettled(SIDES.map((kind) => lap(`socket_${kind}`, this.openSocket(m, kind))));
       await pending.race(sessionOpen);
       const chooseWindow = darwin || winDisplay ? (q) => this.chooseAtStart(m, pending, q, { ask }) : null;
       const quality = this.d.getSettings().video_quality === '1080p' ? '1080p' : null;
@@ -2583,7 +2583,7 @@ class Recorder {
       startWait: { me: null, them: null }, // since when a started transcript has not said transcript_started
       instant: false, // capture 0.3.6: recording at once, the live streams later (recording-live)
       liveWait: null, // while the transcript waits for recording-live: call it with 'live' or 'unavailable'
-      liveGaveUp: false, // LIVE_UNAVAILABLE was said for this meeting
+      liveGaveUp: false, // no streams came (LIVE_UNAVAILABLE, or none in time): the transcript starts at the next recording-live
       transcriptRestarts: { me: 0, them: 0 },
       stored: { me: storedState(), them: storedState() }, // the lines VideoDB wrote down and may not have sent (watchStored)
       halts: [], // the mute, pause and resume events of the call (withoutMuted)
@@ -2601,6 +2601,9 @@ class Recorder {
       away: { me: null, them: null }, // a side whose live lines stopped coming: { from, noticed }, until they really come again
       lostSince: {}, // the last sign of life of a connection found dead, until its drop is handled
       awayTold: false, // the controls said that the live transcript is paused
+      liveBegan: false, // VideoDB said that a side's transcript started, or sent words
+      late: { from: 0, over: false }, // the recording's time since when a side is wanted and nothing came yet (lateLive)
+      startSaid: { me: false, them: false }, // a side whose transcript did not start, which was said in its own words
       wakers: new Set(),
       sessionWatch: { dropped: false, lastCheck: 0, checking: false },
       silenceHinted: false,
@@ -3248,6 +3251,7 @@ class Recorder {
     // It started again without being asked to: the speakers' letters begin again too, so nobody keeps one from before.
     if (began && m.transcribing[kind] && m.startWait[kind] === null) m.transcriptRun[kind] += 1;
     if (channel === 'transcript' || began) m.startWait[kind] = null;
+    if (caption || began) m.liveBegan = true;
     if (caption || began) this.liveHeard(m, kind, line, began);
     // Not asked for: its status says whether it is so, at the next look.
     if (status === 'transcript_stopped' && m.transcribing[kind]) m.stored[kind].nextAt = Date.now();
@@ -4529,12 +4533,35 @@ class Recorder {
     this.publish();
   }
 
+  /**
+   * The live transcript is late: said once in a call, after lateLiveMs of recording without a sign of it from any side. It
+   * counts while a side is wanted, from the start or from when it goes on again. A transcript that runs is not late, however
+   * quiet the call. The lines themselves show that it came: nothing is said then.
+   */
+  lateLive(m, now) {
+    if (m.late.over) return;
+    if (m.liveBegan || m.segments.length) {
+      m.late.over = true;
+      return;
+    }
+    if (m.paused || !SIDES.some((side) => !m.muted[side] && !m.absent[side] && !m.startSaid[side])) {
+      m.late.from = null;
+      return;
+    }
+    const at = m.clock.elapsedMs(now);
+    m.late.from ??= at;
+    if (at - m.late.from < this.t.lateLiveMs) return;
+    m.late.over = true;
+    this.warn(m, 'Live transcript is starting late. Still recording.', 'Live transcript', 10000);
+  }
+
   /** Live connections: tell the user about a live transcript that stays down, and notice ones that went silent. */
   watchConnections(m, now) {
+    this.lateLive(m, now);
     for (const side of SIDES) {
       const down = m.socketDown[side];
       const away = m.away[side];
-      if (away && !away.gaveUp && now - away.noticed >= this.t.downNoticeMs && !m.paused && !m.muted[side] && !m.awayTold) {
+      if (m.liveBegan && away && !away.gaveUp && now - away.noticed >= this.t.downNoticeMs && !m.paused && !m.muted[side] && !m.awayTold) {
         m.awayTold = true;
         this.warn(m, 'Live transcript paused, reconnecting…', 'Live transcript', 10000);
       }
@@ -7260,7 +7287,7 @@ class Recorder {
     if (!m || !m.live || m.stopping) return { ok: false, message: 'Live agents run during a recording. Start one first.' };
     const text = clean(prompt, 500);
     if (!text) return { ok: false, message: 'Describe what to watch for, for example "flag every competitor mention".' };
-    if (!m.streams.me && !m.streams.them) return { ok: false, message: 'The live transcript is still starting. Try again in a few seconds.' };
+    if ((!m.streams.me && !m.streams.them) || SIDES.some((side) => m.streams[side] && !m.sockets[side])) return { ok: false, message: 'The live transcript is still starting. Try again in a few seconds.' };
     const name = clean(label, 60) || labelFrom(text);
     try {
       for (const kind of SIDES) {
@@ -7316,15 +7343,16 @@ class Recorder {
     const isCancelled = () => this.m !== m || m.stopping || m.closed;
     // The two sides' live connections, opened while the capture started.
     if (m.sidesOpen) {
-      try {
-        await m.sidesOpen;
-      } catch (error) {
-        if (isCancelled()) return;
-        this.log('warn', 'the live connections for the transcript did not open', { error: String(error) });
-        this.warn(m, 'Live transcript not available for this call. Still recording.');
-        return;
-      }
+      const opened = await m.sidesOpen;
       if (isCancelled()) return;
+      // One that did not open is tried again like one that dropped; its transcript starts when it is there (socketBack).
+      opened.forEach((r, i) => {
+        const side = SIDES[i];
+        if (r.status !== 'rejected' || m.sockets[side] || m.reconnecting[side]) return; // seen to already, when this runs a second time
+        this.log('warn', 'a live connection for the transcript did not open', { side, error: String(r.reason) });
+        m.socketDown[side] = Date.now();
+        this.reconnect(m, side);
+      });
     }
     // An instant start (capture 0.3.6): the streams are not live yet. Wait for recording-live, as the SDK asks;
     // LIVE_UNAVAILABLE means they will not come, and the recording on this computer carries on without a transcript.
@@ -7340,9 +7368,11 @@ class Recorder {
         m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs: this.t.streamWaitMs, settleMs: m.absent.me || m.absent.them ? 0 : this.t.streamSettleMs, everyMs: this.t.streamPollMs, isCancelled })
       );
     } catch (error) {
-      if (this.guardCredit(error) || isCancelled()) return;
+      const noCredit = this.guardCredit(error);
+      if (noCredit) m.late.over = true; // said in its own words
+      if (noCredit || isCancelled()) return;
       this.log('warn', 'the audio streams did not open', { error: String(error) });
-      this.warn(m, 'Live transcript not available for this call. Still recording.');
+      m.liveGaveUp = true;
       return;
     }
     if (isCancelled()) return;
@@ -7399,12 +7429,11 @@ class Recorder {
     }
   }
 
-  /** No live streams for this meeting (LIVE_UNAVAILABLE): said once; the recording goes on and is sent as usual. */
+  /** No live streams for now (LIVE_UNAVAILABLE): the recording goes on and is sent as usual, and lateLive says it if it lasts. */
   liveUnavailable(m) {
     if (m.liveGaveUp) return;
     m.liveGaveUp = true;
     this.log('warn', 'the live streams are not available; recording on this computer only');
-    this.warn(m, 'Live transcript not available for this call. Still recording.');
   }
 
   adoptStreams(m, streams) {
@@ -7484,6 +7513,7 @@ class Recorder {
    * (transcriptHalted). Without credit nothing is tried again.
    */
   notStarted(m, side) {
+    m.startSaid[side] = true;
     const s = m.stored[side];
     if (!m.away[side] && s.wantedAt !== null) this.liveAway(m, side, s.wantedAt);
     const away = m.away[side];

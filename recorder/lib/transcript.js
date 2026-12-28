@@ -503,7 +503,8 @@ function without(spans, cuts) {
  *
  * A stretch is one side's only where the other side was certainly not missing: it is noted as heard then (other_on) or was
  * muted. A loss of the other side counts from its last line or 20 s before, since a line it was in the middle of
- * never came; and where the two losses overlap, from the earlier one's beginning.
+ * never came; and where the two losses overlap, from the earlier one's beginning. One too short to be noted shows as an end
+ * of other_on, and counts the same.
  */
 function missedSpans(events, startedAtMs) {
   const spans = { me: [], them: [], both: [] };
@@ -519,7 +520,9 @@ function missedSpans(events, startedAtMs) {
   const muted = { me: [], them: [] };
   const lost = { me: [], them: [] };
   const heard = { me: [], them: [] };
+  const short = { me: [], them: [] };
   for (const side of ['me', 'them']) {
+    const lastLine = (from) => lines[side].filter(([a]) => a < from).reduce((t, [, b]) => Math.max(t, b), -Infinity);
     let since = null;
     for (const e of events) {
       if (!e || e.t !== 'muted' || e.src !== side || !Number.isFinite(e.ts)) continue;
@@ -532,11 +535,18 @@ function missedSpans(events, startedAtMs) {
     if (since !== null) muted[side].push([since, Infinity]);
     for (const g of gaps) {
       if (g.src !== side) {
-        for (const x of Array.isArray(g.other_on) ? g.other_on : []) if (Array.isArray(x) && Number.isFinite(x[0]) && x[1] > x[0]) heard[side].push([sec(x[0]), sec(x[1])]);
+        for (const x of Array.isArray(g.other_on) ? g.other_on : []) {
+          if (!Array.isArray(x) || !Number.isFinite(x[0]) || !(x[1] > x[0])) continue;
+          const end = sec(x[1]);
+          // Heard again in the middle of a word or two: live does not have them.
+          const start = sec(x[0]) + (x[0] > g.from - GAP_TURN_SEC * 1000 ? GAP_EDGE_SEC : 0);
+          if (end > start) heard[side].push([start, end]);
+          if (x[1] < g.to && !muted[side].some(([a, b]) => a <= end && end <= b)) short[side].push({ from: end, to: end, last: lastLine(end) });
+        }
         continue;
       }
       const from = sec(g.from);
-      const last = lines[side].filter(([a]) => a < from).reduce((t, [, b]) => Math.max(t, b), -Infinity);
+      const last = lastLine(from);
       lost[side].push({ from, to: sec(g.to), last, start: Math.max(first, last < from && from - last <= GAP_TURN_SEC ? last : from) });
     }
     const wanted = lost[side].filter((g) => g.to > g.start).map((g) => [g.start, g.to]);
@@ -546,7 +556,7 @@ function missedSpans(events, startedAtMs) {
   const named = {};
   const unsure = [];
   for (const [side, other] of [['me', 'them'], ['them', 'me']]) {
-    const doubt = lost[other].map((g) => {
+    const doubt = [...lost[other], ...short[other]].map((g) => {
       const early = g.from - GAP_TURN_SEC;
       return [Math.max(g.last, Math.min(early, ...lost[side].filter((o) => o.start < g.to && o.to > early).map((o) => o.start))), g.to];
     });
@@ -673,7 +683,8 @@ function* gapSteps(words, events, startedAtMs) {
   const voices = spans.me.length || spans.them.length ? yield* voiceSides(said, live, spans) : {};
   const covered = { me: [], them: [] };
   for (const x of live) covered[x.src].push([x.start, x.end]);
-  const sides = { me: 'them', them: 'me', both: null };
+  const sides = { both: null, me: 'them', them: 'me' };
+  const used = new Set(); // stretches side by side can have slightly different clocks: a word at the edge is in one of them only
   const every = [...covered.me, ...covered.them];
   for (const [side, other] of Object.entries(sides)) {
     const own = live.filter((x) => side === 'both' || x.src === side);
@@ -692,7 +703,8 @@ function* gapSteps(words, events, startedAtMs) {
         const w = said[i];
         const t = (w.start + w.end) / 2 - offset;
         const voice = other ? voices[w.speaker] : null;
-        if (t < span[0] || t > span[1] || (voice && voice === other) || (voice ? taken : nearly)(t) || !plainOf(w)) continue;
+        if (t < span[0] || t > span[1] || (voice && voice === other) || (voice ? taken : nearly)(t) || !plainOf(w) || used.has(w)) continue;
+        used.add(w);
         run.push({ ...w, start: w.start - offset, end: w.end - offset });
       }
       // Words at the edges that the live line just before or after has too; further away the same word is said again.

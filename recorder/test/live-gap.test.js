@@ -503,6 +503,31 @@ test('both lost in the middle of an answer: their words are never given to me', 
   }
 });
 
+test('the other side lost for a moment in the middle of its answer, too short to be noted: the answer is not given to me', () => {
+  // They answer from 39 s; live goes for both at 45 s and comes back for them at 47.5 s, for me only at 80 s.
+  const turns = [['me', 1, 5, TURNS[0][3]], ['them', 6, 11, TURNS[1][3]], ['me', 30, 38, 'So could you do it for half the price we said before'], ['them', 39, 44, 'I cannot agree to that price'], ['me', 62, 66, TURNS[6][3]], ['me', 84, 88, TURNS[2][3]]];
+  const live = turns.filter(([, a]) => a !== 39 && a !== 62).map((x) => line(...x));
+  const fill = (on, extra = [], said = turns, voices = false) => T.gapLines(indexOf(said, { voices }), [...live, gap('me', 45, 80, on), ...extra].sort((a, b) => a.ts - b.ts), START).lines.map((l) => [l.src ?? null, l.text]);
+  for (const voices of [false, true]) {
+    for (const end of [45, 44.5, 46]) assert.deepEqual(fill([[25, end], [47.5, 80]], [], turns, voices), [[null, turns[3][3]], ['me', turns[4][3]]], `voices ${voices}, theirs lost at ${end}`);
+  }
+  // They are still speaking when their live transcript is back at 47 s: it does not have the word they were in.
+  const long = [...turns.slice(0, 3), ['them', 39, 48, turns[3][3]], ...turns.slice(4)];
+  assert.deepEqual(fill([[25, 45], [47, 80]], [], long), [[null, turns[3][3]], ['me', turns[4][3]]]);
+  // Muted at 45 s, not lost: what they said before it came live, so what is missing is mine.
+  const mute = [{ t: 'muted', ts: at(45), src: 'them', muted: true }, { t: 'muted', ts: at(47), src: 'them', muted: false }];
+  const mine = [...turns.slice(0, 3), ['me', 39, 44, turns[3][3]], ...turns.slice(4)];
+  assert.deepEqual(fill([[25, 45.2], [47.5, 80]], mute, mine), [['me', turns[3][3]], ['me', turns[4][3]]]);
+});
+
+test('two stretches side by side with slightly different clocks: the word at their edge is filled in once', () => {
+  const turns = [['me', 1, 5, TURNS[0][3]], ['them', 6, 11, TURNS[1][3]], ['me', 30, 38, 'So could you do it for half the price we said before'], ['them', 39, 49.4, 'I cannot agree to that price'], ['them', 52, 57, TURNS[7][3]], ['me', 62, 66, TURNS[6][3]], ['me', 84, 88, TURNS[2][3]]];
+  const live = turns.filter(([, a]) => a !== 39 && a !== 62).map((x) => line(...x));
+  const words = indexOf(turns, { voices: false, shift: (a) => (a === 52 ? 0.8 : 0) });
+  const lines = T.gapLines(words, [...live, gap('me', 45, 80, [[25, 45], [47, 80]])], START).lines.map((l) => [l.src ?? null, l.text]);
+  assert.deepEqual(lines, [[null, turns[3][3]], ['me', turns[5][3]]]);
+});
+
 test('a word gets a side only where the other side is known to have been transcribed, or was muted', () => {
   const events = (on, extra = []) => [...missing(['me', 20, 50]).filter((e) => e.t !== 'live_gap'), gap('me', 20, 50, on), ...extra].sort((a, b) => a.ts - b.ts);
   const sides = (list, voices = false) => T.gapLines(indexOf(TURNS, { voices }), list, START).lines.map((l) => [l.src ?? null, l.text]);

@@ -38,7 +38,7 @@ Two or three sentences: what the meeting was for and where it landed.
 Then save it into the meeting's `summary.md`. Never edit `summary.md` yourself: this replaces its sections and keeps its header lines (title, Date, Time, Duration, Attendees, Recording).
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" recap --from "${CLAUDE_PLUGIN_DATA}/recap-input.md" --meeting <id> --data "${CLAUDE_PLUGIN_DATA}"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" recap --meeting <id> --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
 Only write what the transcript supports. When an owner or date was not said, write "Owner: unclear" rather than guessing. Skip a section with nothing in it.

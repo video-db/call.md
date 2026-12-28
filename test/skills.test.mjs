@@ -130,7 +130,7 @@ test('each skill pre-approves only its own commands and read-only ones; share, c
     live: ['live --last 10'],
     coach: ['coach', 'review'],
     'live-agent': ['watchers', 'unwatch w1'],
-    recap: ['show', 'recap --from "/data/recap-input.md"', 'review --refresh --meeting 2026-10-30-1030-pricing-call'],
+    recap: ['show', 'recap --meeting 2026-10-30-1030-pricing-call', 'review --refresh --meeting 2026-10-30-1030-pricing-call'],
     share: ['show "design review"'],
     clip: ['live --meeting "pricing call"'],
     upcoming: ['upcoming'],

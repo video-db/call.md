@@ -434,6 +434,32 @@ test('after a long pause or sleep the message comes as soon after it as after th
   }
 });
 
+test('a folder that can be read only after a minute: the time before that doesn\'t count', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-not-begun-rooms-'));
+  const from = Date.now();
+  let now = from; // the clock moves only while followFile waits
+  t.mock.method(Date, 'now', () => now);
+  let found = 0; // the first look that can read it
+  let said = 0;
+  const m = { live: true, video: 'display', segments: [], capture: { recordingId: 'live-1' }, paused: false, sleptAt: null };
+  await Recorder.prototype.followFile.call({
+    m, recordingsRoot: root, t: TIMING,
+    d: { platform: 'win32', notify() {} }, log() {}, publish() {},
+    notice: () => { said = now; m.stopping = true; },
+    pauseFor: async (_, ms) => {
+      assert.ok(now - from < 300_000, 'the message comes');
+      if (now - from > 90_000 && !found) {
+        assert.equal(ms, TIMING.fileRestMs, 'the looks are far apart by now');
+        fs.mkdirSync(path.join(root, '0123456789ab', 'live-1'), { recursive: true });
+        fs.writeFileSync(path.join(root, '0123456789ab', 'live-1', 'relay.json'), '{}');
+        found = now + ms;
+      }
+      now += ms;
+    },
+  }, m);
+  assert.ok(said - found >= TIMING.fileBeginMs && said - found <= TIMING.fileBeginMs + TIMING.fileLookMs, `said ${said - found} ms after it`);
+});
+
 test('on a Mac it is one line in the log, and nothing is said', async (t) => {
   const ctx = setup(t, { platform: 'darwin' });
   const m = await start(ctx);

@@ -82,6 +82,12 @@ function asPlanLimit(error) {
   return code === 'feature_requires_pro' && !asModelRefusal(error) ? { action: null, limit: null } : null;
 }
 
+/** VideoDB's name for the feature a free account may not use, for the log. Or null. */
+function paidFeature(error) {
+  const feature = answerOf(error).body.data?.feature;
+  return typeof feature === 'string' && /^\w{1,40}$/.test(feature) ? feature : null;
+}
+
 /** The Free plan's limit in one or two sentences, the number always VideoDB's own. */
 function planLimitText({ action, limit } = {}) {
   const [what, more] = { capture_session: ['recording', 'record more'], clip_edit: ['clip edit', 'make more'] }[action] || [];
@@ -167,4 +173,4 @@ function fromUsage(usage, billingUrl = BILLING_URL) {
   return { ...insufficientCredit('Your VideoDB credit balance is used up.', billingUrl), balance };
 }
 
-module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, textFailure, asPlanLimit, planLimitText, planLimited, isBlocked, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };
+module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asModelRefusal, textFailure, asPlanLimit, paidFeature, planLimitText, planLimited, isBlocked, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage, currencyOf, LOW_BALANCE, creditFoot };

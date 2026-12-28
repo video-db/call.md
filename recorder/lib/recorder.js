@@ -663,6 +663,7 @@ class Recorder {
     this.summaryJobs = new Map();
     this.storedReads = new Map(); // calls whose stored lines are being read after Stop (readStoredLines)
     this.storedTried = new Set(); // calls whose stored lines could not be read in this launch
+    this.planLimits = new Set(); // what the plan's limit refused in this launch, for the log (guardCredit)
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
@@ -4367,7 +4368,7 @@ class Recorder {
     let waited = 0; // how long the capture ran with nothing begun, without a break
     let last = since;
     let pace = this.t.fileLookMs;
-    let again = false; // a pause or a sleep ended since the last look
+    let again = false; // a pause or a sleep ended since the last look, or that look could tell nothing
     let look = () => {};
     m.fileAgain = () => {
       again = true;
@@ -4384,12 +4385,12 @@ class Recorder {
       }
       const step = now - last;
       last = now;
-      // Nothing has to begin while paused, and a computer that slept starts the count again. The look right after that only
-      // restarts it: the time before it was paused, up to fileRestMs of it.
+      // Nothing has to begin while paused, and a computer that slept starts the count again. The first look after that, or
+      // after a folder that couldn't be read, only restarts it: the time before it doesn't count, up to fileRestMs of it.
       const rests = state !== 'waiting' || m.paused || Boolean(m.sleptAt);
       if (rests || again || step < 0 || step > pace + 3000) waited = 0;
       else waited += step;
-      again = false;
+      again = rests;
       if (waited >= this.t.fileBeginMs && !m.fileMissing) {
         this.log('warn', 'the recording file has not begun', { ms: waited, video: m.video || 'none' });
         if (this.d.platform !== 'win32' || !screen) return;
@@ -5667,7 +5668,9 @@ class Recorder {
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
-      if (this.guardCredit(error) || unreachable(error)) return 'pending';
+      const blocked = this.guardCredit(error);
+      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // the plan says no: waiting for hours is no use
+      if (blocked || unreachable(error)) return 'pending';
       if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
       this.log('warn', 'saving the recording as a video failed', { meetingId, attempt: tries, stage: save.stage || 'start', error: String(error) });
@@ -7276,6 +7279,12 @@ class Recorder {
   guardCredit(error) {
     const blocked = credits.asInsufficientCredit(error, this.billingUrl());
     if (!blocked) return false;
+    const { plan } = blocked;
+    const step = plan && (plan.action || credits.paidFeature(error));
+    if (plan && !this.planLimits.has(step)) { // once: a step that waits asks again and again
+      this.planLimits.add(step);
+      this.log('info', "VideoDB refused a step: the plan's limit", { action: step, limit: plan.limit });
+    }
     this.blockAccount(blocked);
     return true;
   }

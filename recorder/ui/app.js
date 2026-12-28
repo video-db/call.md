@@ -466,6 +466,15 @@
       send({ type: 'view', view, ...(sample ? { sample: true } : {}) }); // the made-up sample is never counted
     }
   }
+  /** Screen readers hear "Recording" or "Paused" once, when it changes, never the running clock. The first state is only noted, so opening the window mid-call says nothing. */
+  function announceRecording(said) {
+    if (!S.stateAt) return;
+    if (S.recSaid === undefined) { S.recSaid = said; return; }
+    if (said === S.recSaid) return;
+    S.recSaid = said;
+    const node = $('rec-announce');
+    if (node) node.textContent = said;
+  }
   function header() {
     const current = S.view === 'connect' ? 'nav-connect' : S.view === 'settings' ? 'settings' : S.view === 'whats-new' ? 'nav-help' : 'nav-calls';
     for (const id of ['nav-calls', 'nav-connect', 'nav-help', 'settings']) {
@@ -489,6 +498,7 @@
     $('rec-pill').hidden = !active;
     $('rec-pill').classList.toggle('paused', Boolean(r.paused));
     $('rec-label').textContent = r.paused ? 'Paused' : 'Recording';
+    announceRecording(active ? (r.paused ? 'Paused' : 'Recording') : '');
     $('rec-clock').textContent = clock(r.elapsedSec);
     $('stop').disabled = r.status === 'stopping';
     // The sidebar's foot: the signed-in email beside the gear that is Settings.
@@ -547,6 +557,13 @@
     box.replaceChildren(head, ...rows, sample);
   }
   let revealDockedStep = null;
+  // The step the person asked for (a checklist row, Next or Back): its card takes the focus once it shows, never on a refresh.
+  let focusCoachStep = null;
+  function focusCoach(step) {
+    if (focusCoachStep !== step) return;
+    focusCoachStep = null;
+    $('edu-coach').querySelector('.button.primary')?.focus({ preventScroll: true });
+  }
   async function startStep(step) {
     const view = EDU_VIEW[step];
     if (!view) return;
@@ -554,12 +571,16 @@
     if (view === 'call' && !(S.view === 'call' && S.selected === S.state.education?.sample)) await openCall(text(S.state.education?.sample));
     if (view === 'call') changeTab(step === 'transcript' ? 'Summary' : S.tab);
     revealDockedStep = view === 'settings' ? step : null;
+    focusCoachStep = step;
     await action({ type: 'education-point', step });
   }
-  async function stepDone(step) {
+  // When the guide ends from its card, the focus goes to Help & what's new, where it can be replayed, not to the page.
+  function focusAfterGuide() { if (!doc.activeElement || doc.activeElement === doc.body) $('nav-help')?.focus({ preventScroll: true }); }
+  async function stepDone(step, fromCard = false) {
     const reply = await invoke({ type: 'education-done', step }).catch(() => null);
     await refreshState();
     if (reply && reply.next) startStep(reply.next);
+    else if (fromCard) focusAfterGuide();
   }
   function placePointer() {
     const p = S.state.education && S.state.education.pointer, spot = $('edu-spot'), coach = $('edu-coach');
@@ -574,8 +595,8 @@
       coach.dataset.step = p.step;
       const title = el('b', 'edu-title', text(p.title)); title.id = 'edu-coach-title';
       const back = button('Back', 'button quiet', () => startStep(steps[at - 1].id)); back.hidden = at <= 0;
-      const next = button(at === steps.length - 1 ? 'Done' : 'Next', 'button primary', () => stepDone(p.step));
-      const skip = button('Skip', 'button quiet', () => action({ type: 'education-skip' }));
+      const next = button(at === steps.length - 1 ? 'Done' : 'Next', 'button primary', () => stepDone(p.step, true));
+      const skip = button('Skip', 'button quiet', async () => { await action({ type: 'education-skip' }); focusAfterGuide(); });
       const acts = el('div', 'edu-acts'); acts.append(skip, el('span', 'edu-gap'), back, next);
       coach.replaceChildren(el('span', 'edu-step', `Get started · ${at + 1} of ${steps.length}`), title, el('p', 'edu-body', text(p.body)), acts);
       coach.classList.remove('lift'); void coach.offsetWidth; coach.classList.add('lift');
@@ -592,6 +613,7 @@
         revealDockedStep = null;
         coach.scrollIntoView({ block: 'nearest' });
       }
+      focusCoach(p.step);
       return;
     }
     if (coach.parentNode !== doc.body) doc.body.append(coach);
@@ -604,6 +626,7 @@
     const left = Math.max(12, Math.min(vw - cw - 12, r.left + r.width / 2 - cw / 2));
     coach.style.left = `${Math.round(left)}px`;
     coach.style.top = `${Math.round(below ? r.bottom + 12 : Math.max(12, r.top - ch - 12))}px`;
+    focusCoach(p.step);
   }
   addEventListener('resize', () => placePointer());
   // The call page draws after its data arrives: the pointer finds its control when it appears.
@@ -862,7 +885,8 @@
     const menu = el('div', 'row-menu'); menu.setAttribute('role', 'menu');
     for (const [label, run, spec] of items) {
       if (spec?.divider) menu.append(el('hr'));
-      const item = button('', '', () => { closeRowMenu(); return run(); });
+      // Focus goes back to ⋮ first, so a choice that doesn't move it (Copy link) leaves it there, as Esc does.
+      const item = button('', '', () => { closeRowMenu(); if (more.isConnected) more.focus({ preventScroll: true }); return run(); });
       item.setAttribute('role', 'menuitem');
       if (spec) {
         menu.classList.add('call-options');
@@ -962,7 +986,7 @@
 
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
-  let focusRow = null;
+  let focusRow = null, focusRowOnce = false;
   function currentLiveSec() {
     const r = S.state.recording || {};
     const base = sec(r.elapsedSec) || 0;
@@ -1133,9 +1157,13 @@
         row.scrollIntoView({ block: 'nearest' });
       }
     }
+    // Going back aims at one render only: a row a search hides is not focused later, out of the search field.
+    if (focusRowOnce) { focusRowOnce = false; focusRow = null; }
   }
-  function showCalls(focusSearch = false, { keepNote = false, keepSeeIt = false } = {}) {
+  function showCalls(focusSearch = false, { keepNote = false, keepSeeIt = false, focusCall = false } = {}) {
     const from = S.view, id = S.selected;
+    // Back by keyboard returns to the call that was open, not the top of the list.
+    if (focusCall && !focusSearch && from === 'call' && id && S.state.calls.some((c) => c.id === id)) { focusRow = id; focusRowOnce = true; }
     if (!keepNote) S.windowNote = '';
     const run = () => {
       go('calls', { keepSeeIt }); S.selected = null; S.model = null; S.load++; S.detailStamp = ''; S.playerUrl = null; quoteHide();
@@ -1178,7 +1206,7 @@
     $('content').className = 'content detail-content';
     const head = el('section', 'call-header'); head.id = 'call-head';
     const titleWrap = el('div', 'call-title-wrap');
-    const title = el('h1', 'call-title'); title.id = 'call-title';
+    const title = el('h1', 'call-title'); title.id = 'call-title'; title.tabIndex = -1;
     const meta = el('div', 'call-meta'); meta.id = 'call-meta';
     titleWrap.append(title, meta);
     const actions = el('div', 'call-actions');
@@ -1309,6 +1337,8 @@
       go('call', { sample: id === S.state.education?.sample, keepSeeIt }); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
+      // The page's title takes the focus, so the keyboard and screen readers start on the call that opened.
+      if (S.view === 'call' && S.selected === id) $('call-title')?.focus({ preventScroll: true });
     };
     if (fromList) await pageVT(run, 'fwd', id);
     else { await run(); rise(); }
@@ -2070,7 +2100,7 @@
     catch { if (!S.state.calls.length && S.view === 'calls') { S.listStamp = ''; $('content').replaceChildren(empty('Calls couldn’t be loaded', 'Try closing and reopening this window.')); } }
     finally { S.pending = false; $('content').setAttribute('aria-busy', 'false'); }
   }
-  $('nav-calls').addEventListener('click', () => showCalls()); $('back').addEventListener('click', () => showCalls());
+  $('nav-calls').addEventListener('click', () => showCalls()); $('back').addEventListener('click', (e) => showCalls(false, { focusCall: e.detail === 0 }));
   $('nav-connect').addEventListener('click', showConnect);
   $('nav-help')?.addEventListener('pointerdown', () => { navHelpPress = true; });
   $('nav-help')?.addEventListener('click', toggleHelpMenu);
@@ -2128,7 +2158,7 @@
       if (helpMenuOpen()) { $('nav-help')?.focus({ preventScroll: true }); closeHelpMenu(); }
       else if (callMenuOpen()) { $('call-more')?.focus({ preventScroll: true }); closeCallMenu(); }
       else if (rowMenu) { rowMenu.more.focus({ preventScroll: true }); closeRowMenu(); }
-      else if (S.view === 'call' || S.view === 'whats-new') showCalls();
+      else if (S.view === 'call' || S.view === 'whats-new') showCalls(false, { focusCall: true });
     } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key) && e.target.closest('#help-menu')) {
       const items = [...$('help-menu').querySelectorAll('button:not(:disabled)')];
       const idx = items.indexOf(e.target);

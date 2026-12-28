@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { createUpdater, LINUX_FEED_URL, LINUX_HELPER, LINUX_INSTALL_SCRIPT, linuxPackageName } = require('../lib/updates');
 
 const zipTool = ['/usr/bin/zip'].find((t) => fs.existsSync(t));
@@ -55,13 +55,13 @@ function stage({ helper = true, helperMode = 0o755, entries = null, fields = 'Pa
   const spawned = [];
   const spawnImpl = (file, args, opts) => {
     spawned.push({ file, args, opts });
-    return { on() {}, unref() {} };
+    return { on(event, fn) { if (event === 'spawn') setImmediate(fn); }, unref() {} };
   };
-  const updater = (version = '2.0.1') =>
+  const updater = (version = '2.0.1', extra = {}) =>
     createUpdater({
       version, appPath, updatesDir: path.join(root, 'updates'), platform: 'linux', arch: 'x64', fetchImpl, publicKey, spawnImpl,
       pythonPath: python, pkexecPath: pkexec, rootUid: uid, execPath: path.join(appPath, 'call-md'), pid: 4242,
-      debFields: async () => fields,
+      debFields: async () => fields, ...extra,
     });
   return { root, appPath, pkexec, asked, spawned, updater, sum: sha(body), debSum: sha(Buffer.from(`package ${names[0]}`)) };
 }
@@ -163,9 +163,30 @@ run('a cancelled or failed install counts; after two, that version is left; an i
   assert.equal(fs.existsSync(d), false);
 });
 
+run('an install that failed is reported; closing the password question is not; a script that cannot start is reported at once', async () => {
+  const s = stage();
+  const dir = path.join(s.root, 'updates', '2.0.9');
+  const seen = [];
+  const onFailed = (stage) => seen.push(stage);
+  for (const [result, reported] of [['cancelled', 0], ['installed', 0], ['timeout', 1], ['not-authorized', 2], ['failed-100', 3]]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'result'), result);
+    s.updater('2.0.1', { onFailed }).tidy();
+    assert.deepEqual(seen, Array(reported).fill('apply'), result);
+  }
+  const t = stage();
+  const u = t.updater('2.0.1', { onFailed, spawnImpl: (_file, args, opts) => spawn(path.join(t.root, 'no such program'), args, opts) });
+  await u.check();
+  assert.equal(await u.applyOnQuit({ reopen: true }), false, 'so Call.md opens again');
+  assert.equal(seen.length, 4, 'known before Call.md exits');
+  t.updater('2.0.1', { onFailed }).tidy();
+  assert.equal(seen.length, 4, 'and once');
+});
+
 test('the install script waits for Call.md, maps pkexec’s answers, and reopens Call.md only when asked', () => {
   assert.match(LINUX_INSTALL_SCRIPT, /while kill -0 "\$PID"/);
   assert.match(LINUX_INSTALL_SCRIPT, /"\$PKEXEC" "\$HELPER" "\$DEB" "\$VERSION" "\$SHA"/);
-  assert.match(LINUX_INSTALL_SCRIPT, /126\|127\) echo "cancelled"/);
+  assert.match(LINUX_INSTALL_SCRIPT, /126\) echo "cancelled"/);
+  assert.match(LINUX_INSTALL_SCRIPT, /127\) echo "not-authorized"/);
   assert.match(LINUX_INSTALL_SCRIPT, /if \[ "\$RELAUNCH" = "1" \]; then nohup "\$APP"/);
 });

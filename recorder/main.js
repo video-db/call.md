@@ -324,6 +324,7 @@ const trackFromRecorder = quietly('recorder', trackFromRecorderNow);
 const setUserProperties = quietly('user properties', setUserPropertiesNow);
 const signedInEvents = quietly('sign-in', signedInEventsNow);
 const launchEvents = quietly('launch', launchEventsNow);
+const trackActive = quietly('active', trackActiveNow);
 const setupFinished = quietly('setup', setupFinishedNow);
 const trackControl = quietly('controls', trackControlNow);
 
@@ -7319,6 +7320,7 @@ async function shutdownAndExit(why) {
   // The last events (the recording stopped, the quit) go now if they can, within 2 s; else at the next launch.
   await analytics.shutdown().catch(() => {});
   await updateOnQuit(why, held);
+  await analytics.saveWaiting(); // an update that could not start is only known now
   exitNow();
 }
 
@@ -7393,6 +7395,7 @@ function startUpdates() {
       publishUpdate();
       if (shown.state === 'ready') track('callmd_update_ready', { to_version: shown.version });
     },
+    onFailed: (stage) => track('callmd_update_failed', { stage }),
     // Development only (CALL_MD_DEV=1): another feed, for trying an update end to end; it must still be signed with Call.md's update key.
     ...(process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_UPDATE_FEED ? { feedUrl: process.env.CALL_MD_UPDATE_FEED } : {}),
     log: (message) => log('info', 'updates', { message }),
@@ -7410,10 +7413,7 @@ function startUpdates() {
         const shown = updater.shown();
         log('info', 'update check', { state: shown.state, version: shown.version || null });
       })
-      .catch((error) => {
-        track('callmd_update_failed', { stage: 'check' });
-        report(error);
-      });
+      .catch(report);
   // Development only: the first look sooner, for trying an update end to end.
   const first = process.env.CALL_MD_DEV === '1' && Number(process.env.CALL_MD_UPDATE_FIRST_MS) > 0 ? Number(process.env.CALL_MD_UPDATE_FIRST_MS) : 3 * 60_000;
   updateTimers = [setTimeout(check, first), setInterval(check, 4 * 3_600_000)];
@@ -7487,7 +7487,6 @@ async function updateOnQuit(why, held) {
     if (held.length) log('info', 'updates: the update waits for the next quit', { why, held_by: held });
     else started = await updater.applyOnQuit({ reopen: updateRestart, held: async () => ((await captureGone()) ? heldReasons('quit') : ['capture program']) });
   } catch (error) {
-    track('callmd_update_failed', { stage: 'apply' });
     report(error);
   }
   // A restart Call.md asked for must not leave it closed: if the update did not start, the same version opens again.
@@ -7948,13 +7947,14 @@ async function boot() {
     setSettings({ signin_prompted: true });
     setTimeout(() => startSignIn(), 1500);
   }
+  launchEvents(); // before the updates: what they report about the last install carries the user ID
+  setInterval(trackActive, ACTIVE_CHECK_MS).unref();
   startUpdates();
   // Once per version, in the background and never during a recording: what older versions left behind goes, without asking (lib/tidy.js).
   // Opened again after an older copy was quit for this one: that copy goes to the Trash now, not in a while.
   if (process.argv.includes(TIDY_NOW)) require('./lib/tidy').tidyCopies({ exe: app.getPath('exe'), version: PLUGIN.version, trash: (p) => shell.trashItem(p), log }).catch(() => {});
   require('./lib/tidy').tidyLater({ installed: INSTALLED, version: PLUGIN.version, exe: app.getPath('exe'), dataDir: DATA, trash: (p) => shell.trashItem(p), busy: () => quitting || updatesBusy(), doneVersion: () => getSettings().tidied_version, markDone: (v) => setSettings({ tidied_version: v }), log });
   log('info', 'recorder ready', { version: PLUGIN.version, port, platform: `${process.platform}-${process.arch}`, servers: SERVERS.name });
-  launchEvents();
   tasksReady = true;
   for (const task of pendingTasks.splice(0)) runTask(task);
 }
@@ -7982,6 +7982,13 @@ function launchEventsNow() {
   analytics.remember({ last_version: version, ...(seen.install_day ? {} : { install_day: new Date().toISOString().slice(0, 10) }) });
   setUserProperties();
   trackPermissions();
+  trackActive();
+}
+
+const ACTIVE_CHECK_MS = 10 * 60_000;
+/** Once each UTC day while Call.md runs, the day it is opened included. */
+function trackActiveNow() {
+  if (!quitting && analytics.newDay()) track('callmd_app_active');
 }
 
 /** The user properties (lib/analytics.js USER_PROPERTIES): choices and counts, never content. */

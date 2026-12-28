@@ -280,6 +280,51 @@ test('the install ID is random and kept between launches, with what analytics re
   assert.equal(again.fresh, undefined);
 });
 
+test('every tab of Settings has a name analytics can send, and none is left from an older layout', () => {
+  const tabs = fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings.js'), 'utf8').match(/^const TABS = \[(.+)\];$/m)[1].match(/[a-z]+/g);
+  assert.deepEqual(A.SETTINGS_PAGES, tabs.map((tab) => `settings_${tab}`));
+  for (const tab of tabs) assert.equal(A.cleanEvent('callmd_page_viewed', { section: 'settings', page_name: `settings_${tab}` }).page_name, `settings_${tab}`);
+});
+
+test('a day is new once, by UTC, through a restart and midnight, and never with sharing off', async () => {
+  const dataDir = tmp();
+  let at = Date.parse('2026-12-28T22:00:00Z');
+  let share = true;
+  const open = () => make({ dataDir, now: () => at, consent: () => share }).a;
+  const one = open();
+  assert.deepEqual([one.newDay(), one.newDay()], [true, false]);
+  await one.shutdown();
+  const two = open();
+  assert.equal(two.newDay(), false, 'opened again the same day');
+  at = Date.parse('2026-12-29T00:05:00Z');
+  assert.deepEqual([two.newDay(), two.newDay()], [true, false], 'left open past midnight');
+  at = Date.parse('2026-12-30T09:00:00Z');
+  share = false;
+  assert.equal(two.newDay(), false);
+});
+
+test('an event queued after the last send at quit is saved before Call.md exits, and goes at the next launch', async () => {
+  const dataDir = tmp();
+  const timers = { setTimeout: () => 1, clearTimeout() {} };
+  const one = make({ dataDir, timers });
+  one.a.track('callmd_app_quit', { via: 'menu' });
+  await one.a.shutdown();
+  one.a.track('callmd_update_failed', { stage: 'apply' });
+  await one.a.saveWaiting();
+  const two = make({ dataDir });
+  await two.a.flush();
+  assert.deepEqual(two.events().map((e) => [e.event_type, e.event_properties.stage]), [['callmd_update_failed', 'apply']]);
+  // Sharing turned off meanwhile: nothing is written.
+  const other = tmp();
+  let share = true;
+  const three = make({ dataDir: other, timers, consent: () => share });
+  three.a.track('callmd_update_failed', { stage: 'apply' });
+  share = false;
+  three.a.setConsent(false);
+  await three.a.saveWaiting();
+  assert.equal(fs.existsSync(path.join(other, 'analytics')), false);
+});
+
 test('settings changes send switches as on or off, prompts only as custom or default, never their text', () => {
   const before = { coaching: true, summary: true, share_usage: true, coach_prompt: '', appearance: 'system', hotkeys: { record: 'A', stop: 'B' }, widget: { show: 'always' }, assistants: { default: 'claude' } };
   const after = { ...before, coaching: false, coach_prompt: 'Be blunt about Acme pricing', appearance: 'dark', hotkeys: { record: 'C', stop: 'B' }, widget: { show: 'recording' }, assistants: { default: 'chatgpt', open_during: true } };

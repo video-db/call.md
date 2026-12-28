@@ -10,6 +10,7 @@ const path = require('path');
 
 const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
+const { renderHeader } = require('../lib/review-page/header');
 const T = require('../lib/transcript');
 const AI = require('../lib/coach-ai');
 
@@ -711,6 +712,28 @@ test('a recording still processing: the page says processing, how long, and that
   const whole = meeting({ exported: false });
   whole.info.export = { ...partial.info.export, partial: undefined };
   assert.doesNotMatch(renderFixture(R.buildReview(whole, { now: at(500) })), /stopped early/);
+});
+
+test("a recording without a side's sound: the page says that, with a player, a link or shared, and nothing when that side was muted throughout", () => {
+  const page = (extra, platform, url, options) => {
+    const raw = meeting({ exported: false, extra });
+    raw.info.export = { status: 'ready', source: 'file', video_id: 'm-part-1', player_url: url, length_sec: 200, partial: 'missing_audio_sources' };
+    return renderHeader(R.buildReview(raw, { now: at(500), platform }), options);
+  };
+  const link = 'https://console.videodb.io/player?url=p';
+  const player = 'https://player.videodb.io/watch?v=example';
+  const notes = { win32: 'Your microphone isn&#39;t in this recording.', darwin: 'One side&#39;s sound isn&#39;t in this recording.', linux: 'One side&#39;s sound isn&#39;t in this recording.' };
+  for (const [platform, note] of Object.entries(notes)) {
+    assert.ok(page([], platform, link).includes(`Opens in the VideoDB player. ${note}</span>`), `${platform}, a link`);
+    const embedded = page([], platform, player);
+    assert.match(embedded, /<iframe/);
+    assert.ok(embedded.includes(`<span class="btn-note">${note}</span>`), `${platform}, the player`);
+    assert.ok(page([], platform, player, { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${note}</span>`), `${platform}, shared`);
+    for (const url of [link, player]) {
+      assert.doesNotMatch(page([], platform, url), /stopped early/);
+      assert.doesNotMatch(page([{ t: 'muted', ts: at(0), src: 'me', muted: true }], platform, url), /stopped early|in this recording\./);
+    }
+  }
 });
 
 test('once the recording is a video in the account, the page offers to connect VideoDB to Claude and to ChatGPT; a test build names its own connector instead [CONN-02]', () => {

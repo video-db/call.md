@@ -141,6 +141,39 @@ for (const [reason, recorded, source, expected] of [
   });
 }
 
+// A side's sound that is not in the file: [mute and pause events by second, the note on Windows, on Mac and Linux].
+const mic = "Your microphone isn't in this recording.";
+const side = "One side's sound isn't in this recording.";
+for (const [name, changes, win, other, sec = 100] of [
+  ['nobody muted', [], mic, side],
+  ['the microphone muted throughout', [[0.4, 'me', true]], null, null],
+  ['the other side muted throughout', [[0.4, 'them', true]], mic, null],
+  ['the microphone muted from the middle on', [[50, 'me', true]], mic, side],
+  ['the microphone unmuted for 3 seconds', [[0, 'me', true], [40, 'me', false], [43, 'me', true]], mic, side],
+  ['muted or paused all the time', [[0.4, 'me', true], [40, 'paused'], [45, 'me', false], [60, 'me', true], [61, 'resumed']], null, null],
+  ['each side muted for half', [[0, 'me', true], [50, 'me', false], [50, 'them', true]], mic, side],
+  ['events that could not be read', null, mic, side],
+  ['a call of 1 second, nobody muted', [], mic, side, 1],
+  ['a call of 1 second, the microphone muted', [[0.1, 'me', true]], null, null, 1],
+]) {
+  test(`a recording without a side's sound, ${name}: says so, or nothing when that was muted`, () => {
+    const start = Date.parse('2026-10-30T10:00:00Z');
+    const events = changes && [
+      { t: 'started', ts: start },
+      ...changes.map(([at, what, muted]) => ({ ts: start + at * 1000, ...(muted === undefined ? { t: what } : { t: 'muted', src: what, muted }) })),
+      { t: 'ended', ts: start + sec * 1000 },
+    ];
+    for (const [platform, expected] of [['win32', win], ['darwin', other], ['linux', other]]) {
+      const model = buildReview({ events, info: {
+        started_at: new Date(start).toISOString(), ended_at: new Date(start + sec * 1000).toISOString(), screen: { recorded: true },
+        export: { status: 'ready', source: 'file', player_url: 'https://player.videodb.io/watch?v=example', partial: 'missing_audio_sources' },
+      } }, { claudeApp: false, platform });
+      assert.deepEqual(playerNotes(model, platform), expected ? [expected] : [], platform);
+      assert.equal(Boolean(model.recording.partial), Boolean(expected), platform);
+    }
+  });
+}
+
 test('partial recording warning without a reason stays generic, complete recordings have none', () => {
   const model = { video: true, embed: 'https://player.videodb.io/embed?v=example', embedHosts: ['player.videodb.io'] };
   assert.deepEqual(playerNotes({ ...model, recording: { partial: true } }, 'darwin'), [early]);

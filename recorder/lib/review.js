@@ -46,6 +46,7 @@ const COACH_WAIT_MS = 10 * 60 * 1000;
 const VIDEO_WAIT_MS = 15 * 60 * 1000; // the page looks this long for the mixed recording to be saved as a video (for "Ask ChatGPT")
 const DELIVERY_WAIT_MS = 26 * 60 * 60 * 1000; // a recording file sent from this computer: the capture program keeps trying for a day
 const CLOCK_SKEW_MS = 60 * 1000;
+const MUTE_SLACK_SEC = 2; // a side unmuted for no longer than this in all counts as muted throughout: a mute chosen before the call lands just after its start
 
 const SPEAKER = { me: 'You', them: 'Them' };
 const clean = (s, max = 400) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -356,7 +357,28 @@ function claudeAppHere() {
   return Boolean(appPath({ id: 'claude' }));
 }
 
-function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = claudeAppHere() } = {}) {
+/**
+ * What to say when the capture program reports missing_audio_sources: a side it was to record has no sound in the file.
+ * It reports a side that was muted all the way through too, and that is no fault: null. On Windows only the microphone
+ * can be meant; elsewhere it doesn't say which side, so one muted side is enough to explain it.
+ */
+function missingSound(stretches, spanSec, platform) {
+  const mutedThroughout = (side) => {
+    let on = 0;
+    let at = 0;
+    for (const s of stretches) {
+      if (s.kind === 'muted' && s.src !== side) continue;
+      on += Math.max(0, s.from - at);
+      at = Math.max(at, s.to);
+    }
+    on += Math.max(0, spanSec - at);
+    return on <= MUTE_SLACK_SEC && on < spanSec / 2; // a call of a second or two was not muted just for being short
+  };
+  if ((platform === 'win32' ? ['me'] : ['me', 'them']).some(mutedThroughout)) return null;
+  return platform === 'win32' ? "Your microphone isn't in this recording." : "One side's sound isn't in this recording.";
+}
+
+function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = claudeAppHere(), platform = process.platform } = {}) {
   const info = raw.info || {};
   const events = Array.isArray(raw.events) ? raw.events : [];
   const startedEvent = events.find((e) => e && e.t === 'started');
@@ -436,8 +458,12 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(endsAt !== null ? { endsAt } : {}) };
   }
   if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) {
-    recording.partial = true;
-    recording.partialReason = exp.partial;
+    const missing = exp.partial === 'missing_audio_sources' ? missingSound(stretches, Math.max(0, (endedAt - startedAt) / 1000), platform) : undefined;
+    if (missing !== null) {
+      recording.partial = true;
+      recording.partialReason = exp.partial;
+      if (missing) recording.missingSound = missing;
+    }
   }
   // The link opens a video of the window only in VideoDB's own export; Call.md's mixed recording (mix.js) is the audio over a card, so it is Listen.
   const video = windowRecorded && !(exp && exp.source === 'mix');

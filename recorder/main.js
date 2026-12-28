@@ -4510,7 +4510,7 @@ function educationRecorded() {
 }
 
 // One switch for the Calls menu, IPC and automatic deletion recovery.
-const DELETE_ENABLED = false;
+const DELETE_ENABLED = true;
 
 async function appState() {
   let calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery, { proofs: DELETE_ENABLED });

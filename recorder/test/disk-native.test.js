@@ -184,7 +184,7 @@ test('a health check reads the file and never loads or changes it', () => {
   assert.equal(at({ runtimeDir: dir, platform: 'linux', arch: 'arm64' }), 'unpinned');
 });
 
-test('while Delete is off nothing loads the addon but its checks: Delete\'s own steps are the only other place', () => {
+test('nothing loads the addon but its checks and Delete\'s own steps', () => {
   const root = path.join(__dirname, '..', '..');
   const files = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
     .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f));
@@ -193,6 +193,6 @@ test('while Delete is off nothing loads the addon but its checks: Delete\'s own 
   const loads = users.filter((f) => /\bload\b[^\n]*disk-native|diskNative\.load/.test(fs.readFileSync(path.join(root, f), 'utf8')));
   assert.deepEqual(loads, ['recorder/lib/disk-trial.js', 'scripts/lib/disk-probe.cjs'], 'only the checks in a process of their own');
   const main = fs.readFileSync(path.join(root, 'recorder', 'main.js'), 'utf8');
-  assert.match(main, /^const DELETE_ENABLED = false;$/m);
-  assert.match(main, /deleteModule: DELETE_ENABLED \? new DeleteModule/, 'without it the steps and the trial are never asked for');
+  assert.match(main, /^const DELETE_ENABLED = true;$/m);
+  assert.match(main, /deleteModule: DELETE_ENABLED \? new DeleteModule/, 'switched off, the steps and the trial are never asked for');
 });

@@ -224,7 +224,7 @@ test('with Delete on, main lists, opens, starts and resumes through the one plac
   const part = pattern => main.match(pattern)[0];
   const seen = [], net = { online: true };
   let check;
-  const { list, open, act, watch } = vm.runInNewContext([part(/^const DELETE_ENABLED = .*;$/m).replace('false', 'true'),
+  const { list, open, act, watch } = vm.runInNewContext([part(/^const DELETE_ENABLED = .*;$/m),
     part(/^function appCall\(id\) \{[^]*?^\}/m), part(/^async function appAction\(msg\)\s*\{[^]*?^\}/m), part(/^function watchMeetingsNetwork\(\)\s*\{[^]*?^\}/m),
     part(/^async function appState\(\) \{[^]*?rows\(calls\);$/m) + ' return { calls, deleteEnabled: DELETE_ENABLED }; }',
     '({ list: appState, open: appCall, act: appAction, watch: watchMeetingsNetwork })'].join('\n'), {

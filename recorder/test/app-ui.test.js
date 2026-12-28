@@ -959,9 +959,9 @@ test('inline title editing survives progress, refuses blank input, cancels on Es
   assert.equal(app.doc.querySelector('.settled .status-slot').getAttribute('aria-hidden'), 'true');
 });
 
-test('Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
+test('switched off, Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0];
+  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0].replace('true', 'false');
   const action = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
   const watch = main.match(/^function watchMeetingsNetwork\(\)\s*\{[^]*?^\}/m)[0];
   const calls = [];

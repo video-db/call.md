@@ -398,6 +398,7 @@ function headLines(words, events, startedAtMs) {
 }
 
 const UNNAMED_GAP_SEC = 2; // a silence this long ends an unnamed line, once its sentence is over
+const UNNAMED_BREAK_SEC = 10; // and this long in any case: a line has one time, and its later words would stand at the wrong one
 const UNNAMED_LINE_WORDS = 30; // from here an unnamed line ends with its sentence
 const UNNAMED_MAX_WORDS = 45; // and here in any case, as in a transcript without punctuation
 /** The end of a sentence, in the scripts VideoDB transcribes: with a closing quote or bracket after it too. */
@@ -407,7 +408,7 @@ const SENTENCE_END = /[.?!…।॥؟۔。？！]["'”’»)\]]*$/;
  * Words of one side as filled-in transcript events: a new line after a sentence, a silence or a long run, or when the
  * index says another voice speaks (the side stays the same). Without a side (src null) they are unnamed ones, each shown
  * by itself, so a break there reads as someone else: only another voice, or a silence or a long run after a sentence,
- * begins a new one. Without punctuation that leaves another voice and UNNAMED_MAX_WORDS.
+ * begins a new one. Without punctuation that leaves another voice, UNNAMED_BREAK_SEC and UNNAMED_MAX_WORDS.
  */
 function filledLines(words, src, startedAtMs) {
   const lines = [];
@@ -425,7 +426,7 @@ function filledLines(words, src, startedAtMs) {
     const silence = w.start - last.end;
     if (src) return silence >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS || (w.speaker && last.speaker && w.speaker !== last.speaker) || /[.?!]$/.test(last.word);
     if (w.speaker && voice && w.speaker !== voice) return true;
-    return line.length >= UNNAMED_MAX_WORDS || (SENTENCE_END.test(last.word) && (silence >= UNNAMED_GAP_SEC || line.length >= UNNAMED_LINE_WORDS));
+    return silence >= UNNAMED_BREAK_SEC || line.length >= UNNAMED_MAX_WORDS || (SENTENCE_END.test(last.word) && (silence >= UNNAMED_GAP_SEC || line.length >= UNNAMED_LINE_WORDS));
   };
   for (const w of words) {
     if (line.length && ends(line[line.length - 1], w)) close();

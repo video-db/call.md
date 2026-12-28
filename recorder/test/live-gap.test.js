@@ -274,7 +274,10 @@ test('an unnamed line ends at another voice, at a silence of 2 s after a sentenc
   // Long: from 30 words at the end of the sentence, and at 45 without one.
   const count = (n, from = 1) => Array.from({ length: n }, (_, i) => `w${from + i}`).join(' ');
   assert.deepEqual(fill(one(24, 40, `${count(20)}. ${count(15, 21)}. ${count(5, 36)}.`)).map((x) => x.split(' ').length), [35, 5]);
-  // No punctuation at all: a silence says nothing, so another voice or 45 words.
+  // 10 s of silence, whatever stands before it: the words after it get their own time.
+  assert.deepEqual(fill(one(24, 26, 'we could move the'), one(36.5, 39, 'launch to may')), ['we could move the', 'launch to may']);
+  assert.deepEqual(fill(one(24, 26, 'we could move the'), one(35, 38, 'launch to may')), ['we could move the launch to may'], 'a little under it');
+  // No punctuation at all: a shorter silence says nothing, so another voice or 45 words.
   assert.deepEqual(fill(one(24, 50, count(60)), one(55, 75, count(40, 61))).map((x) => x.split(' ').length), [45, 45, 10]);
   // Lines with a side keep their rule: one a sentence, and a new one after a silence.
   const side = [...around.map((x) => line(...x)), gap('them', 20, 110)];

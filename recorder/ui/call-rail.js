@@ -64,7 +64,7 @@
   function partialWarning({ recording, video }) {
     if (!recording?.partial) return null;
     const lacks = [
-      recording.partMissing && "Part of this call isn't in the recording.",
+      recording.partMissing && "Part of this call is missing from the recording.",
       recording.missingSound,
       // A general writer failure can also cut off the audio.
       video && recording.partialReason === 'video_dropout' && 'The video stopped partway. The audio runs to the end.',

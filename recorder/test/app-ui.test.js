@@ -184,7 +184,7 @@ for (const [name, changes, win, other, sec = 100] of [
 }
 
 // The recorder stopped at 30 s and ran again at 32 s: each run left a file, and one of them is the recording.
-const part = "Part of this call isn't in the recording.";
+const part = "Part of this call is missing from the recording.";
 const [first, second] = ['live-1', 'live-2'];
 for (const [name, { sent = second, changes = [], partial, win = part, other = win, source = 'file', names = true, crash = true }] of [
   ['the part after it was sent', {}],

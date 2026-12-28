@@ -1456,47 +1456,62 @@ test('a warm connection that failed: the start goes once more, fresh, and record
   await ctx.rec.shutdown();
 });
 
-test('measured in the fake: with VideoDB as slow as in real logs (scaled down 10x), the count-in hides the slow connection', async (t) => {
-  // Real laps, divided by 10: collection 100, usage 100, token 60, the session connection 300, session 180.
-  const slow = (ctx) => {
-    const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+test('the count-in hides the slow connection: every step is on its way before zero, and the start waits only for what is still open', async () => {
+  // Which requests go out, in order; each is answered only when the test says so. Counted, not timed.
+  const watch = (ctx) => {
+    const asked = [], open = new Set(), waiting = [];
+    const wrap = (name, real) => (...a) => {
+      asked.push(name);
+      if (open.has(name)) return real(...a);
+      return new Promise((resolve) => waiting.push({ name, go: () => resolve(real(...a)) }));
+    };
     const c = ctx.conn;
-    const wrap = (name, ms) => {
-      const real = c[name];
-      c[name] = async (...a) => {
-        await delay(ms);
-        return real(...a);
-      };
+    for (const name of ['checkUsage', 'generateClientToken', 'connectWebsocket']) c[name] = wrap(name, c[name].bind(c));
+    const collection = c.getCollection.bind(c);
+    c.getCollection = wrap('getCollection', async (id) => {
+      const coll = await collection(id);
+      return { ...coll, createCaptureSession: wrap('createCaptureSession', (cfg) => coll.createCaptureSession(cfg)) };
+    });
+    const answer = (...names) => {
+      for (const name of names) open.add(name);
+      for (const w of waiting.splice(0)) open.has(w.name) ? w.go() : waiting.push(w);
     };
-    wrap('checkUsage', 100);
-    wrap('getCollection', 50);
-    wrap('generateClientToken', 60);
-    wrap('connectWebsocket', 300);
-    const realGet = c.getCollection;
-    c.getCollection = async (id) => {
-      const coll = await realGet(id);
-      return { ...coll, createCaptureSession: async (cfg) => (await delay(180), coll.createCaptureSession(cfg)) };
-    };
+    return { asked, answer };
   };
-  const COUNT_IN_MS = 240; // three beats of 800 ms, divided by 10
-  const timeStart = async (warm) => {
-    const ctx = setup({ timing: { wsConnectMs: 3000, requestMs: 3000 } });
+  const STEPS = ['checkUsage', 'connectWebsocket', 'generateClientToken', 'getCollection'];
+  const begin = () => {
+    const ctx = setup({ timing: { wsConnectMs: 10_000, requestMs: 10_000 } });
     patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
-    slow(ctx);
-    if (warm) {
-      await ctx.rec.warmStart();
-      await tick(COUNT_IN_MS);
-      ctx.rec.coolStart({ go: true });
-    } else await tick(COUNT_IN_MS);
-    await started(ctx);
-    const ms = startTiming(ctx).ms;
-    await ctx.rec.shutdown();
-    return ms;
+    return { ctx, ...watch(ctx) };
   };
-  const cold = await timeStart(false);
-  const warm = await timeStart(true);
-  t.diagnostic(`start after the count-in: ${cold} ms without the warm-up, ${warm} ms with it`);
-  assert.ok(warm < cold - 120, `${warm} ms warm, ${cold} ms cold`);
+
+  const warm = begin();
+  assert.equal(await warm.ctx.rec.warmStart(), true);
+  await until(() => warm.asked.length >= STEPS.length, 5000, 'the steps of the count-in');
+  assert.deepEqual([...warm.asked].sort(), STEPS, 'all are on their way during the count-in: none waits for another');
+  // As in real logs, the session's connection is still open at zero; the others have their answers.
+  warm.answer('checkUsage', 'getCollection', 'generateClientToken');
+  warm.ctx.rec.coolStart({ go: true });
+  const starting = started(warm.ctx);
+  await until(() => warm.asked.length >= STEPS.length + 2, 5000, "the two sides' own connections");
+  await tick(30);
+  assert.deepEqual(warm.asked.slice(STEPS.length), ['connectWebsocket', 'connectWebsocket'], 'only the two sides connect: the start asks for no step again, and waits for the connection under way');
+  warm.answer('connectWebsocket');
+  await until(() => warm.asked.includes('createCaptureSession'), 5000, 'the capture session');
+  assert.deepEqual(warm.asked.slice(STEPS.length + 2), ['getCollection', 'createCaptureSession'], 'only the session itself is left for the start');
+  warm.answer('createCaptureSession');
+  await starting;
+  assert.equal(warm.ctx.rec.status, 'recording');
+  await warm.ctx.rec.shutdown();
+
+  // Without the count-in's warm-up the start has every step still to do.
+  const cold = begin();
+  await tick(30);
+  assert.deepEqual(cold.asked, []);
+  cold.answer(...STEPS, 'createCaptureSession');
+  await started(cold.ctx);
+  assert.deepEqual([...cold.asked].sort(), [...STEPS, 'connectWebsocket', 'connectWebsocket', 'getCollection', 'createCaptureSession'].sort());
+  await cold.ctx.rec.shutdown();
 });
 
 test('a transcript connection that does not open does not hold the recording: it is tried again, and the transcript starts without a word', async () => {

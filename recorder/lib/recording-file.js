@@ -7,8 +7,10 @@
  *   <local data>/videodb-recorder/recordings-v2/rooms/<room>/<recordingId>/
  * It holds relay.json from the start, and a "recording.*" file from the first picture on.
  *
- * Only names are read: nothing there is opened, changed or removed. A size says nothing (Windows can show 0 bytes
- * for a file that is open).
+ * For that only names are read. A size says nothing (Windows can show 0 bytes for a file that is open).
+ *
+ * relay.json also holds when the file began, which the capture program tells in no other way. Nothing else there is
+ * opened, and nothing is changed or removed.
  */
 
 const fs = require('fs');
@@ -53,4 +55,20 @@ async function recordingBegan(root, recordingId) {
   return 'unknown';
 }
 
-module.exports = { recordingsRoot, recordingBegan };
+/** When a finished recording's file began (ISO time), or null when its folder doesn't say. One look, and it never throws. */
+function recordingStart(root, recordingId) {
+  try {
+    if (!ID.test(recordingId)) return null;
+    for (const room of fs.readdirSync(root)) {
+      const file = path.join(root, room, recordingId, 'relay.json');
+      if (!fs.existsSync(file)) continue; // another process's room: this recording may be in the next
+      const ms = JSON.parse(fs.readFileSync(file, 'utf8')).media.media_start_time_unix_ms;
+      return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+    }
+  } catch {
+    // no such folder, or a file that can't be read or says something else
+  }
+  return null;
+}
+
+module.exports = { recordingsRoot, recordingBegan, recordingStart };

@@ -91,6 +91,35 @@ test('Stop writes what still waits before the call counts as saved, and Quit doe
   }
 });
 
+test('A name given while info.json is held for a moment is saved, and nobody hears that it failed', async (t) => {
+  for (const [held, then] of [['a moment', 'on'], ['a moment', 'stop'], ['a moment', 'quit'], ['until after Stop', 'stop'], ['until after Stop', 'quit']]) {
+    const { rec, m, flags, logs } = await setup(t, { timing: { eventRetryMs: then === 'on' ? 50 : 5000 } });
+    Atomics.store(flags, 5, 3);
+    const named = rec.renameCall(m.id, 'Named late');
+    await until(() => logs.some((l) => l.msg === 'the call record waits to be written'), 2000, 'the first try');
+    if (held === 'a moment') Atomics.store(flags, 5, 0);
+    if (then === 'stop') assert.equal((await rec.stop('user')).saved, true);
+    if (then === 'quit') await rec.shutdown({ deadline: performance.now() + 20_000 });
+    assert.deepEqual(await named, { ok: true }, `held ${held}, then ${then}`);
+    assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'Named late');
+    assert.equal(rec.lastMeeting?.title ?? m.title, 'Named late');
+    if (then === 'on') await rec.stop('user');
+  }
+});
+
+test('A name that info.json is held against for long: the person hears it, and the call keeps the name it had', async (t) => {
+  const { rec, m, flags } = await setup(t, { timing: { eventRetryMs: 50, nameWaitMs: 200 } });
+  Atomics.store(flags, 5, 3);
+  const at = performance.now();
+  assert.deepEqual(await rec.renameCall(m.id, 'Never'), { ok: false });
+  assert.ok(performance.now() - at < 2000);
+  Atomics.store(flags, 5, 0);
+  await until(() => m.infoAt === m.infoSavedAt, 2000, 'the record');
+  assert.equal(m.info.title, 'Price talk');
+  await rec.stop('user');
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'Price talk');
+});
+
 test('While the disk never answers, Stop and Quit still do, and nothing says that the call was saved', async (t) => {
   const { rec, m, flags, writes, logs } = await setup(t, { timing: { finishWaitMs: 100 } });
   stick(flags, true);

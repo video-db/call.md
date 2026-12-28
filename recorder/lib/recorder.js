@@ -223,6 +223,7 @@ const TIMING = Object.freeze({
   labelRetryMs: [5000, 15000, 45000],
   quietLineMs: 10_000, // nothing happened for this long: a line says so (noteQuiet)
   eventRetryMs: 1000, // events.jsonl held by another program, or a full disk: the events kept in memory are tried again this often
+  nameWaitMs: 3000, // a name given while the call's record is held is tried again for this long before it counts as failed
   eventStopMs: [100, 200, 400, 800], // and after these waits at Stop, before the call is finished
   tellWaitsMs: 15_000, // after Stop, the person hears that the drive doesn't answer
   quitRetryMs: 250, // and this often at Quit
@@ -4114,7 +4115,7 @@ class Recorder {
     clearTimeout(m.eventTimer);
     this.unfinished.delete(m);
     m.saves?.close();
-    if (m.infoSavers.length) this.infoSaved(m, m.infoAt, { code: 'EBUSY' }); // a name given while the disk stood still
+    if (m.infoSavers.length) this.infoSaved(m, m.infoAt, { code: 'EBUSY' }); // a name given at the end: the call thread saves it (renameCall)
     for (const resolve of m.savers.splice(0)) resolve(null);
   }
 
@@ -4126,14 +4127,15 @@ class Recorder {
 
   /**
    * The record of the call being recorded is saved with the next turn, and again until it is. cause: only counted, for one
-   * line in the log at Stop. Answers null once this change is saved, or what stopped the first try.
+   * line in the log at Stop. Answers null once this change is saved, or what stops it: a file that is only held is tried again
+   * for a while first.
    */
   saveInfo(m, cause) {
     if (!m.dir || m.finished) return null;
     m.commits.causes[cause] = (m.commits.causes[cause] || 0) + 1;
     const at = m.infoAt += 1;
     let answer;
-    const saved = new Promise((resolve) => m.infoSavers.push({ at, resolve: (error) => resolve(answer = error) }));
+    const saved = new Promise((resolve) => m.infoSavers.push({ at, resolve: (error) => resolve(answer = error), since: mono() }));
     this.save(m);
     return answer === undefined ? saved : answer;
   }
@@ -4143,8 +4145,9 @@ class Recorder {
     if (!error) m.infoSavedAt = at;
     else if (!m.infoHeld) this.log('warn', 'the call record waits to be written', { error: error.code || error.name });
     m.infoHeld = Boolean(error);
-    const told = m.infoSavers.filter((saver) => saver.at <= at);
-    m.infoSavers = m.infoSavers.filter((saver) => saver.at > at);
+    const waits = (saver) => saver.at > at || (error && !m.finished && store.TRANSIENT_IO.has(error.code) && mono() - saver.since < this.t.nameWaitMs);
+    const told = m.infoSavers.filter((saver) => !waits(saver));
+    m.infoSavers = m.infoSavers.filter(waits);
     for (const { resolve } of told) resolve(error);
   }
 
@@ -8728,8 +8731,7 @@ class Recorder {
       const done = (error) => {
         if (error) {
           if (m.info.title_revision === titleRevision) for (const [key, old] of Object.entries(was)) if (old === undefined) delete m.info[key]; else m.info[key] = old;
-          this.log('warn', 'could not rename the call', { error: error.code || error.name });
-          return { ok: false };
+          return m.ending ? this.renameSaved(m.id, m.info, title, titleRevision) : this.notRenamed(error); // Stop came first
         }
         if (m.info.title_revision !== titleRevision) return { ok: true }; // named again meanwhile
         m.title = title;
@@ -8743,7 +8745,11 @@ class Recorder {
       const saved = this.saveInfo(m, 'renamed');
       return saved instanceof Promise ? saved.then(done) : done(saved);
     }
-    // Once Stop finishes the call, or later: the call thread, after what waits for this call already.
+    return this.renameSaved(id, info, title, titleRevision);
+  }
+
+  /** Once Stop finishes the call, or later: the call thread, after what waits for this call already. */
+  renameSaved(id, info, title, titleRevision) {
     const deleting = Boolean(this.deletes.state(id));
     const renamed = (done) => {
       if (!done) return { ok: false };
@@ -8759,16 +8765,17 @@ class Recorder {
       this.publish();
       return { ok: true };
     };
-    const failed = (error) => {
-      this.log('warn', 'could not rename the call', { error: error.code || error.name });
-      return { ok: false };
-    };
     try {
       const done = this.writes.run('rename', { ...this.jobOf(id, info), called: undefined, title, titleRevision, pageEdit: randomUUID(), deleting });
-      return done?.then ? done.then(renamed).catch(failed) : renamed(done);
+      return done?.then ? done.then(renamed).catch((error) => this.notRenamed(error)) : renamed(done);
     } catch (error) {
-      return failed(error);
+      return this.notRenamed(error);
     }
+  }
+
+  notRenamed(error) {
+    this.log('warn', 'could not rename the call', { error: error.code || error.name });
+    return { ok: false };
   }
 
   /**

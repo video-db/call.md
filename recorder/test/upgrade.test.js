@@ -141,7 +141,7 @@ test('the strip sits between the read line and the summary, with its three contr
   const [label, acts] = row.kids;
   assert.deepEqual(label.kids.map((k) => k.className), ['long', 'short', 'info']);
   assert.deepEqual(label.kids.slice(0, 2).map((k) => k.text), [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short]);
-  assert.match(label.kids[2].dataset.tip, /first top-up, from \$5\. Summaries for new calls/);
+  assert.match(label.kids[2].dataset.tip, /first top-up, from \$5\. New calls/);
   assert.deepEqual(acts.kids.map((k) => k.attrs['aria-label']), ['Upgrade, opens billing in your browser', 'Hide for 30 days']);
   assert.deepEqual(p.sent, [{ type: 'summary-shown', id: 'one', prompt: true }]);
   p.find('upgrade-go').on.click();
@@ -154,7 +154,8 @@ test('the strip sits between the read line and the summary, with its three contr
 });
 
 test('no amount is made up when VideoDB named none', () => {
-  for (const min of [undefined, null, 0, 'x']) assert.match(Page.upgradeInfo(min), /with its first top-up\. Summaries/);
+  for (const min of [undefined, null, 0, 'x']) assert.match(Page.upgradeInfo(min), /with its first top-up\. New calls/);
+  assert.equal(Page.upgradeInfo(5), 'A free account becomes paid with its first top-up, from $5. New calls then name speakers when their names come up, and long calls get fuller summaries.');
   assert.match(Page.upgradeInfo(10), /from \$10\./);
 });
 
@@ -214,7 +215,7 @@ test('nothing of the strip reaches Copy summary, the saved file, the shared page
     'an assistant': JSON.stringify(callContext(id, { fields: ['title', 'time', 'summary', 'transcript'] })),
     'the page’s model': JSON.stringify(model.summaryData.summary),
   };
-  const words = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, Page.upgradeInfo(5), 'Upgrade', 'Hide for 30 days', 'top-up', 'min_topup', '"plan"', 'summary model'];
+  const words = [Page.UPGRADE_LABEL.long, Page.UPGRADE_LABEL.short, Page.upgradeInfo(5), 'Upgrade', 'Hide for 30 days', 'top-up', 'min_topup', '"plan"', 'fuller summaries'];
   for (const [where, text] of Object.entries(outputs)) {
     assert.match(text, /The team agreed on Friday/, where);
     for (const w of words) assert.equal(text.toLowerCase().includes(w.toLowerCase()), false, `${where}: ${w}`);

@@ -120,9 +120,9 @@
       else { pane.append(el('p', '', line)); ul = null; }
     }
   }
-  // Stand-ins: the final words name what the larger model does better, once both are compared.
-  const UPGRADE_LABEL = { long: 'Paid accounts get a larger summary model', short: 'Larger model if paid' };
-  const upgradeInfo = (minTopup) => `A free account becomes paid with its first top-up${Number(minTopup) > 0 ? `, from $${Number(minTopup)}` : ''}. Summaries for new calls then use the larger model.`;
+  // What a paid account gets, from the comparison of both models. app.css has the widths these words need.
+  const UPGRADE_LABEL = { long: 'Get speaker names and fuller summaries of long calls', short: 'Get speaker names' };
+  const upgradeInfo = (minTopup) => `A free account becomes paid with its first top-up${Number(minTopup) > 0 ? `, from $${Number(minTopup)}` : ''}. New calls then name speakers when their names come up, and long calls get fuller summaries.`;
   /** The strip shows on a summary the Free plan's smaller model wrote, while main says the account is free (state.upgrade). */
   const upgradeShows = (model, state) => Boolean(state && state.upgrade === true && model && model.summaryData && model.summaryData.plan === 'free' && summaryState(model).kind === 'ready');
   /** On the page only: never in summaryData, so no copy, file, shared page or assistant has it. */

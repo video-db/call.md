@@ -419,7 +419,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .upgrade-hide svg.icon { width: 13px; height: 13px; }
 .upgrade-row .info::after { left: -8px; transform: none; max-width: 240px; }
 .upgrade-hide::after { left: auto !important; right: 0; transform: none !important; }
-@container (max-width: 420px) { .upgrade-row .long { display: none; } .upgrade-row .short { display: inline; } }
+@container (max-width: 490px) { .upgrade-row .long { display: none; } .upgrade-row .short { display: inline; } }
 @container (max-width: 290px) { .upgrade-row { flex-wrap: wrap; gap: 4px 8px; padding-block: 8px; } .upgrade-row .allow-text { flex-basis: 100%; } .upgrade-row .info::after { max-width: 180px; } }
 .upgrade.arrives { animation: upgrade-in 200ms var(--ease-out); }
 @keyframes upgrade-in { from { height: 0; margin-bottom: 0; opacity: 0; overflow: clip; } to { overflow: clip; } }

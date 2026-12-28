@@ -298,7 +298,7 @@ function recover(job) {
     const { text, events } = log;
     const startedAt = Date.parse(info.started_at);
     // The end an earlier try wrote for a crash has that try's time, not the recording's.
-    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' ? Math.max(t, e.ts) : t),
+    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' && e.t !== 'quiet' ? Math.max(t, e.ts) : t),
       // A log that lost lines ends too early: the call lasted at least until the last line its transcript has.
       startedAt + spokenIn(textOf(c, 'transcript.md')).lastSec * 1000);
     // A stop that wrote its "ended" line before it was cut off keeps it: one "ended" per meeting.
@@ -338,8 +338,9 @@ function fill(job) {
     const startedAt = Date.parse(info.started_at);
     const { text, events } = wholeLog(c, info);
     const gaps = T.missedLines(events, info, startedAt);
-    const missed = gaps ? T.gapLines(job.words, events, startedAt) : { lines: [] };
-    const lines = [...T.headLines(job.words, events, startedAt), ...missed.lines];
+    const words = T.certainWords(job.words, events, startedAt);
+    const missed = gaps ? T.gapLines(words, events, startedAt) : { lines: [] };
+    const lines = [...T.headLines(words, events, startedAt), ...missed.lines];
     const keyOf = e => `${e.start}|${e.end}|${e.text}`;
     const had = new Set(events.filter(e => e?.filled).map(keyOf));
     const add = lines.filter(line => !had.has(keyOf(line)));
@@ -377,14 +378,14 @@ function stored(job) {
       const ended = Date.parse(info.ended_at);
       const known = new T.LineSet();
       for (const line of segments) known.add(line.src, line.text, line.start);
-      const muted = T.saidWhileMuted(events, side, job.edgeMs);
+      const out = T.mustStayOut(events, side, job.edgeMs);
       for (const line of job.lines) {
         const start = Math.max(0, (line.start - startedAt) / 1000);
         if (known.has(side, line.text, start)) {
           if (events.some(e => e?.backfill && e.src === side && e.start === line.start && e.text === line.text && e.ts >= ended)) had += 1;
           continue;
         }
-        if (muted(line)) {
+        if (out(line)) {
           leftOut += 1;
           continue;
         }

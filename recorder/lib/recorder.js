@@ -6521,7 +6521,8 @@ class Recorder {
       await pause();
       const missed = gaps ? await inSteps(T.gapSteps(words, events, startedAt)) : { lines: [], unplaced: 0, why: [] };
       await pause();
-      const lines = [...T.headLines(words, events, startedAt), ...missed.lines];
+      const lines = [...await inSteps(T.headSteps(words, events, startedAt)), ...missed.lines];
+      await pause();
       // A fill that stopped halfway has some of its lines already: only the others are added.
       const keyOf = (e) => `${e.start}|${e.end}|${e.text}`;
       const had = new Set(events.filter((e) => e && e.filled).map(keyOf));

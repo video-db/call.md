@@ -2,7 +2,7 @@
 // The Call.md CLI: what the skills run. Reads meeting files directly and talks to
 // the running recorder for actions. Plain text output, --json for raw data.
 //
-//   status | start | stop | pause | resume | mute | unmute | extend | live | coach | review | settings
+//   status | start | stop | pause | resume | mute | unmute | extend | live | coach | recap | review | settings
 //   watch | watchers | unwatch | share | unshare | clip | meetings | show | upcoming | invite-note | follow | unfollow
 //   signin | signout | doctor | ensure | path | help
 //
@@ -56,6 +56,10 @@ import {
 
 const require = createRequire(import.meta.url);
 const { pageBinding, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
+const Gate = require('../recorder/lib/meeting-guard.js');
+const Info = require('../recorder/lib/meeting-info.js');
+const drive = require('../recorder/lib/drive.js');
+const { realPath, stat, isOrdinary } = require('../recorder/lib/file-id.js');
 const { quoteTitle, quoteText } = require('../recorder/lib/ask.js');
 const { mutedNote } = require('../recorder/lib/export-md.js');
 
@@ -75,6 +79,7 @@ export const SPEC = {
   extend: {},
   live: { options: { last: 'value', since: 'value', meeting: 'value' }, words: 'the meeting' },
   coach: { options: { meeting: 'value' }, words: 'the meeting' },
+  recap: { options: { meeting: 'value' }, words: 'the meeting' },
   review: { options: { meeting: 'value', 'no-open': 'switch', refresh: 'switch' }, words: 'the meeting' },
   settings: {},
   watch: { options: { prompt: 'value', label: 'value' }, words: 'what to watch for' },
@@ -262,6 +267,24 @@ function pickMeeting(query) {
   return fail(noMatch(text));
 }
 
+/** Before a write into a call, as the app does at launch: who holds it, and whether folder numbers mean something here. Without that, a record that names no recording can't be told from another call's. */
+async function beforeWriting(id) {
+  await Gate.investigate(id);
+  try { await drive.ask(realPath(paths.userPath(paths.meetingsRoot()))); } catch { /* the write says what is wrong */ }
+}
+
+/** Leaves word for the next launch in the call's record. False while the call is held by another program. */
+async function markPage(id, file, info, page_pending) {
+  await beforeWriting(id);
+  try {
+    store.writeJson(file, { ...info, page_pending }, undefined, { writer: 'page', strict: true, base: info });
+    return true;
+  } catch (error) {
+    if (store.TRANSIENT_IO.has(error.code)) return false;
+    throw error;
+  }
+}
+
 /** The newest meeting that is not being recorded right now. */
 function latestFinished() {
   const cur = currentMeeting();
@@ -427,6 +450,7 @@ const commands = {
         'extend                              Keep going: 30 more minutes past the longest length set in Settings',
         'live [--last N] [--since 10m] [--meeting M]   transcript lines so far',
         'coach [--meeting M]                 talk ratio, pace, questions, monologues',
+        'recap [--meeting M]                 save recap-input.md, in the data folder, into summary.md under its header lines',
         'review [--meeting M] [--no-open] [--refresh]   the call review page; --refresh only updates a page that exists',
         'watch "what to flag" [--label L] | watchers | unwatch ID   live agents',
         'share [--meeting M] [--what recording|transcript|page]',
@@ -701,6 +725,43 @@ const commands = {
     return result(await call('POST', '/settings', {}), 'Opened Call.md Settings on the screen. Changes there save as they are made.');
   },
 
+  /**
+   * The recap skill's text goes into summary.md through the same check as Call.md's own writes: never into another call, or one that
+   * is deleted. It is always the same file, so there is no path to give or to get wrong.
+   */
+  async recap() {
+    const input = paths.userPath(path.join(dataDir, 'recap-input.md'));
+    let text = null;
+    try {
+      if (isOrdinary(stat(input))) text = fs.readFileSync(input, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    } catch (error) {
+      return fail(`Could not read ${input} (${error.code || error.message}).`);
+    }
+    if (text === null) return fail(`Write the recap to ${input} first, as a file of its own and not a link.`);
+    // Its own header lines, if it has any, are dropped: the ones in the file may have changed since.
+    const at = text.search(/^## /m);
+    if (at < 0) return fail('The recap has no sections. Start it with "## Overview".');
+    const id = pickMeeting(meetingQuery());
+    const info = store.readInfo(path.join(paths.meetingDir(dataDir, id), 'info.json'));
+    if (info?.status === 'recording') return fail('That meeting is still being recorded.', { meeting_id: id });
+    if (!info || (info !== store.READ_BUSY && !info.capture_session_id && !info.started_at)) return fail("The recap wasn't saved: that call has no whole info.json.", { meeting_id: id });
+    const { step } = require('../recorder/lib/call-files.js');
+    let saved = null; // held by another program
+    try {
+      await beforeWriting(id);
+      if (Gate.deleted(id)) saved = false;
+      else if (info !== store.READ_BUSY) saved = await store.patiently(() => step('recap', { id, ...Info.caller(info), source: Gate.look(id), text: text.slice(at) }));
+    } catch (error) {
+      if (!store.TRANSIENT_IO.has(error.code)) throw error;
+    }
+    // It has words of the call, and is of no use once it was saved or its call is gone.
+    if (saved !== null) fs.rmSync(input, { force: true });
+    if (saved === false) return fail("The recap wasn't saved: that call was deleted, or another call is in its folder now.", { meeting_id: id });
+    if (!saved) return fail("The recap wasn't saved: another program is using the call's files. Try again in a moment.", { meeting_id: id });
+    const file = path.join(paths.meetingDir(dataDir, id), 'summary.md');
+    return print(`Saved: ${file}`, { ok: true, meeting_id: id, file });
+  },
+
   async review() {
     const query = meetingQuery();
     const meeting = query ? pickMeeting(query) : null;
@@ -718,13 +779,17 @@ const commands = {
       if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
       if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
       if (link.conflict) {
-        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        if (!link.superseded && !link.invalid && !info.page_pending?.conflict && !(await markPage(id, file, info, { ...info.page_pending, conflict: true }))) {
+          return fail('Processing…', { meeting_id: id, opened: false });
+        }
         return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
       }
       const { url } = link;
       if (url && readOnlyPage(info)) return print(url, { ok: true, meeting_id: id, url, opened: false, skipped: true });
       if (refresh && !url && !info?.page_pending) return print('That meeting has no review page, so there was nothing to update.', { ok: true, skipped: true, meeting_id: id });
-      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.writeJson(file, { ...info, page_pending: {} });
+      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending && !(await markPage(id, file, info, {}))) {
+        return fail('Processing…', { meeting_id: id, opened: false });
+      }
       const message = info?.page_removed ? "This call's page is taken down" : 'The page will update when Call.md opens again.';
       return print([url, message].filter(Boolean).join('\n'), { ok: true, meeting_id: id, url, opened: false, message });
     }

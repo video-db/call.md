@@ -1,81 +1,57 @@
 'use strict';
 
-const fs = require('node:fs');
+/**
+ * The main thread's side of a Delete. The disk is only touched in the call thread (delete-thread.js); what VideoDB is
+ * asked is asked here. One Delete, in order:
+ *
+ *   look      the call thread says whether the call may be deleted and what that is. Nothing has changed yet.
+ *   confirm   VideoDB answers for the account, the collection and what finished work made. Any other answer refuses.
+ *   aside     the journal, the marker, and the call's folder is moved away. Until the first request it can be put back.
+ *   online    the page, then each recording: the intent is saved, account and target are checked, then it is asked for.
+ *   files     what this profile keeps elsewhere about the call, then its files, and the journal last.
+ *
+ * After a crash only the journal continues a Delete (resume). While a recording needs the app, a new Delete is refused
+ * and one under way waits.
+ */
+
 const path = require('node:path');
-const { hash } = require('node:crypto');
 const P = require('./paths');
 const store = require('./store');
-const { callInfo } = require('./app-data');
-const { MediaJob, MediaPaused } = require('./media-job');
+const { deadline } = require('./deadline');
+const { rowOf } = require('./delete-checks');
+const { lasting } = require('./delete-files');
+const { DeleteJournal } = require('./delete-journal');
+const { stat } = require('./file-id');
+const Gate = require('./meeting-guard');
+const { MediaPaused } = require('./media-job');
 const { isAuthError } = require('./videodb');
 
-// Only fixed categories reach diagnostics. Even an error code or a journal
-// field can contain private data, so never log either value directly.
-function failureClass(error, rec, owner) {
+const REQUEST_MS = 30_000;
+const PAGE = 'page';
+
+const failed = (code, message = 'The call was not deleted') => Object.assign(new Error(message), { code });
+
+const statusOf = error => Number(error?.response?.status || error?.status || error?.statusCode);
+
+/** A fixed category for the log. An error's own words and codes can hold private data, so neither is ever logged. */
+function failureClass(error) {
   const code = error?.cause?.code || error?.code;
-  const status = Number(error?.response?.status || error?.status || error?.statusCode);
-  if (['auth', 'busy', 'not_found', 'network', 'unknown_media'].includes(code)) return code;
-  if (['timeout', 'ETIMEDOUT', 'ECONNABORTED'].includes(code) || error?.name === 'TimeoutError' || status === 408 || status === 504) return 'timeout';
-  // The SDK wraps Axios timeouts without retaining the transport code.
-  if (/Request failed: timeout of \d+ms exceeded/i.test(error?.message || '')) return 'timeout';
-  if (store.TRANSIENT_IO.has(code)) return 'busy';
+  const status = statusOf(error);
+  if (code === 'EREFUSED') return 'changed';
+  if (['auth', 'busy', 'network', 'unknown_media', 'unavailable', 'damaged'].includes(code)) return code;
+  if (['timeout', 'ETIMEDOUT', 'ECONNABORTED'].includes(code) || error?.name === 'TimeoutError' || status === 408 || status === 504 ||
+      /Request failed: timeout of \d+ms exceeded/i.test(error?.message || '')) return 'timeout'; // the SDK drops the transport's code
+  if (store.TRANSIENT_IO.has(code) || ['ESTUCK', 'ECLOSED', 'ERECORDING'].includes(code)) return 'busy';
   if (code === 'ENOENT' || status === 404) return 'not_found';
-  if (code === 'signed_out' || error?.denied || status === 403 || status === 401 || isAuthError(error)) return 'auth';
-  if (error instanceof MediaPaused) {
-    const account = rec.pages.owner();
-    return !account || (owner && owner !== account) ? 'auth' : 'unknown_media';
-  }
+  if (code === 'signed_out' || error instanceof MediaPaused || status === 401 || status === 403 || isAuthError(error)) return 'auth';
   if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code) ||
       status >= 500 || /fetch failed|network|socket hang up|request failed/i.test(error?.message || '')) return 'network';
   return 'unknown';
 }
+/** What the person is told when the call was left as it is (ui/delete-words.js). */
+const REASON = { busy: 'busy', unavailable: 'unavailable', unknown_media: 'unmatched', auth: 'no_access' };
 
-function failed(code) {
-  return Object.assign(new Error('Call deletion failed'), { code });
-}
-
-function identity(info) {
-  return JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]);
-}
-
-// Earlier versions discarded the track list on a failed mix and the
-// upload handle on timeout. Absence in those records is not proof of removal.
-function unknownMedia(exp) {
-  if (!exp) return false;
-  if (exp.media_unknown) return true;
-  if (exp.reason === 'mix_failed' && !exp.tracks?.some(track => track.asset_id)) return true;
-  if (exp.source === 'mix' && exp.reason === 'no_audio' && !exp.tracks) return true;
-  return exp.save?.reason === 'timeout' && !exp.video_id && !exp.save.job_url && !exp.save.no_job;
-}
-
-// A timed-out mix can still have live jobs under resume. A status read
-// must never start a replacement export or upload just to delete a call.
-function media(info, entry) {
-  const ids = new Set([info.export?.video_id, info.label?.video_id, ...Object.values(entry.resolved || {})]);
-  const jobs = new Map();
-  const check = (kind, url) => {
-    if (!url) throw failed('unknown_media');
-    const key = hash('sha256', kind + ':' + url);
-    if (!Object.hasOwn(entry.resolved || {}, key)) jobs.set(key, { kind, url });
-  };
-  function collect(exp) {
-    if (!exp) return;
-    if (unknownMedia(exp)) throw failed('unknown_media');
-    ids.add(exp.video_id);
-    for (const track of exp.tracks || []) {
-      ids.add(track.asset_id);
-      if (!track.asset_id && track.job_url) check('export', track.job_url);
-    }
-    if (exp.render?.job_url) check('render', exp.render.job_url);
-    if (exp.save?.stage === 'video' && !exp.video_id) check('upload', exp.save.job_url);
-    if (exp.save?.stage === 'file' && exp.save.job_url) check('download', exp.save.job_url);
-    collect(exp.resume);
-    collect(exp.result);
-  }
-  collect(info.export);
-  return { jobs, remaining: [...ids].filter(id => id && !entry.removed.includes(id)) };
-}
-
+/** The id that finished work made, or null when it made nothing. Only reads: it never starts the work again. */
 async function resolveJob(client, { kind, url }) {
   let result;
   try {
@@ -94,194 +70,453 @@ async function resolveJob(client, { kind, url }) {
   throw failed('unknown_media');
 }
 
-// Only a confirmation in this installation can authorize automatic deletion.
-// Never take a deletion instruction from a meeting folder imported or synced from elsewhere.
+/**
+ * Where a Delete that didn't finish stopped: 'untouched' before the first request, 'page' when nobody knows whether the
+ * page is gone, 'media' when that is so for a recording, or 'local' when only files are left.
+ */
+function stepOf({ phase, page, gone }) {
+  if (phase === 'files') return 'local';
+  if (phase !== 'online') return 'untouched';
+  return page !== null && !gone.includes(PAGE) ? 'page' : 'media';
+}
+
+/** What a Delete under way works on. Its journal has the ids: VideoDB may have named a video that the record didn't. */
+const found = assets => ({ video: assets.some(id => id.startsWith('m-')), sounds: assets.some(id => !id.startsWith('m-')) });
+
 class CallDeletes {
-  constructor(rec) {
+  /** rec: the recorder. module: delete-module.js, or null where Delete can't run. */
+  constructor(rec, module = null) {
     this.rec = rec;
+    this.module = module;
     this.attempt = 0;
-    this.dir = path.join(rec.d.dataDir, 'deletions');
-    this.pending = new Map();
-    this.checking = new Map();
-    this.running = new Map();
+    this.entries = new Map(); // call -> its journal, as last seen
+    this.running = new Map(); // call -> the Delete at work
+    this.held = new Map(); // key of a journal nobody has checked yet -> what it says, for the list only, or null
+    this.damaged = new Map(); // key of a journal that nobody may act on -> { id, row } of its call that is aside, or null
+    this.checking = new Map(); // call in the list whose journal nobody has checked yet -> until that is done
+    this.waiting = []; // Deletes that go on once the recording is over
+    this.reader = new DeleteJournal(rec.d.dataDir, { verify: file => stat(file) }); // names, and states for the list
   }
 
-  file(id) {
-    return path.join(this.dir, hash('sha256', id) + '.json');
-  }
+  get stopped() { return Boolean(this.rec.closed || this.rec.quitting); }
 
+  /**
+   * 'deleting', or what is left of a Delete that stopped, or 'unsure' when its journal is damaged: then nobody can tell
+   * what was asked for. undefined: nobody deletes this call.
+   */
   state(id) {
-    return this.checking.has(id) || this.running.has(id) ? 'deleting' : this.pending.get(id)?.step;
+    if (this.running.has(id)) return 'deleting';
+    if (this.entries.has(id)) return stepOf(this.entries.get(id));
+    if ((!this.held.size && !this.damaged.size) || !P.isMeetingId(id)) return;
+    const key = Gate.digest(id);
+    return this.held.has(key) ? 'deleting' : this.damaged.has(key) ? 'unsure' : undefined;
   }
 
-  // Journal names are deterministic. Probe only each meeting's own file,
-  // without depending on a directory listing or waiting for other records.
-  resume(ids = P.listMeetingIds(this.rec.d.dataDir)) {
-    for (const id of ids) {
-      if (this.checking.has(id) || this.running.has(id)) continue;
-      if (this.pending.has(id)) {
-        this.start(id);
-        continue;
-      }
-      const check = store.withInfo(this.file(id), entry => {
-        this.checking.delete(id);
-        if (entry?.id !== id) return;
-        this.pending.set(id, entry);
-        this.start(id, false, { resumed: true });
-      }, { cancelled: () => this.rec.closed });
-      // withInfo backs off independently per busy file. No foreground
-      // operation waits for it, including opening the Calls list.
-      if (check) this.checking.set(id, check.finally(() => {
-        this.checking.delete(id);
-        if (!this.rec.closed) this.rec.d.callsChanged?.();
-      }));
-    }
-  }
+  /** Whether a name belongs to a call that has a journal. Throws when nobody can tell. */
+  taken(id) { return this.reader.has(id); }
 
-  retry() {
-    // Busy records already have an independent retry in progress.
-    this.resume(this.pending.keys());
-  }
+  // -------------------------------------------------------------- the list
 
-  start(id, confirmed = false, { resumed = false } = {}) {
-    if (this.checking.has(id)) return { ok: false };
-    if (this.running.has(id)) return this.running.get(id);
-    const call = callInfo(this.rec.d.dataDir, id);
-    const info = call?.info;
-    if (!info?.ended_at || info.meeting_id !== id || this.rec.m?.id === id || info.status === 'recording' ||
-        info.export?.status === 'pending' || (info.status === 'processing' && !['failed', 'ready'].includes(info.export?.status))) return { ok: false };
-    let entry = this.pending.get(id);
-    if (!entry) {
-      if (!confirmed) return { ok: false };
-      entry = { id, identity: identity(info), owner: info.media_owner, step: 'page', removed: [] };
-      this.pending.set(id, entry);
-    }
-    this.rec.writing?.get(id)?.abort();
-    const attempt = ++this.attempt;
-    const log = (msg, fields = {}) => {
-      try {
-        this.rec.log(fields.outcome === 'failed' ? 'warn' : 'info', msg, { attempt, ...fields });
-      } catch { /* Diagnostics must never interrupt deletion. */ }
+  /** The Calls list with the calls that are being deleted: their folder is aside, so nothing else lists them. */
+  rows(calls) {
+    const rows = new Map(calls.map(row => {
+      const deletion = this.state(row.id);
+      return [row.id, deletion ? { ...row, deletion } : row];
+    }));
+    const add = (entry, deletion, more) => {
+      const { what, ...row } = entry.row;
+      rows.set(entry.id, { people: [], ...row, id: entry.id, state: 'none', deletion, deleteProof: entry.generation,
+        deletes: { ...what, ...(entry.assets && found(entry.assets)) }, ...more });
     };
-    const done = step => log('call delete step', { step, outcome: 'ok' });
-    const task = Promise.resolve().then(async () => {
-      log(resumed ? 'call delete resumed' : 'call delete started');
-      try {
-        await this.remove(entry, done);
-        this.pending.delete(id);
-        done('local');
-        log('call delete finished', { outcome: 'ok' });
-        return { ok: true };
-      } catch (error) {
-        const step = ['page', 'media', 'local'].includes(entry.step) ? entry.step : 'unknown';
-        log('call delete step', { step, outcome: 'failed', error_class: failureClass(error, this.rec, entry.owner) });
-        log('call delete finished', { outcome: 'failed' });
-        return { ok: false };
+    for (const [key, entry] of this.held) if (entry && Gate.digest(entry.id) === key) add(entry, 'deleting', { deletionHeld: true });
+    for (const [id, entry] of this.entries) add(entry, this.state(id));
+    for (const call of this.damaged.values()) if (call && !rows.has(call.id)) add(call, 'unsure');
+    return [...rows.values()].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0) || b.id.localeCompare(a.id));
+  }
+
+  /** What is left of a call to read, from its folder as it is aside, or null when no Delete has it. */
+  detail(id) {
+    if (!this.state(id)) return null;
+    const entry = this.entries.get(id), row = (entry ?? this.damaged.get(Gate.digest(id)))?.row;
+    const bare = { readOnly: true, meetingId: id, title: row?.title ?? '', startedAt: row?.startedAt ?? null, durationSec: row?.durationSec ?? null,
+      windowApp: row?.app ?? null, segments: [], people: [], summary: '', transcript: '' };
+    try {
+      const here = P.meetingDir(this.rec.d.dataDir, id); // where it is until it is set aside
+      const aside = Gate.tombstonePath(id);
+      const dir = entry ? [aside, here].find(at => stat(at) && lasting(Gate.fingerprint(at)) === entry.folder) : stat(here) || !row ? here : aside;
+      const R = require('./review');
+      const meeting = dir && R.loadMeeting(dir);
+      if (!meeting?.info?.started_at) return bare;
+      const { title, startedAt, durationSec, segments, people, windowApp, summary } = R.buildReview(meeting, { claudeApp: false });
+      const saved = !summary && store.readJson(path.join(dir, 'summary.json'), null)?.summary;
+      const lines = saved ? ['overview', 'keyPoints', 'decisions', 'actionItems'].flatMap(part => (Array.isArray(saved[part]) ? saved[part] : [])).map(item => item?.text) : [];
+      return { ...bare, title, startedAt, durationSec, segments, people, windowApp,
+        summary: summary || lines.filter(line => typeof line === 'string').join('\n'),
+        transcript: segments.length ? '' : store.readText(path.join(dir, 'transcript.md')) };
+    } catch {
+      return bare; // its files are going, or held: the row's own words are enough
+    }
+  }
+
+  // ------------------------------------------------------------- the launch
+
+  /** At launch. Without a journal the disk module is never loaded. */
+  resume(ids = P.listMeetingIds(this.rec.d.dataDir)) {
+    let keys;
+    try { keys = this.reader.keys(); } catch (error) {
+      this.log('warn', 'call delete step', { step: 'resume', outcome: 'failed', error_class: failureClass(error) });
+      return; // the marker and the moved folder still keep every writer out
+    }
+    for (const key of keys) {
+      let entry = null;
+      try { entry = this.reader.read(key); } catch { /* the call thread says what it is */ }
+      this.held.set(key, entry);
+    }
+    if (!this.held.size) {
+      // What a crash left of a first state: the call is as it was, and nothing else would look for this soon.
+      try { this.reader.sweepAll(); } catch { /* the next launch, or the next Delete */ }
+      return;
+    }
+    const done = this.recover();
+    for (const id of ids) if (this.held.has(Gate.digest(id))) this.checking.set(id, done.then(() => this.running.get(id)).finally(() => this.checking.delete(id)));
+  }
+
+  /** Has the journals checked, and goes on with each. */
+  recover() {
+    return this.recovering ??= (async () => {
+      const { entries, damaged } = await this.step('deleteList', { id: '' });
+      for (const key of damaged) this.damage(key);
+      for (const entry of entries) {
+        this.entries.set(entry.id, entry);
+        this.go(entry.id, { resumed: true });
+      }
+      this.held.clear(); // over since it was seen, or damaged
+    })().catch(error => {
+      if (this.stopped) return;
+      this.log('warn', 'call delete step', { step: 'resume', outcome: 'failed', error_class: failureClass(error) });
+      // What the journals say is shown, and "Try again" asks for them again. Nothing is done on that word.
+      for (const [key, entry] of this.held) {
+        if (entry) this.entries.set(entry.id, entry);
+        else if (this.isDamaged(key)) this.damage(key);
+        else continue;
+        this.held.delete(key);
       }
     }).finally(() => {
+      this.recovering = null;
+      this.changed();
+    });
+  }
+
+  isDamaged(key) {
+    try { this.reader.read(key); return false; } catch (error) { return error.code === 'EDAMAGED'; }
+  }
+
+  /**
+   * Nobody acts on this journal any more. The call that is aside stays in the list as long as its own record names it.
+   * entry: the last state that was whole, when this launch has seen one.
+   */
+  damage(key, entry = null) {
+    let call = entry && { id: entry.id, row: entry.row };
+    try {
+      const dir = Gate.asideOf(key), info = store.readJson(path.join(dir, 'info.json'), null);
+      if (P.isMeetingId(info?.meeting_id) && Gate.digest(info.meeting_id) === key) call = { id: info.meeting_id, row: rowOf(info, dir) };
+    } catch { /* it can't be read: what is known already has to do */ }
+    this.damaged.set(key, call);
+    this.log('warn', 'call delete step', { step: 'resume', outcome: 'failed', error_class: 'damaged' });
+  }
+
+  /** The network is back: every Delete that stopped goes on. */
+  retry() {
+    if (this.held.size) this.recover();
+    for (const id of this.entries.keys()) if (!this.running.has(id)) this.go(id, { resumed: true });
+  }
+
+  /**
+   * The recording that Deletes waited for is over (recorder.js recordingOver). A call that couldn't be put back while it
+   * ran is put back now.
+   */
+  recordingOver() {
+    for (const go of this.waiting.splice(0)) go();
+    if (this.held.size) this.recover();
+    for (const [id, entry] of this.entries) if (stepOf(entry) === 'untouched' && !this.running.has(id)) this.go(id, { resumed: true });
+  }
+
+  // --------------------------------------------------------------- a Delete
+
+  /**
+   * The person clicked Delete and confirmed it, or "Try again" on a Delete that stopped. proof: the folder that row was
+   * read from, or its Delete. { ok, accepted, reason }: accepted false means that the call is as it was.
+   */
+  start(id, { confirmed = false, proof } = {}) {
+    if (!P.isMeetingId(id)) return Promise.resolve({ ok: false, accepted: false });
+    if (this.running.has(id)) return this.running.get(id);
+    const entry = this.entries.get(id);
+    if (entry) return proof === entry.generation ? this.go(id, { person: true }) : Promise.resolve({ ok: false, accepted: false });
+    if (this.state(id)) return Promise.resolve({ ok: false, pending: true });
+    if (!confirmed || typeof proof !== 'string' || !proof) return Promise.resolve({ ok: false, accepted: false });
+    if (this.stopped || this.atWork(id)) return Promise.resolve({ ok: false, accepted: false, reason: 'busy' });
+    return this.run(id, log => this.begin(id, proof, log));
+  }
+
+  go(id, { resumed = false, person = false } = {}) {
+    if (this.running.has(id)) return this.running.get(id);
+    return this.run(id, log => {
+      log(resumed ? 'call delete resumed' : 'call delete started');
+      return this.finish(id, { person, log });
+    });
+  }
+
+  run(id, work) {
+    const attempt = ++this.attempt;
+    const log = (text, fields = {}) => this.log(fields.outcome === 'failed' ? 'warn' : 'info', text, { attempt, ...fields });
+    // The row says "Deleting" and no other work of the call begins, from this moment on.
+    const task = Promise.resolve().then(() => work(log)).finally(() => {
       this.running.delete(id);
-      this.rec.d.callsChanged?.();
+      this.changed();
     });
     this.running.set(id, task);
-    this.rec.d.callsChanged?.();
+    this.changed();
     return task;
   }
 
-  async remove(entry, done) {
-    const { rec } = this;
-    const { id } = entry;
-    const current = () => {
-      // A failed read still stops deletion. Keep its error code instead
-      // of treating every unreadable file as a changed call.
-      const call = callInfo(rec.d.dataDir, id, store.readJsonStrict);
-      if (!call || call.info.meeting_id !== id || identity(call.info) !== entry.identity ||
-          (entry.owner && call.info.media_owner !== entry.owner) || rec.closed || rec.quitting || rec.m?.id === id || call.info.export?.status === 'pending') throw new Error('Call changed');
-      return call;
+  /** Work on the call that isn't over, in this process. What the call's record says, the call thread checks. */
+  atWork(id) {
+    const { rec } = this, info = store.readJson(path.join(P.meetingDir(rec.d.dataDir, id), 'info.json'), null);
+    const session = info?.capture_session_id;
+    const maps = [rec.saveChecks, rec.exportChecks, rec.exportPolls, rec.savePolls, rec.clipChecks, rec.labelRetries, rec.storedReads,
+      rec.headFills, rec.reviewJobs, rec.summaryJobs, rec.writing, rec.heldCalls];
+    return !info || rec.m?.id === id || maps.some(work => work?.has(id)) || [...rec.unfinished].some(m => m.id === id) || [...rec.mediaWrites].some(job => job.id === id) ||
+      [...rec.outcomeWaits || []].some(wait => wait.meetingId === id) || rec.pages.hasWriter(id) ||
+      rec.writes.queue.some(task => task.job.id === id) || rec.stuckCalls().includes(id) ||
+      Boolean(session && rec.delivery.holds(session));
+  }
+
+  /** A step of the call thread. wait: while a recording needs the app it waits, else it throws ERECORDING. */
+  async step(name, job, { wait = true } = {}) {
+    for (;;) {
+      if (this.stopped) throw failed('ECLOSED');
+      const opened = this.module ? await this.module.open() : { refused: 'unavailable' };
+      if (opened.refused === 'unavailable') throw failed('unavailable');
+      if (this.stopped) throw failed('ECLOSED');
+      if (opened.module) {
+        try { return await this.rec.writes.run(name, { ...job, module: opened.module }); } catch (error) {
+          if (error.code === 'ENOADDON') throw failed('unavailable');
+          if (error.code !== 'ERECORDING') throw error;
+        }
+      }
+      if (!wait) throw failed('ERECORDING');
+      if (this.rec.writes.recording) await new Promise(resolve => this.waiting.push(resolve));
+    }
+  }
+
+  /** Until the call is set aside. Every way out of here but the last leaves it as it was. */
+  async begin(id, source, log) {
+    const refuse = (reason, error_class) => {
+      log('call delete step', { step: 'confirm', outcome: 'failed', error_class });
+      return { ok: false, accepted: false, reason };
     };
-    const save = () => store.writeJson(this.file(id), entry);
-    const { dir, info } = current();
-    save();
-    rec.clearLabelRetry(id);
-    rec.pendingRenames.delete(id);
-    if (entry.step === 'page') {
-      if (info.media_owner && rec.pages.owner() !== info.media_owner && (info.shared_page || info.page_pending)) throw failed('signed_out');
-      if (info.shared_page || info.page_pending || info.page_creation || rec.pages.hasWork(id)) {
-        let reason;
-        const result = await rec.pages.remove(id, {
-          timeoutMs: rec.t.deletePageMs ?? 30_000,
-          onError: error => { reason = failureClass(error, rec, entry.owner); },
-        });
-        if (!result?.ok && !current().info.page_removed) throw failed(reason || result?.status);
-      }
-      done('page');
-      entry.step = 'media';
-      save();
-    }
-    // Wait for a mix upload already on the wire so its video cannot arrive after deletion.
-    await Promise.all([rec.saveChecks.get(id), rec.exportChecks.get(id)]);
-    // The upload reply can be durable while info.json still says file.
-    // Replay only the receipt, never the request, before inspecting the stage.
-    const job = new MediaJob(rec, id, current().info, { readCurrent: store.readJsonStrict });
+    let aside;
     try {
-      await job.recover();
-    } finally {
-      rec.mediaWrites.delete(job);
+      const account = this.rec.pages.owner();
+      const looked = await this.step('deleteCheck', { id, source, account }, { wait: false });
+      if (looked.refused) return refuse(looked.refused, looked.refused);
+      const assets = await this.confirm(id, looked);
+      if (this.stopped) throw failed('ECLOSED');
+      aside = await this.step('deleteAside', { id, source, account, looked, assets }, { wait: false });
+    } catch (error) {
+      const why = failureClass(error);
+      this.holdUnsure(id, error);
+      return refuse(error.reason ?? REASON[why] ?? 'failed', why);
     }
-    const latest = job.current(current().info);
-    if (latest.shared_page || latest.page_pending || latest.media_pending) throw failed('unknown_media');
-    const { jobs, remaining } = media(latest, entry);
-    if (jobs.size || remaining.length) {
-      await job.verifyOwner({ explicit: true });
-      // A verified legacy capture gains a media owner during the lookup.
-      entry.owner = job.guard().media_owner;
-      save();
-      const client = await rec.client();
-      if (!client) throw failed('signed_out');
-      const guard = () => {
-        current();
-        job.guard(client.apiKey);
-      };
-      for (const [key, pending] of jobs) {
-        guard();
-        const asset = await resolveJob(client, pending);
-        guard();
-        // Keep the answer even if a later deletion fails and the job expires.
-        entry.resolved ??= {};
-        entry.resolved[key] = asset;
-        save();
-      }
-      for (const asset of media(latest, entry).remaining) {
-        guard();
-        await client.deleteAsset(latest.collection_id, asset, guard);
-        guard();
-        entry.removed.push(asset);
-        save();
-      }
+    if (aside.refused) return refuse(aside.refused, aside.refused);
+    if (aside.pending) {
+      // It is on the disk, and putting it back has to wait. The journal says so, also at the next launch.
+      if (aside.entry) this.entries.set(id, aside.entry);
+      else this.held.set(Gate.digest(id), null);
+      return refuse('busy', 'busy');
     }
-    const final = current().info;
-    const left = media(final, entry);
-    if (final.shared_page || final.page_pending || final.media_pending || left.jobs.size || left.remaining.length) throw new Error('Call changed');
-    if (entry.step === 'media') done('media');
-    entry.step = 'local';
-    save();
-    // Keep the list row and its retry available even if a file is locked.
-    for (const name of fs.readdirSync(dir)) {
-      if (name !== 'info.json') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
-    }
-    const index = store.readText(rec.paths.index);
-    const kept = index.split('\n').filter(line => !line.startsWith('| ') || !line.includes('](' + id + ') |')).join('\n');
-    if (kept !== index) store.writeFileAtomic(rec.paths.index, kept);
-    const file = path.join(dir, 'info.json');
-    fs.unlinkSync(file);
-    try { fs.rmdirSync(dir); } catch (error) {
-      store.writeJson(file, final);
+    this.entries.set(id, aside.entry);
+    this.rec.pages.cancelQueued(id);
+    log('call delete started');
+    return this.finish(id, { log, fresh: true });
+  }
+
+  /**
+   * The call thread got stuck or ended while it set the call aside, so nobody knows how far it came, and it may still
+   * go on. With a journal on the disk the call stays held until the next launch, which puts it back.
+   */
+  holdUnsure(id, { code }) {
+    if (!['ESTUCK', 'EUNSURE', 'ECLOSED'].includes(code)) return;
+    const key = Gate.digest(id);
+    let entry = null;
+    try {
+      if (!this.reader.has(id)) return;
+      entry = this.reader.read(key);
+    } catch { /* it can't be read now: held all the same */ }
+    this.held.set(key, entry);
+  }
+
+  /** An account that can change while VideoDB is asked. Throws once it isn't the one the call belongs to. */
+  guard(owner, generation = this.rec.balanceAccount) {
+    return key => {
+      if (this.stopped) throw failed('ECLOSED');
+      if (!owner || generation !== this.rec.balanceAccount || this.rec.pages.owner(key) !== owner) throw failed('auth');
+    };
+  }
+  async client() {
+    const client = await deadline(this.rec.client(), this.limit, 'VideoDB did not answer');
+    if (!client) throw failed('auth');
+    return client;
+  }
+  get limit() { return this.rec.t.deleteRequestMs ?? REQUEST_MS; }
+
+  /** Asks VideoDB for everything the call's record can't show by itself. Changes nothing. Answers the ids to delete. */
+  async confirm(id, looked) {
+    const { rec } = this, { owner, session, collection } = looked;
+    if (!owner) return looked.assets; // nothing of this call was ever online
+    const guard = this.guard(owner);
+    guard();
+    const dir = P.meetingDir(rec.d.dataDir, id), info = store.readJsonStrict(path.join(dir, 'info.json'));
+    let page;
+    try { page = rec.pages.deletionTarget(dir, id, { ...info, media_owner: owner }); } catch { throw failed('busy'); }
+    if (page !== looked.page) throw failed('busy');
+    const client = await this.client();
+    const ask = async question => {
+      guard(client.apiKey);
+      const answer = await deadline(question(), this.limit, 'VideoDB did not answer');
+      guard(client.apiKey);
+      return answer;
+    };
+    try {
+      if (collection) await ask(() => client.ownCollection(collection));
+    } catch (error) {
+      // The call's own account is signed in, so a "forbidden" says that the collection is gone. Signing in can't help.
+      if (statusOf(error) === 403 && !looked.confirm) throw failed('unknown_media');
       throw error;
     }
-    rec.indexRecording(id, {});
-    rec.sessions.delete(final.capture_session_id);
-    if (rec.lastMeeting?.id === id) rec.lastMeeting = null;
-    try { fs.unlinkSync(this.file(id)); } catch { /* No meeting remains to resume. */ }
+    if (looked.sent && session) {
+      // A session takes one recording, so a file that is still here would stay for good, without a word.
+      const files = await rec.delivery.undelivered(session);
+      guard(client.apiKey);
+      if (files === null) throw failed('busy'); // the capture program can't say now
+      if (files) throw Object.assign(failed('EREFUSED'), { reason: 'waiting' });
+    }
+    const assets = new Set(looked.assets);
+    for (const job of looked.jobs) {
+      const made = await ask(() => resolveJob(client, job));
+      if (made) assets.add(made);
+    }
+    if (!session) {
+      if (looked.file) throw failed('unknown_media'); // nothing says which video that became
+      return [...assets];
+    }
+    // The session names the one video VideoDB made of it, also one that came when the app no longer waited for it, which
+    // the call's record then doesn't know. Asked last, so that a file that was sent a moment ago counts.
+    let video;
+    try { video = await ask(() => client.sessionVideo(session, collection)); } catch (error) {
+      if (statusOf(error) === 404) throw failed('unknown_media'); // nobody can say what was made
+      throw error;
+    }
+    // The record names no account. VideoDB doesn't say whose a session is, so what counts is that this account can read
+    // the collection and the session, and that the session names the recording that this call names too. It never names
+    // one that was mixed from sound files.
+    if (looked.confirm && !looked.assets.includes(video)) throw failed('unknown_media');
+    // It was recorded into a file, and VideoDB has none.
+    if (looked.file && !video) throw Object.assign(failed('EREFUSED'), { reason: 'other' });
+    if (video) assets.add(video);
+    return [...assets];
   }
+
+  /** Goes on with a Delete whose journal is on the disk, wherever it stopped. fresh: the person clicked a moment ago. */
+  async finish(id, { log, person = false, fresh = false }) {
+    const done = step => log('call delete step', { step, outcome: 'ok' });
+    try {
+      let entry = this.entries.get(id);
+      if (!fresh) {
+        // Shown, but maybe not checked: when the disk module was off at launch. The call thread's word counts.
+        const { entries, damaged } = await this.step('deleteList', { id: '' });
+        if (damaged.includes(Gate.digest(id))) {
+          this.damage(Gate.digest(id), entry);
+          this.entries.delete(id);
+          throw failed('damaged');
+        }
+        entry = entries.find(other => other.id === id) ?? null;
+        if (!entry) return this.forget(id, null, log);
+        this.entries.set(id, entry);
+      }
+      if (entry.phase === 'undoing' || (entry.phase === 'prepared' && !fresh)) {
+        await this.step('deleteUndo', { id });
+        this.entries.delete(id);
+        log('call delete finished', { outcome: 'restored' });
+        return { ok: false, accepted: true };
+      }
+      if (entry.phase !== 'files') entry = await this.online(entry, done);
+      if (person) await this.step('deleteRelist', { id });
+      this.rec.dropDeleted(entry); // before the journal goes: after a crash it is done again
+      await this.step('deleteFiles', { id });
+      done('local');
+      return this.forget(id, entry, log);
+    } catch (error) {
+      const entry = this.entries.get(id);
+      const why = failureClass(error);
+      log('call delete step', { step: entry ? stepOf(entry) : 'unknown', outcome: 'failed', error_class: why });
+      log('call delete finished', { outcome: 'failed' });
+      if (fresh && entry?.phase === 'prepared' && !this.stopped) {
+        // Nothing was asked for yet: the call goes back to where it was.
+        try {
+          await this.step('deleteUndo', { id });
+          this.entries.delete(id);
+          return { ok: false, accepted: false, reason: REASON[why] ?? 'failed' };
+        } catch { /* the row stays, and "Try again" or the next launch puts it back */ }
+      }
+      return { ok: false, accepted: true };
+    }
+  }
+
+  /** Takes down the page, then deletes each recording. Every state is on the disk before the next request goes out. */
+  async online(entry, done) {
+    const { rec } = this;
+    const save = async change => {
+      const { id, generation, number } = entry;
+      entry = await this.step('deleteSave', { id, generation, number, change });
+      this.entries.set(id, entry);
+    };
+    const left = [...(entry.page === null ? [] : [PAGE]), ...entry.assets].filter(target => !entry.gone.includes(target));
+    if (left.length) {
+      const guard = this.guard(entry.owner);
+      guard();
+      const client = left.some(target => target !== PAGE) ? await this.client() : null;
+      for (const target of left) {
+        guard(client?.apiKey);
+        if (!entry.asked.includes(target)) await save({ phase: 'online', asked: [...entry.asked, target] });
+        let late = false;
+        const now = key => {
+          if (late) throw failed('timeout');
+          guard(key);
+        };
+        try {
+          await deadline(target === PAGE ? rec.pages.removeFor(now, entry.page)
+            : client.deleteAsset(entry.collection, target, () => now(client.apiKey)), this.limit, 'VideoDB did not answer');
+        } finally { late = true; }
+        await save({ gone: [...entry.gone, target] });
+        if (target === PAGE) done('page');
+      }
+    }
+    await save({ phase: 'files' });
+    done('media');
+    return entry;
+  }
+
+  /** The end: the call is nowhere any more. */
+  forget(id, entry, log) {
+    if (entry) this.rec.forgetDeleted(entry);
+    this.entries.delete(id);
+    log('call delete finished', { outcome: 'ok' });
+    return { ok: true, accepted: true };
+  }
+
+  changed() { if (!this.rec.closed) this.rec.d.callsChanged?.(); }
+  log(...args) { try { this.rec.log(...args); } catch { /* a log line never stops a Delete */ } }
 }
 
-module.exports = { CallDeletes, unknownMedia };
+module.exports = { CallDeletes, failureClass };

@@ -8,6 +8,7 @@
   "notes": [
     "Calls on free accounts now get a summary.",
     "Words missed during an internet drop are filled in after the call.",
-    "The call page now says when sound is missing from a recording."
+    "The call page now says when sound is missing from a recording.",
+    "Delete a call from its ⋮ menu. It says what's deleted and what stays."
   ]
 }

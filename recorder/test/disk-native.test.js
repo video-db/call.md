@@ -134,12 +134,12 @@ test('verifyVolume passes only a drive that is known to do it; one it cannot rea
   assert.ok(!REASONS.includes(VOLUME_REASON), 'never taken for a missing or damaged addon');
 });
 
-test('only the loader and its check know verifyVolume, so recording, saving and Rename cannot depend on it', () => {
+test('only the loader, its check and Delete know verifyVolume, so recording, saving and Rename cannot depend on it', () => {
   const root = path.join(__dirname, '..', '..');
   const users = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
     .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f) && /verifyVolume|delete_volume_unsupported|VOLUME_REASON/.test(fs.readFileSync(path.join(root, f), 'utf8')))
     .map((f) => f.split(path.sep).join('/')).sort();
-  assert.deepEqual(users, ['recorder/lib/disk-native.js', 'scripts/lib/disk-probe.cjs'], 'Delete joins them, and calls it before it writes or asks anything');
+  assert.deepEqual(users, ['recorder/lib/delete-disk.js', 'recorder/lib/disk-native.js', 'scripts/lib/disk-probe.cjs']);
 });
 
 test('release.json\'s entry names exactly the four builds at their fixed places', () => {
@@ -184,12 +184,15 @@ test('a health check reads the file and never loads or changes it', () => {
   assert.equal(at({ runtimeDir: dir, platform: 'linux', arch: 'arm64' }), 'unpinned');
 });
 
-test('nothing in the app or the command line loads the addon yet', () => {
+test('nothing loads the addon but its checks and Delete\'s own steps', () => {
   const root = path.join(__dirname, '..', '..');
   const files = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
     .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f));
   const users = files.filter((f) => /disk-native(\.js)?['"]/.test(fs.readFileSync(path.join(root, f), 'utf8'))).map((f) => f.split(path.sep).join('/')).sort();
-  assert.deepEqual(users, ['recorder/lib/release.js', 'scripts/build-disk-native.mjs', 'scripts/lib/common.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs', 'scripts/lib/disk-runtime.mjs', 'scripts/release-preflight.mjs']);
+  assert.deepEqual(users, ['recorder/lib/delete-thread.js', 'recorder/lib/disk-trial.js', 'recorder/lib/release.js', 'scripts/build-disk-native.mjs', 'scripts/lib/common.mjs', 'scripts/lib/disk-package.mjs', 'scripts/lib/disk-probe.cjs', 'scripts/lib/disk-runtime.mjs', 'scripts/release-preflight.mjs']);
   const loads = users.filter((f) => /\bload\b[^\n]*disk-native|diskNative\.load/.test(fs.readFileSync(path.join(root, f), 'utf8')));
-  assert.deepEqual(loads, ['scripts/lib/disk-probe.cjs'], 'only the check in a process of its own');
+  assert.deepEqual(loads, ['recorder/lib/disk-trial.js', 'scripts/lib/disk-probe.cjs'], 'only the checks in a process of their own');
+  const main = fs.readFileSync(path.join(root, 'recorder', 'main.js'), 'utf8');
+  assert.match(main, /^const DELETE_ENABLED = true;$/m);
+  assert.match(main, /deleteModule: DELETE_ENABLED \? new DeleteModule/, 'switched off, the steps and the trial are never asked for');
 });

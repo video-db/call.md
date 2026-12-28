@@ -11,7 +11,7 @@ const credits = require('../lib/credits');
 const md = require('../lib/export-md');
 const store = require('../lib/store');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir } = require('./helpers');
+const { atLaunch, useMeetingsDir } = require('./helpers');
 
 const ID = '2026-12-10-0900-one';
 const EMPTY = 'Failed to generate text response';
@@ -42,6 +42,7 @@ function fixture(t, answer, { wait = 20 } = {}) {
     paths: { state: path.join(root, 'state.json'), meetings: root },
     delivery: { summary: () => null, finishing: () => false, startHeld: () => false, holdsUpdate: () => false },
   });
+  atLaunch(rec);
   const dir = path.join(root, ID);
   fs.mkdirSync(dir);
   const at = Date.parse('2026-12-10T09:00:00Z');

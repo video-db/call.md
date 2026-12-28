@@ -16,7 +16,7 @@
     if (s && s.status === 'pending') return { kind: 'pending', message: 'Writing summary…' };
     if (s && s.status === 'failed') return { kind: 'failed', message: text(s.message).slice(0, 400) || 'The summary couldn’t be written. Your transcript is still here.' };
     if (s && s.status === 'skipped') return { kind: 'none', message: s.reason === 'disabled' ? 'Automatic summaries were off for this call.' : 'There wasn’t enough transcript to write a summary.' };
-    return { kind: 'none', message: 'No written summary for this call. You can read the transcript or ask Claude or ChatGPT.' };
+    return { kind: 'none', message: `No written summary for this call.${model.readOnly ? '' : ' You can read the transcript or ask Claude or ChatGPT.'}` };
   }
 
   /**

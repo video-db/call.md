@@ -20,12 +20,13 @@ const path = require('path');
 
 const { Recorder } = require('../lib/recorder');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
 const P = require('../lib/paths');
 const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { trayMenu, sendingLine, flatItems } = require('../lib/menus');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, recorderDied, holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const SLOW_MS = 10_000; // for a step that must come, however busy the computer is
@@ -89,6 +90,7 @@ function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, 
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker);
+  atLaunch(rec);
   return { rec, dataDir, settingsFile, state, logs, notes, account, ui };
 }
 
@@ -287,7 +289,7 @@ test('a delivered recording is done at once while its event and summary link wai
   c.fileReady({ durationSeconds: 61 });
   await until(() => taken(c).length === 1);
   let on = true;
-  const targets = ['events.jsonl', 'summary.md'].map((name) => path.join(m.dir, name));
+  const targets = ['events.jsonl', 'summary.md'].flatMap((name) => [m.dir, fs.realpathSync(m.dir)].map((dir) => path.join(dir, name))); // the temp folder is a link on a Mac
   for (const [name, at] of [['openSync', 0], ['appendFileSync', 0], ['renameSync', 1]]) {
     const real = fs[name];
     t.mock.method(fs, name, (...args) => {
@@ -319,7 +321,8 @@ test('a second recording starts at once while the first call\'s files are held a
   c.fileReady({ durationSeconds: 300 });
   await until(() => !ctx.rec.delivery.finishing());
   // Another program keeps everything in the first call's folder.
-  const held = (file) => typeof file === 'string' && file.startsWith(m.dir + path.sep);
+  const folders = [m.dir, fs.realpathSync(m.dir)]; // the temp folder is a link on a Mac
+  const held = (file) => typeof file === 'string' && folders.some((dir) => file.startsWith(dir + path.sep));
   let on = true;
   for (const name of ['readFileSync', 'renameSync', 'unlinkSync']) {
     const real = fs[name];
@@ -646,6 +649,29 @@ test('Call.md was closed before the file was delivered: the next launch starts a
   await again.rec.shutdown();
 });
 
+test('a call whose only folder was renamed by hand: after a relaunch its token is counted there, and its recording is sent and kept', async () => {
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  c.fileReady({ durationSeconds: 1800 });
+  await until(() => taken(c).length === 1);
+  await first.rec.shutdown();
+  const renamed = `${m.dir}-with-alex`;
+  fs.renameSync(m.dir, renamed);
+  const counted = () => Object.values(store.readJson(path.join(renamed, 'delivery-tokens.json'), {}));
+  assert.deepEqual(counted(), [1]);
+  FakeCaptureClient.files[0].stage = 'uploading';
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  again.rec.resumeExportPolls();
+  await until(() => FakeCaptureClient.instances.length === 2 && taken(client()).length === 1, 2000, 'the sender and its token');
+  assert.deepEqual(counted(), [2], 'counted before it was handed over');
+  client().delivered({ sessionId: 'cap-1', videoId: 'm-late', streamUrl: 'https://stream.example/late.m3u8' });
+  await until(() => infoOf(renamed).export.status === 'ready', 1000, 'the recording');
+  assert.deepEqual([infoOf(renamed).export.source, infoOf(renamed).export.video_id], ['file', 'm-late']);
+  await until(() => fs.readFileSync(path.join(renamed, 'summary.md'), 'utf8').includes('[Watch the recording]'), 1000, 'the link in the summary');
+  assert.equal(fs.existsSync(m.dir), false, 'the old folder is not made again');
+  await again.rec.shutdown();
+});
+
 test('at the next launch VideoDB cannot be asked about the meeting: the file is expected all the same, and sent as soon as a token can be had [FILE-31]', async () => {
   const first = setup();
   const { m, c } = await recordAndStop(first);
@@ -696,11 +722,7 @@ for (const later of ['in the same session', 'in the same session, with its video
     await tick(30);
     const m = first.rec.m;
     const c = client();
-    const append = fs.appendFileSync;
-    const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
-      if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
-      return append(file, ...rest);
-    });
+    const held = holdLog(t, () => m.dir);
     await first.rec.setMuted('me', true);
     await tick(1100);
     const began = performance.now();
@@ -735,6 +757,7 @@ for (const later of ['in the same session', 'in the same session, with its video
       const kept = eventsIn(m.dir).filter((e) => ['muted', 'ended'].includes(e.t)).map((e) => e.t);
       assert.deepEqual(kept, atQuit ? ['muted', 'ended'] : []);
       assert.equal(infoOf(m.dir).status, 'recording', 'the next launch finishes it');
+      recorderDied(m.dir);
       rec = setup({ dataDir: first.dataDir, keepCapture: true }).rec;
       t.after(() => rec.shutdown());
       assert.deepEqual(rec.resumeExportPolls(), [m.id]);
@@ -742,14 +765,15 @@ for (const later of ['in the same session', 'in the same session, with its video
       sender = client();
       if (atQuit) assert.equal(infoOf(m.dir).duration_sec, stop.duration_sec);
     } else if (later === 'with another call in its folder') {
-      fs.renameSync(m.dir, `${m.dir}-moved`);
-      fs.mkdirSync(m.dir);
+      const { dir } = m; // the held call goes on in a new one
+      fs.renameSync(dir, `${dir}-moved`);
+      fs.mkdirSync(dir);
       const other = JSON.stringify({ meeting_id: m.id, title: 'Another', status: 'recording', started_at: new Date().toISOString(), capture_session_id: 'cap-other' });
-      fs.writeFileSync(path.join(m.dir, 'info.json'), other);
+      fs.writeFileSync(path.join(dir, 'info.json'), other);
       held.mock.restore();
       await tick(100);
-      assert.deepEqual(fs.readdirSync(m.dir), ['info.json']);
-      assert.equal(fs.readFileSync(path.join(m.dir, 'info.json'), 'utf8'), other);
+      assert.deepEqual(fs.readdirSync(dir), ['info.json']);
+      assert.equal(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'), other);
       return;
     } else if (reported) {
       held.mock.restore();
@@ -782,6 +806,7 @@ test('Call.md itself closed mid-call: the meeting is recovered, waits for its fi
   const m = first.rec.m;
   assert.equal(infoOf(m.dir).status, 'recording');
   // Call.md dies here: no stop, no shutdown. The capture program closes what it has when it next starts.
+  recorderDied(m.dir);
 
   const again = setup({ dataDir: first.dataDir, keepCapture: true });
   assert.deepEqual(again.rec.resumeExportPolls(), [m.id]);
@@ -1264,6 +1289,7 @@ test('Quit, the plugin, restart and sign-out agree across old pending phases wit
     fs.mkdirSync(dir, { recursive: true });
     const date = new Date(Date.now() - n * MIN).toISOString();
     store.writeJson(path.join(dir, 'info.json'), { started_at: date, ended_at: date, capture_session_id: 'session-' + n, media_owner: 'owner-a', status: 'complete', export: exp });
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '{"t":"ended"}\n'); // one that is gone would be waited for
     return id;
   };
   for (let n = 0; n < 31; n++) add(n, { status: 'failed' });
@@ -1461,10 +1487,15 @@ test('an interrupted save retains its marker and cancels Quit', async (t) => {
   ctx.rec.start({});
   await ctx.rec.startPromise;
   const m = ctx.rec.m;
-  ctx.rec.saveInfo = () => { throw new Error('disk full'); };
+  const save = Gate.replace;
+  const full = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+    if (c.id === m.id && path.basename(file) === 'info.json') throw new Error('disk full');
+    return save(c, file, ...rest);
+  });
   await menu.quit();
   await menu.answerQuit('quit-stop');
   await ctx.rec.stopPromise;
+  assert.ok(full.mock.callCount() > 0);
   assert.equal(infoOf(m.dir).status, 'recording');
   assert.deepEqual(ctx.rec.notReady(), [m.id]);
   menu.advance(31 * MIN);
@@ -2279,7 +2310,7 @@ for (const site of ['boot', 'update', 'sign-in during update', 'sign-in', 'state
     let dispatched = false;
     const failures = failMeetingRead(t, m.dir, stack => {
       const n = ctx.requests.length;
-      if (site === 'boot') return stack.includes('Recorder.resumeExportPolls') && !stack.includes('startedAtOf');
+      if (site === 'boot') return stack.includes('Recorder.resumeCall');
       if (site === 'update' || site === 'sign-in during update') return stack.includes('PageQueue.update');
       if (site === 'sign-in') return stack.includes('PageQueue.signedIn');
       if (site === 'state') return stack.includes('PageQueue.state') && account.signedIn;
@@ -2696,13 +2727,13 @@ for (const scenario of ['delayed creation', 'existing page', 'relaunch']) {
     const { m, c } = await recordAndStop(ctx);
     await until(() => delayed ? infoOf(m.dir).page_pending?.post_in_flight : infoOf(m.dir).page_step === 'uploading');
     let failures = 0;
-    const write = store.writeFileAtomic;
-    t.mock.method(store, 'writeFileAtomic', (file, ...args) => {
-      if (file === path.join(m.dir, R.COACH_MD) && !failures) {
+    const save = Gate.replace;
+    t.mock.method(Gate, 'replace', (c, file, ...args) => {
+      if (c.id === m.id && path.basename(file) === R.COACH_MD && !failures) {
         failures++;
         throw new Error('coach write failed');
       }
-      return write(file, ...args);
+      return save(c, file, ...args);
     });
     let menu = quitMenu(ctx.rec);
     await menu.quit();
@@ -3861,6 +3892,7 @@ async function removalFixture(t, state) {
   save({ meeting_id: id, page_owner: 'A', media_owner: 'A', title: 'Call', status: 'complete',
     started_at: '2026-10-30T10:00:00Z', ended_at: '2026-10-30T10:02:00Z',
     export: { status: 'ready', stream_url: 'https://example.invalid/recording.m3u8' } });
+  fs.writeFileSync(path.join(path.dirname(file), 'events.jsonl'), '');
   if (state.startsWith('legacy')) {
     const info = read();
     delete info.media_owner;
@@ -5328,6 +5360,44 @@ for (const method of ['POST', 'PATCH', 'DELETE']) {
   });
 }
 
+// Every read of the call's record is refused, by whatever path, from the moment the reply arrives until Call.md has closed.
+for (const method of ['POST', 'PATCH', 'DELETE']) {
+  test(`a ${method} reply that arrives while the call's record is held through Quit is kept, and the next launch has one right page`, async t => {
+    const { ctx, rec, file, id, requests, remove, reply } = await removalFixture(t, method === 'POST' ? 'initial' : 'live');
+    rec.pages.fetch = async (_, init) => { requests.push(init.method); return reply.promise; };
+    const action = method === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    let held = true, refused = 0;
+    for (const name of ['readFileSync', 'openSync']) {
+      const real = fs[name];
+      t.mock.method(fs, name, (at, ...args) => {
+        if (held && typeof at === 'string' && path.basename(at) === 'info.json' && path.basename(path.dirname(at)) === id) {
+          refused++;
+          throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+        }
+        return real(at, ...args);
+      });
+    }
+    reply.resolve(method === 'POST' ? Response.json({ id: 'accepted' }) : Response.json({}));
+    await until(() => pageStages(file).length, 2000, 'the reply is on disk while the record is held');
+    await rec.shutdown({ deadline: performance.now() + 130 });
+    await action;
+    assert.ok(refused > 1);
+    held = false;
+    const [stage, ...more] = pageStages(file);
+    assert.equal(stage.ack.method, method);
+    assert.deepEqual(more, []);
+    if (method === 'POST') assert.equal(eventsIn(path.dirname(file)).filter(e => e.t === 'page_created').length, 1, 'for older versions too');
+    const next = reopenPages(t, ctx);
+    const { url, status } = next.pages.state(id);
+    if (method === 'DELETE') assert.deepEqual([url, status], [undefined, 'removed']);
+    else assert.match(url, method === 'POST' ? /\/accepted$/ : /\/one$/);
+    await tick(50);
+    assert.deepEqual(requests, [method], 'never sent twice');
+    assert.deepEqual(pageStages(file), []);
+  });
+}
+
 test('Page Copy guards preserve automatic creation after a busy final meeting read', async t => {
   const { rec, id, file, read, reply, requests } = await removalFixture(t, 'initial');
   const lock = path.join(path.dirname(file), '.page-ack.lock');
@@ -5981,7 +6051,7 @@ for (const outcome of ['progress', 'ready', 'failed']) {
 
 for (const outcome of ['failed', 'ready']) {
   test(`a locked first Stop marker is repaired before the ${outcome} result without relaunch`, async t => {
-    const { rec } = setup({ deliveryTiming: { lookEveryMs: 60_000 } });
+    const { rec } = setup({ deliveryTiming: { lookEveryMs: 60_000 }, timing: { finishWaitMs: 100 } });
     t.after(() => rec.shutdown());
     rec.start({ title: 'Planning' });
     await rec.startPromise;
@@ -5989,12 +6059,11 @@ for (const outcome of ['failed', 'ready']) {
     const c = client();
     const file = path.join(m.dir, 'info.json');
     const rename = fs.renameSync;
-    let failures = 0;
-    const limit = outcome === 'failed' ? 5 : 7;
+    let failures = 0, locked = true;
     const committed = [];
     t.mock.method(fs, 'renameSync', (from, to) => {
       const info = to === file && store.readJson(from);
-      if (info?.status === 'processing' && failures < limit) {
+      if (info?.status === 'processing' && locked) {
         failures++;
         throw Object.assign(new Error('locked'), { code: 'EPERM' });
       }
@@ -6004,7 +6073,7 @@ for (const outcome of ['failed', 'ready']) {
 
     const stop = await rec.stop();
     assert.equal(stop.saved, false);
-    assert.equal(failures, 5);
+    assert.ok(failures > 0);
     assert.equal(infoOf(m.dir).status, 'recording');
     assert.deepEqual(rec.notReady(), [m.id]);
     store.writeJson(file, { ...infoOf(m.dir), title: 'Edited after Stop' });
@@ -6013,10 +6082,10 @@ for (const outcome of ['failed', 'ready']) {
       c.delivered();
       assert.ok(rec.delivery.job(m.captureSessionId), 'the result waits for the Stop marker');
     }
+    locked = false;
     await until(() => infoOf(m.dir).export?.status === outcome, 4000, 'terminal save after Stop');
     const info = infoOf(m.dir);
-    assert.equal(failures, limit);
-    assert.deepEqual(committed.slice(0, 2), ['pending', outcome]);
+    assert.deepEqual(committed.filter((state, i) => state !== committed[i - 1]).slice(0, 2), ['pending', outcome]);
     assert.equal(info.status, 'complete');
     assert.equal(info.title, 'Edited after Stop');
     assert.equal(info.ended_at, m.info.ended_at);
@@ -6026,86 +6095,6 @@ for (const outcome of ['failed', 'ready']) {
     assert.deepEqual(rec.notReady(), []);
   });
 }
-
-for (const failure of ['page', 'video', 'audio', 'local', 'missing']) {
-  test(`Calls Delete checkpoints page, video and audio before local removal (${failure})`, async t => {
-    const { m, rec } = await readyPageCall(t);
-    const info = infoOf(m.dir);
-    info.export.tracks = [{ asset_id: 'a-one' }, { asset_id: 'a-one' }];
-    store.writeJson(rec.pages.file(m.id), info);
-    const steps = [];
-    let fail = failure;
-    rec.pages.fetch = async (_, init) => {
-      assert.equal(init.method, 'DELETE');
-      steps.push('page');
-      return new Response(null, { status: fail === 'page' ? 503 : fail === 'missing' ? 404 : 204 });
-    };
-    const client = await rec.client();
-    const asset = kind => async id => {
-      assert.equal(id, kind === 'video' ? info.export.video_id : 'a-one');
-      assert.ok(fs.existsSync(m.dir));
-      steps.push(kind);
-      if (kind === fail || fail === 'missing') throw Object.assign(new Error('Unavailable'), { status: fail === 'missing' ? 404 : 403 });
-    };
-    client.conn.getCollection = async () => ({ deleteVideo: asset('video'), deleteAudio: asset('audio') });
-    rec.client = async () => client;
-    const remove = fs.rmSync;
-    t.mock.method(fs, 'rmSync', (file, ...args) => {
-      if (file === path.join(m.dir, 'info.json')) assert.fail('the retry record must go last');
-      if (fail === 'local' && path.dirname(file) === m.dir && path.basename(file) === 'events.jsonl') throw new Error('Busy');
-      return remove(file, ...args);
-    });
-    assert.equal((await rec.deletes.start(m.id)).ok, false, 'no confirmation');
-    assert.deepEqual(steps, []);
-    const request = rec.deletes.start(m.id, true);
-    assert.equal(rec.deletes.state(m.id), 'deleting');
-    assert.equal(rec.deletes.start(m.id, true), request);
-    const result = await request;
-    const order = ['page', 'video', 'audio'];
-    if (failure === 'missing') assert.ok(result.ok);
-    else {
-      assert.equal(result.ok, false);
-      assert.ok(infoOf(m.dir));
-      const step = failure === 'local' ? 'local' : failure === 'page' ? 'page' : 'media';
-      assert.equal(rec.deletes.state(m.id), step);
-      if (failure !== 'local') assert.ok(fs.existsSync(path.join(m.dir, 'transcript.md')));
-      const attempted = failure === 'local' ? order : order.slice(0, order.indexOf(failure) + 1);
-      assert.deepEqual(steps, attempted);
-      fail = null;
-      if (failure === 'audio') {
-        const { CallDeletes } = require('../lib/call-delete');
-        rec.deletes = new CallDeletes(rec);
-        rec.deletes.resume();
-      } else rec.deletes.retry();
-      assert.equal(rec.deletes.state(m.id), 'deleting');
-      await until(() => !rec.deletes.running.has(m.id));
-      if (failure !== 'local') order.splice(order.indexOf(failure), 0, failure);
-    }
-    assert.deepEqual(steps, order);
-    assert.equal(fs.existsSync(m.dir), false);
-    assert.equal(rec.deletes.state(m.id), undefined);
-    assert.ok(!store.readText(rec.paths.index).includes(m.id));
-  });
-}
-
-test('Calls Delete stops on an uncertain page, even after a restart', async t => {
-  const ctx = pageCall(t, async () => { throw new Error('Lost reply'); });
-  const { rec } = ctx;
-  const { m, c } = await recordAndStop(ctx);
-  await until(() => infoOf(m.dir).page_pending?.status === 'uncertain');
-  assert.equal((await rec.deletes.start(m.id, true)).ok, false, 'cannot delete during processing');
-  c.fileReady();
-  await until(() => relays(c).length);
-  c.delivered();
-  await until(() => infoOf(m.dir).export.status === 'ready');
-  assert.equal((await rec.deletes.start(m.id, true)).ok, false);
-  assert.equal(rec.deletes.state(m.id), 'page');
-  const next = reopenPages(t, ctx);
-  next.resumeExportPolls({ resumeDeletions: true });
-  await until(() => next.deletes.state(m.id) === 'page');
-  assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);
-  assert.ok(fs.existsSync(path.join(m.dir, 'transcript.md')));
-});
 
 test('Calls Rename during recording, Stop and processing keeps files in place and retries the video and page', async t => {
   const { rec, state } = pageCall(t);

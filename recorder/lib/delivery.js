@@ -130,7 +130,6 @@ class Delivery {
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
    *   The save callbacks below are synchronous. Return false or throw to retry with fresh data.
-   *   onStopped(sessionId, ended)  commit a blocked Stop marker before any delivery result
    *   onState(sessionId, job)      a file moved on: for the review page and the menu
    *   onReady(sessionId, record)   VideoDB has it: { video_id, player_url, stream_url, length_sec, partial }
    *   onFailed(sessionId, reason)  it will not come: 'file_failed' (the file could not be closed), 'file_missing' or
@@ -197,6 +196,51 @@ class Delivery {
   waitsFor(sessionId) {
     const job = this.jobs.get(sessionId);
     return Boolean(job && !job.asked);
+  }
+
+  /** Whether anything about this meeting's file isn't over. */
+  holds(sessionId) {
+    return this.jobs.has(sessionId) || this.closing.has(sessionId) || this.live === sessionId;
+  }
+
+  /**
+   * How many recordings of a meeting the capture program still has that VideoDB didn't get, or null when it can't be
+   * asked now. For Delete: it changes nothing, and a capture process that was started for it ends again.
+   */
+  async undelivered(sessionId) {
+    if (this.opening) await this.opening.catch(() => {});
+    if (this.releasing) await this.releasing;
+    if (this.closed) return null;
+    try {
+      if (!this.sender()) {
+        // As in resume: whoever needs the one capture process waits for it, and then finds it kept.
+        this.opening = (async () => {
+          const client = await this.d.open({ ask: true });
+          if (!client) return false;
+          if (this.closed || this.sender()) {
+            await this.end(client);
+            return false;
+          }
+          this.watch(client);
+          this.kept = client;
+          this.keptSince = Date.now();
+          client.on('shutdown', () => this.onExit(client));
+          return true;
+        })().finally(() => { this.opening = null; });
+        await this.opening;
+      }
+      const client = this.sender();
+      if (!client) return null;
+      const answer = await withTimeout(client.binaryManager.sendCommand('listLocalRecordings', {}), this.t.commandMs, 'listLocalRecordings');
+      if (!answer || !Array.isArray(answer.recordings)) return null;
+      // One that failed without a length never became a file.
+      return answer.recordings.filter(e => str(e?.sessionId) === sessionId && e.stage !== 'complete' && !(e.stage === 'failed' && num(e.durationSeconds) === null)).length;
+    } catch (error) {
+      this.log('info', 'recording file: could not ask for a call\'s files', { code: codeOf(error) });
+      return codeOf(error) === 'UNKNOWN_COMMAND' ? 0 : null; // a capture program that writes no files
+    } finally {
+      this.release().catch(() => {});
+    }
   }
 
   /** True while the capture program is still closing a file: no other capture process may start yet. */
@@ -703,12 +747,6 @@ class Delivery {
     this.save(sessionId);
   }
 
-  retryStop(sessionId, ended) {
-    const job = this.jobs.get(sessionId) || this.setJob(sessionId, {}, { quiet: true });
-    job.ended = ended;
-    this.retrySave(sessionId, 0);
-  }
-
   retrySave(sessionId, attempt) {
     if (this.closed) return;
     clearTimeout(this.saves.get(sessionId));
@@ -717,7 +755,7 @@ class Delivery {
     this.saves.set(sessionId, timer);
   }
 
-  /** A newer update replaces the timer. Retry progress five times and Stop or final results until shutdown. */
+  /** A newer update replaces the timer. Retry progress five times and final results until shutdown. */
   save(sessionId, attempt = 0) {
     clearTimeout(this.saves.get(sessionId));
     this.saves.delete(sessionId);
@@ -725,20 +763,13 @@ class Delivery {
     if (!job || this.closed) return;
     let saved = false;
     try {
-      if (job.ended) {
-        // Stop includes current progress. Only the final result needs a second commit.
-        if (this.d.onStopped(sessionId, job.ended) !== false) delete job.ended;
-        saved = !job.ended && !job.terminal;
-      }
-      if (!job.ended && !saved) {
-        const { name, value } = job.terminal || { name: 'onState', value: { ...job } };
-        saved = this.d[name]?.(sessionId, value) !== false;
-      }
+      const { name, value } = job.terminal || { name: 'onState', value: { ...job } };
+      saved = this.d[name]?.(sessionId, value) !== false;
     } catch (error) {
       if (!attempt) this.log('warn', 'recording file: could not save delivery', { error: String(error) });
     }
     if (saved && job.terminal) this.drop(sessionId);
-    else if (!saved && (job.ended || job.terminal || attempt < 5)) this.retrySave(sessionId, attempt);
+    else if (!saved && (job.terminal || attempt < 5)) this.retrySave(sessionId, attempt);
     if (!attempt || (saved && job.terminal)) this.tell('publish');
   }
 

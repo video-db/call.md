@@ -194,6 +194,87 @@ test('live --since takes 10m, 10 min, 90s or 1h, and means the end of a meeting 
   assert.match(nothing.out, /No transcript was recorded for this meeting\./);
 });
 
+// ------------------------------------------------------------ recap
+
+test('recap saves its sections under the header lines summary.md has now, and removes the file it was given', () => {
+  const data = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.'] });
+  const summary = path.join(dir, 'summary.md'), input = path.join(data, 'recap-input.md');
+  fs.writeFileSync(summary, '# Pricing call\n\n**Recording:** [Watch the recording](https://example.com/v)\n\n## Overview\n\n*Not written yet.*\n');
+  fs.writeFileSync(input, '# An old title\r\n\r\n## Overview\r\n\r\nThey agreed on ten seats.\r\n\r\n## Decisions\r\n- Ten seats\r\n');
+  const r = cli(['recap', '--meeting', 'pricing'], { data });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(fs.readFileSync(summary, 'utf8'), '# Pricing call\n\n**Recording:** [Watch the recording](https://example.com/v)\n\n## Overview\n\nThey agreed on ten seats.\n\n## Decisions\n- Ten seats\n');
+  assert.equal(fs.existsSync(input), false);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['events.jsonl', 'info.json', 'summary.md', 'transcript.md']);
+});
+
+test('recap is saved in a call folder somebody renamed', () => {
+  const data = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.'] });
+  const renamed = `${dir}-old`;
+  fs.renameSync(dir, renamed);
+  fs.writeFileSync(path.join(data, 'recap-input.md'), '## Overview\n\nThey agreed on ten seats.\n');
+  const r = cli(['recap', '--meeting', path.basename(renamed)], { data });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(fs.readFileSync(path.join(renamed, 'summary.md'), 'utf8'), /They agreed on ten seats\./);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('recap changes nothing without sections, during the recording, or for a call that is being deleted', () => {
+  const data = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z' });
+  const info = path.join(dir, 'info.json'), before = fs.readFileSync(path.join(dir, 'summary.md'), 'utf8');
+  const input = path.join(data, 'recap-input.md');
+  const refused = (text, words) => {
+    fs.writeFileSync(input, text);
+    const r = cli(['recap'], { data });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out + r.err, words);
+    assert.equal(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), before);
+  };
+  refused('Only some words.', /no sections/);
+  const saved = fs.readFileSync(info, 'utf8');
+  fs.writeFileSync(info, JSON.stringify({ ...JSON.parse(saved), status: 'recording' }));
+  refused('## Overview\n\nx', /still being recorded/);
+  fs.writeFileSync(info, saved);
+  fs.writeFileSync(path.join(dir, '.callmd-deleting'), '');
+  refused('## Overview\n\nx', /that call was deleted, or another call is in its folder now/);
+  assert.equal(fs.existsSync(input), false, 'the words of a deleted call go too');
+  fs.rmSync(path.join(dir, '.callmd-deleting'));
+  fs.writeFileSync(info, '{"title": "Pric');
+  refused('## Overview\n\nx', /no whole info\.json/);
+  // Held by a program that is still running: that passes.
+  fs.writeFileSync(info, saved);
+  const gate = path.join(path.dirname(dir), '.callmd-lock-' + require('../recorder/lib/paths.js').profileId('2026-10-30-1030-pricing-call'));
+  fs.mkdirSync(gate, { recursive: true });
+  fs.writeFileSync(path.join(gate, 'somebody'), '');
+  refused('## Overview\n\nx', /another program is using the call's files\. Try again/);
+});
+
+test('recap reads only recap-input.md in the data folder: no other file, no link, no standard input', () => {
+  const data = tmp(), outside = tmp();
+  const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z' });
+  const other = path.join(outside, 'other.md'), input = path.join(data, 'recap-input.md'), summary = path.join(dir, 'summary.md');
+  fs.writeFileSync(other, '## Notes\n\nOther words.\n');
+  const before = fs.readFileSync(summary, 'utf8');
+  const refused = (args, words, options) => {
+    const r = cli(['recap', ...args], { data, ...options });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out + r.err, words);
+    assert.doesNotMatch(r.out + r.err, /Could not read/, 'one reason, not two');
+    assert.equal(fs.readFileSync(summary, 'utf8'), before);
+    assert.equal(fs.readFileSync(other, 'utf8'), '## Notes\n\nOther words.\n');
+  };
+  for (const from of [other, '-']) refused(['--from', from], /--from/, { input: '## Overview\n\nx' });
+  refused([], /Write the recap to .*recap-input\.md first/);
+  for (const link of ['symlinkSync', 'linkSync']) {
+    fs[link](other, input);
+    refused([], /not a link/);
+    fs.unlinkSync(input);
+  }
+});
+
 // ------------------------------------------------------------ review --refresh
 
 test('review --refresh leaves a legacy public link without an owner read-only', () => {

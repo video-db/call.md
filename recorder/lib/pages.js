@@ -13,6 +13,8 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
+const Gate = require('./meeting-guard');
+const Info = require('./meeting-info');
 const { deadline } = require('./deadline');
 const { userPath } = require('./paths');
 const R = require('./review');
@@ -22,6 +24,10 @@ const { SERVERS } = require('./release');
 const MAX_TITLE = 200;
 const CLOSE_GRACE_MS = 1000;
 const PLAYBACK_VERSION = 1;
+// Everything the page code decides on is in the record it has just read. A record that changed since is read again first.
+const PAGE = { writer: 'page', strict: true };
+// The marker of a request that goes out next. A held file is waited for as long as before: a click depends on it.
+const REQUEST = { ...PAGE, intent: true, tries: 5 };
 const SUPERSEDED = Symbol('page request superseded');
 const INVALID_EVIDENCE = Symbol('invalid page evidence');
 
@@ -66,6 +72,11 @@ function inspectHolder(lock) {
 function reserve(dir, name, reclaim = true) {
   const lock = userPath(path.join(dir, name));
   const holder = path.join(lock, `${process.pid}-${randomUUID()}`);
+  try {
+    Gate.notDeleting(path.basename(dir));
+  } catch {
+    return store.READ_BUSY;
+  }
   if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
   let created = false;
   try {
@@ -97,6 +108,16 @@ function reserve(dir, name, reclaim = true) {
     releaseReceiptLock(lock, holder);
     if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
   };
+}
+
+// A lock that stays while a request is out. Made under the call's own lock, so a Delete either sees it or comes first.
+function reserveRequest(dir, name, info) {
+  const id = path.basename(dir);
+  try {
+    return Gate.withMutation(id, () => reserve(dir, name), Info.caller(info));
+  } catch (error) {
+    return error.code === 'EANOTHER' || Gate.gone(id) ? SUPERSEDED : store.READ_BUSY;
+  }
 }
 
 // Never wait while holding a short lock. Only the POST and DELETE reservations
@@ -251,10 +272,12 @@ function retireStage(dir, id, info, file, current) {
   const staged = store.readInfo(file);
   if (!staged?.ack || receiptVersion(staged.ack) !== receiptVersion(current) || !ownsStage(id, info, staged)) return;
   try {
-    if (current.method === 'DELETE') {
-      const identity = pageIdentity(id, info);
-      if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
-    } else fs.unlinkSync(file);
+    Gate.withMutation(id, () => {
+      if (current.method === 'DELETE') {
+        const identity = pageIdentity(id, info);
+        if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
+      } else fs.unlinkSync(file);
+    }, Info.caller(info));
   } catch {
     // Failed cleanup leaves the same verified evidence available to readers.
   }
@@ -659,6 +682,45 @@ class PageQueue {
     return this.jobs.has(id) || this.reads.has(id);
   }
 
+  hasWriter(id) {
+    const job = this.jobs.get(id);
+    return Boolean(job?.running || job?.removing || this.reads.has(id) || this.copies.has(id));
+  }
+
+  cancelQueued(id) {
+    clearTimeout(this.jobs.get(id)?.timer);
+    this.jobs.delete(id);
+  }
+
+  /**
+   * The page that a Delete of this call takes down, or null when it has none. info: its record, with the account that
+   * was confirmed. Reads only. Throws when the call's own files don't agree on one page.
+   */
+  deletionTarget(dir, id, info) {
+    if (uncertainPage(info)) throw new PageError('Uncertain page');
+    if (info.page_removed && !info.shared_page) return null;
+    if (!info.shared_page && !info.page_creation && !info.page_pending?.post_id) return null;
+    const receipt = readReceipt(path.join(dir, 'page-ack.json'));
+    const binding = pageBinding(dir, id, info, receipt);
+    if (binding === store.READ_BUSY) throw Object.assign(new PageError('Busy'), { code: 'EBUSY' });
+    if (binding.removed) return null;
+    if (binding.conflict || binding.invalid || binding.superseded) throw new PageError('Invalid page');
+    // As in Take Down, a conflicting creation can never become a legacy link.
+    const legacy = receipt === null || (receipt.method === 'PATCH' && receipt.page_id === info.shared_page?.id);
+    const target = removalTarget(id, {
+      owner: info.media_owner, creation: binding.creation, legacy: legacy && info.shared_page?.id,
+    }, info);
+    if (!target) throw new PageError('Invalid page');
+    return target;
+  }
+
+  /** Takes a page down for a Delete. guard(credential): asked right before the request. A page that is gone counts too. */
+  async removeFor(guard, target) {
+    const credential = await this.auth.credential();
+    guard(credential);
+    await unpublishPage({ fetch: this.fetch, base: SERVERS.pages, credential, id: target });
+  }
+
   owner(credential) {
     try {
       return this.auth.pageOwner(credential);
@@ -806,7 +868,7 @@ class PageQueue {
           if (prior?.file) retireStage(this.dir(id), id, info, prior.file, current);
         }
         try {
-          store.writeJson(file, ack);
+          store.writeJson(file, ack, undefined, { writer: 'page', info });
         } catch {
           // The meeting can still retain this response while the receipt is busy.
           return info;
@@ -845,7 +907,7 @@ class PageQueue {
           pageIdentity(id, latest) !== identity || requestBinding(id, latest) !== ack.binding ||
           (removalOnly && !this.owns(latest))) return latest;
       this.applyRemoval(latest);
-      store.writeJson(this.file(id), latest);
+      store.writeJson(this.file(id), latest, undefined, PAGE);
       return latest;
     });
     return result === SUPERSEDED ? null : result;
@@ -921,7 +983,7 @@ class PageQueue {
         // is a local no-op, never a second PATCH.
         info.page_pending = {};
       }
-      store.writeJson(file, info);
+      store.writeJson(file, info, undefined, PAGE);
       return info;
     } catch (error) {
       if (explicit && !store.TRANSIENT_IO.has(error.code)) throw error;
@@ -938,7 +1000,7 @@ class PageQueue {
       info.page_pending = { ...info.page_pending, conflict: true };
       if (reply) info.page_pending.patch_reply = reply;
       try {
-        store.writeJson(this.file(id), info);
+        store.writeJson(this.file(id), info, undefined, PAGE);
       } catch (error) {
         if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
         throw error;
@@ -990,8 +1052,13 @@ class PageQueue {
   markLegacyPlayback(id, info) {
     if (!info.page_owner || info.page_removed || !info.shared_page?.id || info.page_playback_version != null ||
         !/^ready(:|$)/.test(info.page_step) || uncertainPage(info)) return;
-    store.writeJson(this.file(id), { ...info, page_playback_version: 0 });
     info.page_playback_version = 0;
+    try {
+      store.writeJson(this.file(id), info, undefined, PAGE);
+    } catch (error) {
+      delete info.page_playback_version;
+      throw error;
+    }
   }
 
   // An earlier click must not authorize a different page after a
@@ -1060,7 +1127,7 @@ class PageQueue {
       const source = { owner: info.page_owner, mediaOwner: info.media_owner, recording: recordingIdentity(info),
         identity: pageIdentity(id, info), generation };
       if (url) return { page: { ok: true, url }, title, restored, source };
-      const page = await this.queue(id, info, { restore: true, immediate: true, retryUncertain, offer }, generation);
+      const page = await store.patiently(() => this.queue(id, info, { restore: true, immediate: true, retryUncertain, offer }, generation));
       if (!page?.ok || !current()) return { page, title, restored };
       // A create or recovery may have waited on the network. Hand out only
       // the very link that is now independently confirmed on disk.
@@ -1152,7 +1219,7 @@ class PageQueue {
       // the recording wait if the page still needs its first playable version.
       if (info.page_pending?.conflict) {
         delete info.page_pending.conflict;
-        store.writeJson(file, info);
+        store.writeJson(file, info, undefined, PAGE);
       }
     }
     this.markLegacyPlayback(id, info);
@@ -1160,7 +1227,7 @@ class PageQueue {
     // its POST marker is durable, a restart must still see a removed page.
     if (!info.page_pending && !info.page_removed) {
       info.page_pending = {};
-      store.writeJson(file, info);
+      store.writeJson(file, info, undefined, PAGE);
     }
     if (!job) {
       const { status, retryAt } = info.page_pending || {};
@@ -1251,12 +1318,12 @@ class PageQueue {
       delete info.page_removed;
       info.page_creation = null;
       info.page_pending = { post_in_flight: true, post_id: randomUUID() };
-      store.writeJson(this.file(id), info);
+      store.writeJson(this.file(id), info, undefined, REQUEST);
       job.attempt = attemptKey(id, info);
       job.optionalPatch = false;
       const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
       job.posting = posting;
-      job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info), owns: latest => posting.accepted
+      job.guard = { info, version, binding: requestBinding(id, info), identity: pageIdentity(id, info), owns: latest => posting.accepted
         ? !attemptKey(id, latest) && matchesCreation(id, latest, posting.accepted.creation)
         : latest.page_pending?.post_in_flight && posting.prior === latest.shared_page?.id && attemptKey(id, latest) === posting.attempt };
     };
@@ -1268,9 +1335,9 @@ class PageQueue {
       const request = randomUUID();
       const binding = { request, target: pageKey(id, info), version };
       info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
-      store.writeJson(this.file(id), info);
+      store.writeJson(this.file(id), info, undefined, REQUEST);
       job.patchId = request;
-      job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info),
+      job.guard = { info, version, binding: requestBinding(id, info), identity: pageIdentity(id, info),
         owns: latest => latest.page_pending?.patch_id === request };
       job.attempt = attemptKey(id, info);
       job.pageId = client.id;
@@ -1312,9 +1379,9 @@ class PageQueue {
           const target = removalTarget(id, remove, info);
           if (!target) return pending('invalid');
           const binding = requestBinding(id, info);
-          remove.guard = { version, binding, identity: pageIdentity(id, info), owner: info.page_owner,
+          remove.guard = { info, version, binding, identity: pageIdentity(id, info), owner: info.page_owner,
             owns: latest => removalTarget(id, remove, latest) === target && requestBinding(id, latest) === binding };
-          const release = reserve(this.dir(id), removalLock(remove.guard.identity));
+          const release = reserveRequest(this.dir(id), removalLock(remove.guard.identity), info);
           if (typeof release !== 'function') return pending('invalid');
           remove.release = release;
           if (!this.owns(info, credential)) return this.unavailable();
@@ -1328,7 +1395,7 @@ class PageQueue {
         // second queue cannot mistake this POST for an abandoned marker.
         const dir = this.dir(id);
         const identity = pageIdentity(id, info);
-        const release = reserve(dir, postLock);
+        const release = reserveRequest(dir, postLock, info);
         if (typeof release !== 'function') {
           if (release === store.READ_BUSY && !job.generation.offer && !recovery) job.dirty = true;
           return { superseded: copyFailure() };
@@ -1450,7 +1517,7 @@ class PageQueue {
           // Keep interrupted POSTs recoverable by builds using the older marker.
           store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), {
             t: 'page_created', previousReceipt, binding: job.guard.binding, ...ack,
-          });
+          }, { writer: 'page', info: job.guard.info, reply: true });
           logged = true;
         } catch {
           // Try again at the next local commit.
@@ -1495,7 +1562,7 @@ class PageQueue {
         const staged = path.join(this.dir(id), `${stagePrefix(identity)}${randomUUID()}.json`);
         try {
           const write = () => {
-            store.writeJson(staged, { identity, binding, version, ack });
+            store.writeJson(staged, { identity, binding, version, ack }, undefined, { writer: 'page', info: guard.info, reply: true });
             return true;
           };
           // Copy and creation require BOTH locks. Either one alone excludes
@@ -1622,7 +1689,7 @@ class PageQueue {
       next.dirty = true;
     }
     try {
-      store.writeJson(file, info);
+      store.writeJson(file, info, undefined, PAGE);
       if (job.posting && result.ok) job.posting.accepted = ack;
       if (result.ok) result.identity = pageIdentity(id, info);
       if (job.posting && info.page_removed) job.posting.cancelled = true;
@@ -1757,7 +1824,7 @@ class PageQueue {
             info.shared_page || JSON.stringify(info.page_pending) !== work) return pending('invalid');
         this.applyRemoval(info);
         try {
-          store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
+          store.writeJson(this.file(id), info, undefined, { ...PAGE, tries: 1 });
         } catch (error) {
           if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
           throw error;
@@ -1809,7 +1876,7 @@ class PageQueue {
           if (removalTarget(id, intent, info) !== target) return pending('invalid');
           this.applyRemoval(info);
           try {
-            store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
+            store.writeJson(this.file(id), info, undefined, { ...PAGE, tries: 1 });
           } catch (error) {
             if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
             throw error;

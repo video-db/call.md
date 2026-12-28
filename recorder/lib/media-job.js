@@ -75,6 +75,12 @@ class MediaReceipt {
     persist(this.file, answer);
   }
 
+  /** For a call that is deleted. Throws when the file can't be removed now. */
+  drop() {
+    this.answers.delete(this.cacheKey);
+    fs.rmSync(P.userPath(this.file), { force: true });
+  }
+
   clear() {
     this.answers.delete(this.cacheKey);
     try { fs.rmSync(P.userPath(this.file), { force: true }); } catch { /* the durable result takes precedence */ }
@@ -103,8 +109,8 @@ class MediaJob {
     return info === store.READ_BUSY ? null : info;
   }
 
-  save(info) {
-    if (store.writeJson(this.file, info, undefined, { capture: this.origin?.read }) === false) throw new MediaPaused();
+  save(info, options) {
+    if (store.writeJson(this.file, info, undefined, { ...options, writer: 'media', requires: ['media_owner', 'export', 'media_pending'], capture: this.origin?.read }) === false) throw new MediaPaused();
   }
 
   current(info = this.readCurrent(this.file)) {
@@ -219,7 +225,7 @@ class MediaJob {
     if (Object.hasOwn(info, 'media_pending')) throw new MediaPaused();
     info.media_pending = randomUUID();
     try {
-      this.save(info);
+      this.save(info, { intent: true, tries: 5 });
     } catch {
       throw new MediaPaused();
     }
@@ -295,4 +301,4 @@ function savedAnswer(recorder, info) {
   }
 }
 
-module.exports = { savedAnswer, MediaJob, MediaPaused, MediaReceipt, mediaOwner };
+module.exports = { revision, savedAnswer, MediaJob, MediaPaused, MediaReceipt, mediaOwner };

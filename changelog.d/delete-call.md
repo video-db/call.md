@@ -1,0 +1,1 @@
+- Delete a call, its page and its recording from the call's ⋮ menu

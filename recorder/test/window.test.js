@@ -28,7 +28,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const store = require('../lib/store');
 const { loadSettings, patchSettings, sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, FAKE_WINDOWS, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, holdLog, fakeSdk, FakeCaptureClient, FAKE_WINDOWS, tick, until, useMeetingsDir } = require('./helpers');
 const { trayMenu, controlsMenu, flatItems } = require('../lib/menus');
 
 const CLI = path.join(__dirname, '..', '..', 'scripts', 'callmd.mjs');
@@ -679,6 +679,7 @@ function setup({ platform = 'darwin', timing, runtimeKey = 'videodb 0.3.2, captu
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker);
+  atLaunch(rec);
   return { rec, dataDir, meetingsDir, settingsFile, state, ui, logs, notes };
 }
 
@@ -2437,11 +2438,7 @@ test('a display pause stops the picture while events.jsonl cannot be written', a
   const ctx = setup({ screenDefault: 'display', timing: { eventRetryMs: 20 } });
   FakeCaptureClient.displays = [{ id: 'display:1', name: 'Built-in Retina Display' }];
   const m = await recording(ctx);
-  const real = fs.appendFileSync;
-  const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
-    if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' });
-    return real(file, ...rest);
-  });
+  const held = holdLog(t, () => m.dir);
   assert.deepEqual(await ctx.rec.pauseDisplay(true), { ok: true, paused: true });
   assert.deepEqual(capClient().calls.filter((c) => c[0] === 'pause'), [['pause', ['screen']]]);
   assert.equal(m.captureOn.screen, false);

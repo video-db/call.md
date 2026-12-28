@@ -649,6 +649,20 @@ function missedSpans(events, startedAtMs) {
   return { ...named, both };
 }
 
+/** Whether a loss of the live transcript was noted during the call. */
+const noted = (events) => events.some((e) => e && e.t === 'live_gap');
+
+/**
+ * Whether the live transcript missed lines that the finished recording can give back: only the file from this computer
+ * has them (a recording made from VideoDB's live streams lost the same sound), and only if it is the whole call.
+ */
+function missedLines(events, info, startedAtMs) {
+  const file = info?.export?.source ? info.export.source === 'file' : info?.capture_local === true;
+  if (!file || !noted(events) || restarted(events)) return false;
+  const spans = missedSpans(events, startedAtMs);
+  return spans.me.length + spans.them.length + spans.both.length > 0;
+}
+
 /**
  * How far the index's clock is from the call's at a live line, or null when the line is not found there exactly once.
  * It is found by its first and last words with about as many words between them as it has. Compared at its middle:
@@ -844,6 +858,8 @@ module.exports = {
   beginsWithCall,
   restarted,
   missedSpans,
+  missedLines,
+  noted,
   saidWhileMuted,
   gapLines,
   gapSteps,

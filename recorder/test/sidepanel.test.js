@@ -420,7 +420,7 @@ for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minim
   w.visible = false;
   if (end === 'quit') {
     const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-    const context = { sidePanel: h.panel, exiting: false, stopAgentRuns() {}, globalShortcut: { unregisterAll() {} },
+    const context = { sidePanel: h.panel, recorder: null, exiting: false, stopAgentRuns() {}, globalShortcut: { unregisterAll() {} },
       removeRecorderJson() {}, app: { exit() { assert.equal(frames.length, 1); } } };
     vm.runInNewContext(source.slice(source.indexOf('function exitNow()'), source.indexOf('function beginQuit(')), context);
     context.exitNow();

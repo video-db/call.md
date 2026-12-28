@@ -64,9 +64,10 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 /**
  * strict: a transcript that cannot be read throws, so it is never taken for a call without speech.
  * whole: so do the summary and the coach's take, for a page other people see. A file that is not there reads as none.
+ * read: the same with a reader of its own, which answers null for a file that is really not there (call-files.js).
  * The error's file is the file's name.
  */
-function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false, whole = false } = {}) {
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false, whole = false, read: readFile } = {}) {
   const read = (name, how) => {
     try {
       return how(path.join(dir, name));
@@ -74,7 +75,7 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
       throw Object.assign(error, { file: name });
     }
   };
-  const text = (name) => read(name, (file) => store.readText(file, '', { strict: whole }));
+  const text = (name) => read(name, (file) => readFile ? readFile(file) ?? '' : store.readText(file, '', { strict: whole }));
   const json = (name) => {
     const saved = text(name);
     try {
@@ -86,7 +87,7 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
   return {
     dir,
     info: info || {},
-    events: read('events.jsonl', (file) => store.readJsonLines(file, { strict: strict || whole })),
+    events: readFile ? store.parseJsonLines(text('events.jsonl')) : read('events.jsonl', (file) => store.readJsonLines(file, { strict: strict || whole })),
     summary: text('summary.md'),
     summaryData: json(SUMMARY.SUMMARY_JSON),
     coach: json(COACH_JSON),
@@ -855,15 +856,22 @@ function momentsFor(model) {
 // either module can be required first.
 const page = () => require('./review-page');
 
+/** coach-review.md for one meeting folder, as it should be now: { name, text, model }. */
+function reviewFile(dir, { now = Date.now(), claudeApp, info, read } = {}) {
+  const model = buildReview(loadMeeting(dir, info, { read }), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
+  return { name: COACH_MD, text: renderCoachMarkdown(model), model };
+}
+
 /** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp, info, capture } = {}) {
-  const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
-  const md = path.join(dir, COACH_MD);
-  if (store.writeFileAtomic(md, renderCoachMarkdown(model), undefined, { capture }) === false) return false;
+function writeReview(dir, { capture, ...options } = {}) {
+  const { name, text, model } = reviewFile(dir, options);
+  const md = path.join(dir, name);
+  if (store.writeFileAtomic(md, text, undefined, { capture }) === false) return false;
   return { md, model };
 }
 
 module.exports = {
+  reviewFile,
   coachable,
   COACH_MD,
   COACH_JSON,

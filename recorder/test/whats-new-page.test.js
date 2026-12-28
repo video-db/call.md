@@ -346,6 +346,7 @@ function mountApp(initialState, seeItHandler = () => ({ ok: false })) {
     addEventListener: () => {},
     getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
     CallFormat: require('../ui/call-format'),
+    CallmdDeleteWords: require('../ui/delete-words'),
     CallmdInvitees: require('../lib/invitees'),
     CallmdCalendar: { upcoming: () => [], relative: () => '', range: () => '', people: () => '', tile: () => null, joinable: () => false, clock: { format: () => '' } },
     CallPage: {

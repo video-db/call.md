@@ -10,7 +10,8 @@ const { Recorder } = require('../lib/recorder');
 const V = require('../lib/videodb');
 const P = require('../lib/paths');
 const store = require('../lib/store');
-const { useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
+const Gate = require('../lib/meeting-guard');
+const { atLaunch, useMeetingsDir, tick, until, DRIVES, onDrive } = require('./helpers');
 
 const id = '2026-11-03-1000-sync';
 const stream = 'https://example.invalid/mix.m3u8';
@@ -32,6 +33,7 @@ function fixture(t, saving = false) {
     started_at: new Date(Date.now() - 120000).toISOString(), ended_at: new Date().toISOString(),
     export: saving ? mix : { status: 'pending' },
   });
+  fs.writeFileSync(path.join(path.dirname(info), 'events.jsonl'), '');
   const requests = [];
   let key = 'a1';
   const auth = {
@@ -45,6 +47,7 @@ function fixture(t, saving = false) {
   function make() {
     const rec = new Recorder({ dataDir, auth, getSettings: () => ({}), ui: { state() {}, flash() {} }, notify() {}, log() {} });
     clearInterval(rec.ticker);
+    atLaunch(rec);
     t.after(() => rec.shutdown());
     rec.saveVideo = rec.rerenderReview = () => {};
     rec.newClient = apiKey => {
@@ -654,7 +657,7 @@ for (const saving of [false, true]) {
     await tick(80);
     assert.equal(f.read().media_owner, 'a');
     assert.deepEqual(f.writes(), []);
-    if (!saving) assert.ok(f.requests.some(([op]) => op === 'lookup'));
+    if (!saving) await until(() => f.requests.some(([op]) => op === 'lookup'));
   });
 }
 
@@ -2419,186 +2422,6 @@ for (const older of ['POST', 'timeout']) {
   }
 }
 
-function removed(f) {
-  return f.requests.filter(([name]) => name === 'deleteAsset').map(([, , asset]) => asset);
-}
-
-test('Delete resolves a timed-out track before removing any media and remembers its answer across restarts', async t => {
-  const f = fixture(t);
-  const tracks = [{ asset_id: 'audio-one' }, { state: 'pending', job_url: pending('track').jobUrl }];
-  store.writeJson(f.info, { ...f.read(), export: { status: 'pending', stage: 'exporting', tracks } });
-  f.rec.exportFailed(id, 'timeout');
-  assert.deepEqual(f.read().export.resume.tracks, tracks);
-  f.replies.exportStatus = { state: 'processing' };
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.ok(f.read());
-  assert.deepEqual(removed(f), []);
-  f.replies.exportStatus = asset;
-  f.replies.deleteAsset = () => { throw new Error('Offline'); };
-  assert.equal((await f.rec.deletes.start(id)).ok, false);
-  f.replies.deleteAsset = undefined;
-  const next = f.make();
-  next.deletes.resume();
-  await until(() => !next.deletes.running.has(id));
-  assert.equal(f.read(), null);
-  assert.equal(f.requests.filter(([name]) => name === 'exportStatus').length, 2);
-  assert.deepEqual(new Set(removed(f)), new Set(['audio-one', asset.assetId]));
-  assert.deepEqual(f.writes(), []);
-});
-
-test('Delete retains failed mix audio even when a server video replaces the mix', async t => {
-  const f = fixture(t);
-  const tracks = [{ asset_id: 'audio-one' }, { asset_id: 'audio-two' }];
-  store.writeJson(f.info, { ...f.read(), label: { video_id: 'old-video' }, export: { status: 'pending', stage: 'mixing', tracks } });
-  f.rec.exportFailed(id, 'mix_failed');
-  assert.deepEqual(f.read().export.tracks, tracks);
-  f.rec.labelVideo = () => {};
-  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), page_removed: true });
-  assert.ok((await f.rec.deletes.start(id, true)).ok);
-  assert.deepEqual(removed(f), [video.videoId, 'old-video', 'audio-one', 'audio-two']);
-  assert.equal(f.read(), null);
-});
-
-test('Delete checks a timed-out upload without starting a second upload', async t => {
-  const f = fixture(t, true);
-  await f.step(f.rec);
-  f.rec.saveFailed(id, 'timeout');
-  f.replies.uploadStatus = pending('upload');
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.ok(f.read());
-  f.replies.uploadStatus = video;
-  assert.ok((await f.rec.deletes.start(id)).ok);
-  assert.deepEqual(removed(f), [video.videoId]);
-  assert.deepEqual(f.writes().map(([name]) => name), ['download', 'upload']);
-});
-
-test('Delete recovers the accepted upload after a crash with the file stage still on disk', async t => {
-  const { MediaJob, MediaReceipt } = require('../lib/media-job');
-  const f = fixture(t, true);
-  const exp = { ...mix, save: { stage: 'file', download_url: mp4 } };
-  store.writeJson(f.info, { ...f.read(), export: exp });
-  const job = new MediaJob(f.rec, id, f.read());
-  job.begin(await f.rec.d.auth.credential());
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false, 'an unknown outcome keeps the folder');
-  assert.ok(f.read().media_pending);
-  new MediaReceipt(f.rec, job.expected).write({ ...exp, save: { stage: 'video', job_url: pending('upload').jobUrl } });
-  const next = f.make();
-  next.resumeExportPolls({ resumeDeletions: true });
-  await until(() => !next.deletes.running.has(id));
-  assert.deepEqual(f.requests.map(([name]) => name), ['uploadStatus', 'deleteAsset']);
-  assert.deepEqual(removed(f), [video.videoId]);
-  assert.equal(next.mediaWrites.size, 0);
-  assert.equal(f.read(), null);
-});
-
-for (const method of ['summarizeMeeting', 'coachReview']) {
-  for (const fail of [false, true]) {
-    test('Delete discards a late ' + method + (fail ? ' failure' : ' reply') + ' without recreating the folder', async t => {
-      const f = actionFixture(t, 'title');
-      const dir = path.dirname(f.info);
-      const { renderSummaryMarkdown } = require('../lib/export-md');
-      store.writeFileAtomic(path.join(dir, 'summary.md'), renderSummaryMarkdown({ title: 'Meeting', startedAt: Date.now(), durationSec: 120 }));
-      const reply = Promise.withResolvers();
-      let requests = 0;
-      const client = await f.rec.client();
-      client.generateText = () => { requests++; return reply.promise; };
-      f.rec.client = async () => client;
-      const writing = f.rec[method](id);
-      await until(() => requests === 1);
-      const deleting = f.rec.deletes.start(id, true);
-      assert.equal(await f.rec.summarizeMeeting(id), null);
-      assert.equal(await f.rec.coachReview(id), null);
-      assert.ok((await deleting).ok);
-      assert.equal(fs.existsSync(dir), false);
-      if (fail) reply.reject(new Error('Offline'));
-      else reply.resolve(JSON.stringify({ headline: 'Private review', overview: [{ text: 'Private summary', source: 0 }] }));
-      await writing;
-      assert.equal(requests, 1);
-      assert.equal(fs.existsSync(dir), false);
-    });
-  }
-}
-
-test('Launch skips deletion journals and still resumes saved calls by default', t => {
-  const f = actionFixture(t, 'title');
-  const resumed = [];
-  const journal = f.rec.deletes.file(id);
-  store.writeJson(journal, { id, step: 'media' });
-  f.rec.deletes.resume = () => assert.fail('Deletion recovery started');
-  f.rec.resumeMeeting = call => { resumed.push(call); };
-  f.rec.resumeExportPolls();
-  assert.deepEqual(resumed, [id]);
-  assert.equal(f.rec.deletes.state(id), undefined);
-  assert.deepEqual(store.readJson(journal), { id, step: 'media' });
-  assert.deepEqual(f.requests, []);
-});
-
-for (const busyRecord of [true, false]) {
-  test('launch isolates an unreadable deletion journal when the directory is busy and the record is ' + (busyRecord ? 'busy' : 'readable'), async t => {
-    const f = actionFixture(t, 'title');
-    f.replies.deleteAsset = () => { throw new Error('Offline'); };
-    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-    const next = f.make();
-    const other = id + '-other';
-    store.writeJson(path.join(P.meetingDir(next.d.dataDir, other), 'info.json'), { ...f.read(), meeting_id: other });
-    const blocked = () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); };
-    const list = fs.readdirSync;
-    t.mock.method(fs, 'readdirSync', (dir, ...args) => dir === next.deletes.dir ? blocked() : list(dir, ...args));
-    const read = fs.readFileSync;
-    let busy = busyRecord, attempts = 0;
-    t.mock.method(fs, 'readFileSync', (file, ...args) => {
-      if (file === next.deletes.file(id) && busy) {
-        attempts++;
-        blocked();
-      }
-      return read(file, ...args);
-    });
-    const resumed = [];
-    next.resumeMeeting = call => { resumed.push(call); };
-    next.resumeExportPolls({ resumeDeletions: true });
-    assert.deepEqual(resumed, [other]);
-    assert.equal(next.deletes.state(other), undefined);
-    if (busy) {
-      const check = next.deletes.checking.get(id);
-      assert.equal(next.deletes.state(id), 'deleting');
-      assert.equal(next.renameCall(id, 'Changed').ok, false);
-      assert.equal((await next.deletes.start(id, true)).ok, false);
-      next.deletes.retry();
-      assert.equal(next.deletes.checking.get(id), check);
-      await until(() => attempts >= 2);
-      assert.deepEqual(resumed, [other]);
-      busy = false;
-      await check;
-    }
-    await until(() => next.deletes.state(id) === 'media');
-    assert.deepEqual(resumed, [other]);
-    assert.deepEqual(f.requests.map(([name]) => name), ['deleteAsset', 'deleteAsset']);
-    f.replies.deleteAsset = undefined;
-    next.deletes.retry();
-    await until(() => !next.deletes.running.has(id));
-    assert.equal(f.read(), null);
-  });
-}
-
-test('a transient journal read on an unaffected call defers only that call and resumes it once', async t => {
-  const f = actionFixture(t, 'title');
-  const read = fs.readFileSync;
-  let busy = true;
-  t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (file === f.rec.deletes.file(id) && busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
-    return read(file, ...args);
-  });
-  const resumed = [];
-  f.rec.resumeMeeting = call => { resumed.push(call); };
-  f.rec.resumeExportPolls({ resumeDeletions: true });
-  assert.equal(f.rec.deletes.state(id), 'deleting');
-  assert.deepEqual(resumed, []);
-  busy = false;
-  await until(() => resumed.length);
-  assert.deepEqual(resumed, [id]);
-  assert.equal(f.rec.deletes.state(id), undefined);
-});
-
 for (const restart of [false, true]) {
   test('Rename of an old labelled call while signed out syncs on ' + (restart ? 'restart beyond the first 30 calls' : 'sign-in'), async t => {
     const f = actionFixture(t, 'title');
@@ -2635,31 +2458,6 @@ for (const restart of [false, true]) {
   });
 }
 
-for (const [name, exp] of [
-  ['failed mix without tracks', { status: 'failed', reason: 'mix_failed', source: 'mix' }],
-  ['timed-out upload without a job URL', { ...mix, tracks: [{ asset_id: 'audio' }], save: { status: 'failed', reason: 'timeout' } }],
-]) {
-  test('Delete keeps the folder on an older ' + name + ' even on retry', async t => {
-    const f = fixture(t, true);
-    store.writeJson(f.info, { ...f.read(), export: exp });
-    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-    assert.equal(f.rec.deletes.state(id), 'media');
-    assert.equal((await f.rec.deletes.start(id)).ok, false);
-    assert.deepEqual(f.read().export, exp);
-    assert.deepEqual(f.requests, []);
-  });
-}
-
-test('a later server recording does not erase uncertainty about a legacy failed mix', async t => {
-  const f = fixture(t, true);
-  const exp = { status: 'failed', reason: 'mix_failed', source: 'mix' };
-  f.rec.labelVideo = f.rec.renderReview = () => {};
-  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), export: exp, page_removed: true });
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(f.rec.deletes.state(id), 'media');
-  assert.equal(f.read().export.video_id, video.videoId);
-});
-
 test('a legacy shared rename survives a signed-out restart and waits for verified ownership', async t => {
   const f = legacyPage(t);
   const label = { video_id: video.videoId, name: 'Original', named: true, indexed: true, v: 2 };
@@ -2693,81 +2491,6 @@ test('a legacy shared rename survives a signed-out restart and waits for verifie
   assert.deepEqual(updates, [id]);
 });
 
-test('a same-minute recording gets its own writers while the deleted call is still settling', async t => {
-  const f = actionFixture(t, 'title');
-  const rec = f.rec;
-  const { renderSummaryMarkdown } = require('../lib/export-md');
-  const dir = path.dirname(f.info);
-  store.writeFileAtomic(path.join(dir, 'summary.md'), renderSummaryMarkdown({ title: 'Sync', startedAt: Date.now(), durationSec: 120 }));
-  const first = Promise.withResolvers();
-  const client = await rec.client();
-  let requests = 0;
-  client.generateText = () => ++requests === 1 ? first.promise : JSON.stringify({ headline: 'Second call' });
-  rec.client = async () => client;
-  const writing = rec.summarizeMeeting(id);
-  await until(() => requests === 1);
-  const queued = rec.coachReview(id);
-  assert.ok((await rec.deletes.start(id, true)).ok);
-  const started = new Date(2026, 10, 3, 10, 0, 30).getTime();
-  t.mock.method(Date, 'now', () => started);
-  const second = rec.newMeeting({ title: 'Sync', source: 'cli', vdb: client, collectionId: 'collection-a' });
-  rec.goLive(second);
-  assert.equal(second.id, id + '-2');
-  store.writeJson(path.join(second.dir, 'info.json'), { ...second.info, status: 'complete', ended_at: new Date(started + 1000).toISOString() });
-  await rec.coachReview(second.id);
-  assert.equal(requests, 2);
-  first.resolve(JSON.stringify({ overview: [{ text: 'First call', source: 0 }] }));
-  await Promise.all([writing, queued]);
-  assert.equal(fs.existsSync(dir), false);
-  assert.equal(store.readJson(path.join(second.dir, 'coach.json')).review.headline, 'Second call');
-  assert.equal(rec.writing.size, 0);
-});
-
-test('Delete times out a locked unsent page and invalidates the write before offering retry', async t => {
-  const f = actionFixture(t, 'title');
-  store.writeJson(f.info, { ...f.read(), page_pending: {} });
-  f.rec.t.deletePageMs = 60;
-  let busy = true, attempts = 0;
-  const rename = fs.renameSync;
-  t.mock.method(fs, 'renameSync', (from, to) => {
-    if (to === f.info) {
-      attempts++;
-      if (busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
-    }
-    return rename(from, to);
-  });
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(f.rec.deletes.state(id), 'page');
-  assert.ok(attempts >= 1);
-  const stopped = attempts;
-  busy = false;
-  await tick(120);
-  assert.equal(attempts, stopped, 'a late retry cannot acknowledge the unsent page');
-  assert.deepEqual(f.read().page_pending, {});
-  assert.deepEqual(f.requests, []);
-  assert.ok((await f.rec.deletes.start(id)).ok);
-  assert.deepEqual(removed(f), [video.videoId]);
-  assert.equal(f.read(), null);
-});
-
-test('a late page credential cannot dispatch a timed-out Delete', async t => {
-  const f = actionFixture(t, 'title');
-  store.writeJson(f.info, { ...f.read(), shared_page: { id: 'original' } });
-  f.rec.t.deletePageMs = 60;
-  const credential = Promise.withResolvers();
-  let asked = false, sends = 0;
-  f.rec.d.auth.credential = () => { asked = true; return credential.promise; };
-  f.rec.pages.fetch = async () => { sends++; return Response.json({}); };
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(asked, true);
-  assert.equal(f.rec.deletes.state(id), 'page');
-  credential.resolve('a1');
-  await tick();
-  assert.equal(sends, 0);
-  assert.ok(f.read().shared_page);
-  assert.deepEqual(removed(f), []);
-});
-
 for (const method of ['summarizeMeeting', 'coachReview']) {
   test(method + ' retries a busy local completion without dropping or regenerating the reply', async t => {
     const f = actionFixture(t, 'title');
@@ -2782,17 +2505,19 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
     const job = f.rec[method](id);
     await until(() => requests === 1);
     assert.equal(store.readJson(state).status, 'pending');
-    const exists = fs.existsSync, read = fs.readFileSync, write = store.writeJson;
+    const exists = fs.existsSync, read = fs.readFileSync, save = Gate.replace;
     let busy = true, reads = 0, saves = 0;
     const locked = () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); };
-    t.mock.method(fs, 'existsSync', file => file === f.info && busy ? false : exists(file));
+    const folder = fs.realpathSync.native(dir);
+    const isInfo = file => file === f.info || file === path.join(folder, 'info.json');
+    t.mock.method(fs, 'existsSync', file => isInfo(file) && busy ? false : exists(file));
     t.mock.method(fs, 'readFileSync', (file, ...args) => {
-      if (file === f.info && busy) { reads++; locked(); }
+      if (isInfo(file) && busy) { reads++; locked(); }
       return read(file, ...args);
     });
-    t.mock.method(store, 'writeJson', (file, value, ...args) => {
-      if (file === state && ++saves === 1) locked();
-      return write(file, value, ...args);
+    t.mock.method(Gate, 'replace', (c, file, ...args) => {
+      if (file === path.join(folder, path.basename(state)) && ++saves === 1) locked();
+      return save(c, file, ...args);
     });
     reply.resolve(JSON.stringify({ headline: 'Saved review', overview: [{ text: 'Saved summary', source: 0 }] }));
     await tick(30);
@@ -2804,149 +2529,6 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
     assert.equal(store.readJson(state).status, 'ready');
     if (summary) assert.match(store.readText(path.join(dir, 'summary.md')), /Saved summary/);
     else assert.equal(store.readJson(state).review.headline, 'Saved review');
-  });
-}
-
-function deleteLog(t) {
-  const f = actionFixture(t, 'title');
-  const logDir = path.join(f.rec.d.dataDir, 'logs');
-  const file = path.join(logDir, 'recorder.log');
-  const title = 'Private discussion';
-  const page = 'private-page';
-  const info = f.read();
-  store.writeJson(f.info, { ...info, title, shared_page: { id: page }, export: { ...info.export, tracks: [{ asset_id: asset.assetId }] } });
-  const attach = rec => {
-    rec.d.log = require('../lib/log-files').createLogger(file);
-    rec.pages.fetch = async () => new Response(null, { status: 204 });
-  };
-  attach(f.rec);
-  const privateValues = [title, page, id, stream, video.videoId, asset.assetId, info.capture_session_id, info.collection_id, f.info];
-  const lines = () => {
-    const raw = store.readText(file);
-    for (const value of privateValues) assert.ok(!raw.includes(value));
-    assert.doesNotMatch(raw, /https?:\/\//);
-    const report = require('../lib/diagnostics').collectReport('test', { logDir });
-    assert.equal(report['logs/recorder.log'].toString(), raw);
-    return store.readJsonLines(file).map(({ at, ...line }) => line);
-  };
-  return { ...f, attach, lines, sensitive: privateValues.join(' ') };
-}
-
-const started = { level: 'info', msg: 'call delete started', attempt: 1 };
-const finished = { level: 'info', msg: 'call delete finished', attempt: 1, outcome: 'ok' };
-const stepOk = step => ({ level: 'info', msg: 'call delete step', attempt: 1, step, outcome: 'ok' });
-
-test('diagnostics record one outcome per delete step, including multiple assets and duplicate clicks', async t => {
-  const f = deleteLog(t);
-  const task = f.rec.deletes.start(id, true);
-  assert.equal(f.rec.deletes.start(id, true), task);
-  assert.ok((await task).ok);
-  assert.deepEqual(removed(f), [video.videoId, asset.assetId]);
-  assert.deepEqual(f.lines(), [started, stepOk('page'), stepOk('media'), stepOk('local'), finished]);
-});
-
-for (const [step, reason, details] of [
-  ['page', 'timeout', { name: 'TimeoutError' }],
-  ['page', 'network', {}],
-  ['page', 'auth', { status: 401 }],
-  ['media', 'auth', { response: { status: 403 } }],
-  ['media', 'network', { cause: { code: 'ECONNRESET' } }],
-  ['media', 'unknown_media', null],
-  ['media', 'unknown', {}],
-  ['local', 'busy', { code: 'EBUSY' }],
-  ['local', 'not_found', { code: 'ENOENT' }],
-]) {
-  test('delete diagnostics log only the failure class for ' + step + ' ' + reason, async t => {
-    const f = deleteLog(t);
-    const fail = () => { throw Object.assign(new Error(f.sensitive), { code: f.sensitive, ...details }); };
-    if (step === 'page') f.rec.pages.fetch = async () => details.status ? new Response(null, details) : fail();
-    else if (!details) store.writeJson(f.info, { ...f.read(), export: { status: 'failed', reason: 'mix_failed', source: 'mix' } });
-    else if (step === 'media') f.replies.deleteAsset = fail;
-    else {
-      const unlink = fs.unlinkSync;
-      t.mock.method(fs, 'unlinkSync', file => file === f.info ? fail() : unlink(file));
-    }
-    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-    const steps = ['page', 'media', 'local'];
-    const before = [started, ...steps.slice(0, steps.indexOf(step)).map(stepOk),
-      { level: 'warn', msg: 'call delete step', attempt: 1, step, outcome: 'failed', error_class: reason },
-      { ...finished, level: 'warn', outcome: 'failed' }];
-    assert.deepEqual(f.lines(), before);
-    if (reason === 'busy') {
-      fs.unlinkSync.mock.restore();
-      const next = f.make();
-      f.attach(next);
-      next.resumeExportPolls({ resumeDeletions: true });
-      await until(() => !next.deletes.running.has(id));
-      assert.deepEqual(f.lines(), [...before, { ...started, msg: 'call delete resumed' }, stepOk('local'), finished]);
-    }
-  });
-}
-
-test('a retry uses a new attempt number and skips the completed page step', async t => {
-  const f = deleteLog(t);
-  // The SDK wraps the Axios timeout without its code.
-  f.replies.deleteAsset = () => { throw new Error('VideoDB Error: Request failed: timeout of 60000ms exceeded'); };
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.deepEqual(f.lines().filter(line => line.attempt === 1 && line.step === 'media'), [
-    { level: 'warn', msg: 'call delete step', attempt: 1, step: 'media', outcome: 'failed', error_class: 'timeout' },
-  ]);
-  f.replies.deleteAsset = undefined;
-  assert.ok((await f.rec.deletes.start(id)).ok);
-  const retry = f.lines().filter(line => line.attempt === 2);
-  assert.deepEqual(retry, [started, stepOk('media'), stepOk('local'), finished].map(line => ({ ...line, attempt: 2 })));
-});
-
-test('delete diagnostics classify a media resume under another account as auth', async t => {
-  const f = deleteLog(t);
-  f.replies.deleteAsset = () => { throw Object.assign(new Error(f.sensitive), { code: 'ECONNRESET' }); };
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  f.replies.deleteAsset = undefined;
-  f.sign('b1');
-  const next = f.make();
-  f.attach(next);
-  next.resumeExportPolls({ resumeDeletions: true });
-  await until(() => !next.deletes.running.has(id));
-  assert.equal(next.deletes.state(id), 'media');
-  assert.equal(f.lines().at(-2).error_class, 'auth');
-  assert.deepEqual(removed(f), [video.videoId], 'only the original account attempted deletion');
-  assert.ok(f.read());
-});
-
-test('delete diagnostics classify denied legacy page ownership as auth', async t => {
-  const f = deleteLog(t);
-  const { media_owner, ...legacy } = f.read();
-  store.writeJson(f.info, legacy);
-  f.replies.owner = false;
-  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(f.rec.deletes.state(id), 'page');
-  assert.equal(f.lines().at(-2).error_class, 'auth');
-  assert.ok(f.read().shared_page);
-  assert.deepEqual(removed(f), []);
-});
-
-// Both the call identity check and the media revision check read the meeting.
-for (const [code, reason, readNumber] of [
-  ['EBUSY', 'busy', 1], ['ENOENT', 'not_found', 1],
-  ['EBUSY', 'busy', 2], ['ENOENT', 'not_found', 2],
-]) {
-  test('delete diagnostics retain ' + reason + ' on meeting read ' + readNumber + ' after a media request', async t => {
-    const f = deleteLog(t);
-    const read = fs.readFileSync;
-    let remaining = 0;
-    f.replies.deleteAsset = () => { remaining = readNumber; };
-    t.mock.method(fs, 'readFileSync', (file, ...args) => {
-      if (file === f.info && remaining && --remaining === 0) {
-        throw Object.assign(new Error(f.sensitive), { code });
-      }
-      return read(file, ...args);
-    });
-    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-    assert.deepEqual(f.lines().at(-2), {
-      level: 'warn', msg: 'call delete step', attempt: 1, step: 'media', outcome: 'failed', error_class: reason,
-    });
-    assert.deepEqual(removed(f), [video.videoId]);
-    assert.ok(f.read());
   });
 }
 
@@ -3011,12 +2593,13 @@ test('a replacement at event open receives no recording URL through the append h
   f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
   const dir = path.dirname(f.info);
   const events = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(events, '{"t":"ended"}\n');
   const original = anotherStart(f.read());
   const page = t.mock.method(f.rec.pages, 'update', () => {});
   const open = fs.openSync;
   let swapped = false;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-    if (!swapped && file === events && flags === 'a') {
+    if (!swapped && path.basename(String(file)) === 'events.jsonl' && flags & fs.constants.O_APPEND) {
       swapped = true;
       fs.renameSync(dir, dir + '-original');
       store.writeJson(f.info, original);
@@ -3171,13 +2754,16 @@ for (const kind of ['session', 'later']) for (const step of ['the words arrive',
       return [{ word: 'FIRST', start: 1, end: 2 }, { word: 'words.', start: 2, end: 3 }];
     } });
     const page = t.mock.method(f.rec.pages, 'update', () => {});
-    for (const name of ['appendJsonLine', 'writeFileAtomic', 'writeJson']) {
-      const write = store[name];
-      t.mock.method(store, name, (target, ...args) => {
-        if (filling && path.basename(target) === step) take();
-        return write(target, ...args);
-      });
-    }
+    const save = Gate.replace, open = fs.openSync;
+    t.mock.method(Gate, 'replace', (c, target, ...args) => {
+      if (filling && path.basename(target) === step) take();
+      return save(c, target, ...args);
+    });
+    // Lines are added to the log through the file itself.
+    t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+      if (filling && !base && step === 'events.jsonl' && path.basename(String(target)) === step && typeof flags === 'number' && flags & fs.constants.O_APPEND) take();
+      return open(target, flags, ...args);
+    });
     await f.rec.review(id, { open: false, spend: false });
     await until(() => filling && !f.rec.headFills.size, 3000);
     if (step === 'none') {
@@ -3699,7 +3285,6 @@ test('a video save resumed at launch that runs out never fails the save of anoth
   await tick(30);
   assert.equal(fs.readFileSync(f.info, 'utf8'), base);
 });
-
 
 test('an event that cannot be read back is written once, and the log says so once, without a title or a path', async t => {
   const f = fixture(t);

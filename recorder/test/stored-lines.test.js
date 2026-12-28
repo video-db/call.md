@@ -16,7 +16,7 @@ const { saidWhileMuted } = require('../lib/transcript');
 const { buildReview, loadMeeting } = require('../lib/review');
 const { summarySources } = require('../lib/summary-ai');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { holdLog, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 const { FakeTranscripts } = require('./fake-transcripts');
 
 // The app's waits after Stop don't keep a program open. A test that waits only for one of them would end the whole file.
@@ -637,6 +637,7 @@ test('after Stop, a try without internet is no try, and is logged once', async (
 
 /** Another program holds a file of the call: every use of it that uses(name, how) names fails, until let() is called. */
 function hold(t, c, uses) {
+  const folders = [c.m.dir, fs.realpathSync(c.m.dir)]; // two paths where the temp folder is a link, as on a Mac
   let held = true;
   const tries = [];
   const wrap = (method, fileOf, how) => {
@@ -644,7 +645,7 @@ function hold(t, c, uses) {
     t.mock.method(fs, method, function (...args) {
       const file = String(fileOf(args));
       const name = path.basename(file);
-      if (held && path.dirname(file) === c.m.dir && uses(name, typeof how === 'function' ? how(args) : how)) {
+      if (held && folders.includes(path.dirname(file)) && uses(name, typeof how === 'function' ? how(args) : how)) {
         tries.push(name);
         throw Object.assign(new Error(`EBUSY: resource busy or locked, '${name}'`), { code: 'EBUSY' });
       }
@@ -652,7 +653,7 @@ function hold(t, c, uses) {
     });
   };
   wrap('readFileSync', (args) => args[0], 'read');
-  wrap('openSync', (args) => args[0], (args) => (args[1] === 'a' ? 'append' : 'open'));
+  wrap('openSync', (args) => args[0], (args) => (typeof args[1] === 'number' && args[1] & fs.constants.O_APPEND ? 'append' : 'open'));
   wrap('renameSync', (args) => args[1], 'replace');
   return { tries, let: () => { held = false; } };
 }
@@ -701,10 +702,10 @@ test('after Stop, the file is held after the first of two missing lines was writ
   c.server.say('me', 'Nor this one.');
   await c.rec.stop('user');
   const reading = c.rec.storedReads.get(c.m.id);
-  const held = hold(t, c, (name, how) => name === 'events.jsonl' && how === 'append' && c.texts().includes('Nobody sent this one.'));
-  await until(() => held.tries.length > 3, 10_000, 'the looks');
+  const held = holdLog(t, () => c.m.dir, { cut: 'line' });
+  await until(() => held.mock.callCount() > 3, 10_000, 'the looks');
   assert.deepEqual(c.texts(), ['Hello there.', 'Nobody sent this one.'], 'held in the middle');
-  held.let();
+  held.mock.restore();
   assert.equal(await reading, 2);
   assert.deepEqual(c.texts(), ['Hello there.', 'Nobody sent this one.', 'Nor this one.']);
   for (const x of c.texts()) assert.equal(count(c.transcript(), x), 1, `${x} in transcript.md`);
@@ -816,6 +817,49 @@ test('after Stop, Quit ends the wait for a held file, and the next launch reads 
   assert.equal(c.logged(/could not be read|ended early/).length, 0);
   c.rec.quitting = false;
   assert.equal(await c.rec.readStoredLines(c.m.id, { last: true }), 1);
+});
+
+const share = (c) => [...fs.readFileSync(path.join(c.m.dir, 'metrics.md'), 'utf8').matchAll(/^- \*\*(?:You|Them):\*\* (\d+)%/gm)].map((found) => Number(found[1]));
+
+test('after Stop, metrics.md counts the lines that came late, with the same talk share as the page', async (t) => {
+  const c = await call(t);
+  c.server.say('them', 'Good morning to you.');
+  await until(() => c.texts().length === 1, 10_000, 'the live line');
+  c.server.gone('me');
+  c.server.say('me', 'Nobody sent this one.');
+  await c.rec.stop('user');
+  await until(() => c.info().stored_lines.status === 'read', 10_000, 'the stored lines');
+  assert.ok(c.transcript().includes('Nobody sent this one.'));
+  const { talkRatio } = buildReview(loadMeeting(c.m.dir, c.info())).metrics;
+  assert.ok(talkRatio.me > 0);
+  assert.deepEqual(share(c), [talkRatio.me, talkRatio.them].map((part) => Math.round(part * 100)));
+});
+
+test('after Stop, Quit between the two sides: transcript.md and metrics.md have the first side at once', async (t) => {
+  const c = await call(t);
+  c.server.say('them', 'Good morning to you.');
+  await until(() => c.texts().length === 1, 10_000, 'the live line');
+  c.server.gone('me');
+  c.server.say('me', 'Nobody sent this one.');
+  const read = c.state.getTranscriptOn;
+  let second;
+  c.state.getTranscriptOn = async (id, config) => {
+    if (id === 'rts-sys' && !second) await new Promise((resolve) => { second = resolve; });
+    return read(id, config);
+  };
+  await c.rec.stop('user');
+  const reading = c.rec.storedReads.get(c.m.id);
+  await until(() => second, 10_000, 'the question for the second side');
+  c.rec.quitting = true;
+  second();
+  await reading;
+  assert.equal(c.info().stored_lines.status, 'pending');
+  assert.ok(c.transcript().includes('Nobody sent this one.'));
+  assert.ok(share(c)[0] > 0);
+  c.rec.quitting = false;
+  c.state.getTranscriptOn = read;
+  await c.rec.readStoredLines(c.m.id, { last: true });
+  assert.equal(count(c.transcript(), 'Nobody sent this one.'), 1);
 });
 
 /** A finished call whose first live line comes 20 s after its start, with a recording that has words before it. */

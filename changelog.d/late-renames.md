@@ -1,0 +1,1 @@
+- Renamed calls keep their new titles while recording stops or a page updates

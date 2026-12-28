@@ -1138,3 +1138,35 @@ test('a list that was on its way when the file closed does not hold up the next 
     await d.shutdown();
   }
 });
+
+test('how many files of a call VideoDB didn\'t get: asked of the process at hand or of one started for it, and "can\'t say" is never none', async () => {
+  const senders = [], asked = [];
+  const { d, seen } = setup({ open: async options => {
+    asked.push(options);
+    const client = new FakeCaptureClient({ sessionToken: 'st' });
+    await client.ensureInitialized();
+    senders.push(client);
+    return client;
+  } });
+  assert.equal(await d.undelivered('cap-1'), 0);
+  await until(() => senders[0].calls.some(([what]) => what === 'shutdown'), 1000, 'the process started for it to end');
+  assert.deepEqual(asked, [{ ask: true }]);
+  const file = (stage, more) => ({ recordingId: `rec-${stage}`, sessionId: 'cap-1', stage, durationSeconds: 60, ...more });
+  FakeCaptureClient.files = [file('complete'), file('failed', { durationSeconds: null }), file('awaiting_token', { sessionId: 'cap-2' })];
+  assert.equal(await d.undelivered('cap-1'), 0, 'delivered, never a file, and of another call');
+  FakeCaptureClient.files.push(file('failed'), file('uploading'));
+  assert.equal(await d.undelivered('cap-1'), 2);
+  for (const fails of ['empty', true]) {
+    FakeCaptureClient.listFails = fails;
+    assert.equal(await d.undelivered('cap-1'), null);
+  }
+  FakeCaptureClient.listFails = false;
+  FakeCaptureClient.local = false;
+  assert.equal(await d.undelivered('cap-1'), 0, 'a capture program that writes no files');
+  assert.deepEqual([seen.failed, seen.ready], [[], []], 'nobody hears of it');
+  await d.shutdown();
+  assert.equal(await d.undelivered('cap-1'), null);
+  const none = setup({ open: async () => null });
+  assert.equal(await none.d.undelivered('cap-1'), null, 'a recording has the capture program, or nobody is signed in');
+  await none.d.shutdown();
+});

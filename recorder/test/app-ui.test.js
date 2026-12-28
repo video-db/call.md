@@ -98,7 +98,7 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
   assert.equal(UI.listStatus({ state: 'ready' }).text, '', 'a ready call needs no pill');
-  assert.equal(UI.listStatus({ state: 'ready', deletion: 'media' }).tip, 'Page removed. Still in VideoDB');
+  assert.equal(UI.listStatus({ state: 'ready', deletion: 'media', deletes: { page: true, video: true } }).tip, 'Page taken down. Video may still be in VideoDB');
 });
 
 test('player embeds require an allowed HTTPS host, embed path and a video id', () => {
@@ -251,6 +251,7 @@ test('partial recording warning without a reason stays generic, complete recordi
 test('summary status preserves authored markdown, while pending and failed remain honest', () => {
   assert.equal(Summary.summaryState({ summaryData: { status: 'pending' } }).kind, 'pending');
   assert.equal(Summary.summaryState({ summaryData: { status: 'failed' } }).kind, 'failed');
+  assert.equal(Summary.summaryState({ readOnly: true }).message, 'No written summary for this call.', 'a call that couldn’t be deleted has no Ask');
   assert.equal(Summary.summaryState({ summaryData: { status: 'skipped', reason: 'disabled' } }).message, 'Automatic summaries were off for this call.');
   assert.equal(Summary.summaryState({ summary: 'My own notes', summaryData: { status: 'skipped', reason: 'existing' } }).markdown, 'My own notes');
   const summary = { overview: [{ text: 'A decision', at: 4, quote: 'Let’s do it.' }] };
@@ -695,6 +696,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     addEventListener: () => {},
     getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
     CallFormat: require('../ui/call-format'),
+    CallmdDeleteWords: require('../ui/delete-words'),
     CallmdInvitees: require('../lib/invitees'),
     CallmdCalendar: require('../ui/coming-up-rules'),
     CallPage: { summary: Summary, transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: Rail },
@@ -929,7 +931,7 @@ test('Calls menus omit Delete in every state and only offer an existing page lin
   assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
   assert.deepEqual(menu('failed'), [rename]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
-  for (const deletion of ['deleting', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [rename]);
+  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local', 'unsure']) assert.deepEqual(menu('ready', { deletion }), [['Rename', '', true]]);
 });
 
 test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
@@ -957,9 +959,9 @@ test('inline title editing survives progress, refuses blank input, cancels on Es
   assert.equal(app.doc.querySelector('.settled .status-slot').getAttribute('aria-hidden'), 'true');
 });
 
-test('Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
+test('switched off, Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0];
+  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0].replace('true', 'false');
   const action = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
   const watch = main.match(/^function watchMeetingsNetwork\(\)\s*\{[^]*?^\}/m)[0];
   const calls = [];
@@ -997,11 +999,49 @@ test('When enabled, Delete requires confirmation once, Cancel does nothing and a
   assert.deepEqual(sent, []);
   await remove();
   await app.doc.querySelector('.delete-call .danger').click();
-  app.pushState({ deleteEnabled: true, calls: [{ ...call, deletion: 'page' }] });
+  app.pushState({ deleteEnabled: true, calls: [{ ...call, deletion: 'untouched' }] });
   assert.equal(app.doc.querySelector('.status-slot').dataset.tip, 'Nothing deleted yet');
   await remove();
   assert.equal(app.doc.querySelector('.delete-call'), null);
   assert.deepEqual(sent, [true, false].map(confirmed => ({ type: 'delete-call', id: 'f', confirmed })));
+});
+
+test('Delete tells why it was refused, and says nothing when it goes on', async () => {
+  const call = { id: 'f', state: 'ready', title: 'Sync' };
+  const { FAILED } = require('../ui/delete-words');
+  for (const [respond, expected] of [
+    [() => ({ ok: false, reason: 'busy', message: 'Private error' }), 'This call is still busy. Try Delete again when it’s ready.'],
+    [() => ({ ok: false, reason: 'unmatched' }), 'Couldn’t find this call’s recording in VideoDB. Nothing was deleted.'],
+    [() => ({ ok: false, reason: 'unexpected', message: 'Private error' }), FAILED],
+    [() => undefined, FAILED],
+    [() => { throw new Error('Unavailable'); }, FAILED],
+    [() => ({ ok: false, accepted: true }), null],
+    [() => ({ ok: false, pending: true }), null],
+  ]) {
+    const app = mountListApp({ deleteEnabled: true, platform: 'darwin', calls: [call] }, respond);
+    await new Promise(resolve => setImmediate(resolve));
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu .danger').click();
+    await app.doc.querySelector('.delete-call .danger').click();
+    const notice = app.byId.get('notice');
+    assert.equal(notice.hidden, expected === null);
+    if (expected) assert.equal(notice.textContent, expected);
+  }
+});
+
+test('Delete disables Rename and dismisses an existing title draft through failure', async () => {
+  const call = { id: 'p', state: 'ready', title: 'Sync' };
+  const app = mountListApp({ calls: [call] });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu button').click();
+  assert.ok(app.doc.querySelector('.rename-call'));
+  for (const deletion of ['deleting', 'untouched', 'page', 'media', 'local', 'unsure']) {
+    app.pushState({ calls: [{ ...call, deletion }] });
+    assert.equal(app.doc.querySelector('.rename-call'), null);
+    await app.doc.querySelector('.row-more').click();
+    assert.equal(app.doc.querySelector('.row-menu button').disabled, true);
+  }
 });
 
 test('a deleted row starts collapsing even when the other calls stay unchanged', async () => {
@@ -1427,6 +1467,8 @@ test('a held deletion row shows Deleting without actions while other rows remain
   assert.equal(first.getAttribute('aria-disabled'), 'true');
   assert.equal(first.querySelector('.row-more').disabled, true);
   assert.deepEqual(UI.callMenuItems(held), []);
+  const again = deletion => UI.callMenuItems({ ...other, deletion }, true).filter(item => item.label === 'Delete').map(item => [item.hint, item.disabled]);
+  assert.deepEqual([again('page'), again('unsure')], [[['Try again', false]], [['', true]]], 'nobody goes on with a Delete whose journal is damaged');
   assert.equal(second.querySelector('.row-more').disabled, false);
   await second.querySelector('.row-more').click();
   assert.ok(app.doc.querySelector('.row-menu'));

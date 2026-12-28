@@ -21,7 +21,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const MIX = require('../lib/mix');
 const { loadSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, fakeSdk, FakeCaptureClient, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -76,6 +76,7 @@ function setup({ sdkOverrides, timing, dataDir: reuse } = {}) {
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker);
+  atLaunch(rec);
   return { rec, dataDir, state, conn, logs, notes };
 }
 

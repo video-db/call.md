@@ -6,9 +6,12 @@ const path = require('path');
 const { shownPercent, shownEndsAt } = require('./progress-display');
 const P = require('./paths');
 const { hasPage } = require('./pages');
+const { whatIs } = require('./delete-media');
 const store = require('./store');
 const R = require('./review');
 const speakers = require('./speakers');
+const Info = require('./meeting-info');
+const { fingerprint } = require('./meeting-lock');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
 
@@ -46,12 +49,14 @@ async function readLinesAsync(file) {
   for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* a half-written last line */ } }
   return out;
 }
+const folderProof = dir => { try { return fingerprint(P.userPath(dir)); } catch { return null; } };
 async function callRow(dataDir, id) {
   const dir = callDir(dataDir, id);
   if (!dir) return null;
   const infoFile = path.join(dir, 'info.json');
   const eventsFile = path.join(dir, 'events.jsonl');
-  const key = `${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
+  const proof = folderProof(dir); // before the call is read: another one that takes its place has another
+  const key = `${proof}|${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
   const cached = rowCache.get(dir);
   if (cached && cached.key === key) return cached;
   const info = await readJsonAsync(infoFile);
@@ -60,14 +65,13 @@ async function callRow(dataDir, id) {
     const exp = info.export || {};
     const startedAt = Date.parse(info.started_at);
     const ms = Date.parse(info.ended_at) - startedAt;
-    const named = speakers.view(speakers.fromEvents(await readLinesAsync(eventsFile))).map(p => p.label);
     row = {
       ...(hasPage(info) && { hasPage: true }),
       id, title: typeof info.title === 'string' ? info.title : 'Meeting',
       startedAt: Number.isFinite(startedAt) ? startedAt : null,
       durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : Number.isFinite(ms) && ms >= 0 ? ms / 1000 : null,
       state: exp.status === 'ready' ? 'ready' : exp.status === 'failed' ? 'failed' : exp.status === 'pending' || info.status === 'processing' ? 'processing' : 'none',
-      people: [...new Set([...named, ...(Array.isArray(info.attendees) ? info.attendees : []).map(a => typeof a === 'string' ? a : a && (a.name || a.email)).filter(Boolean)])],
+      people: speakers.everybody(info, await readLinesAsync(eventsFile)),
       app: info.screen && info.screen.app || null,
       // The number beside Processing, already decided (lib/progress-display.js): null unless this run is sending it.
       percent: exp.status === 'pending' ? shownPercent(exp.delivery, { saved: true }) : null,
@@ -79,11 +83,12 @@ async function callRow(dataDir, id) {
     shared_page: info.shared_page, page_pending: info.page_pending, page_creation: info.page_creation, page_removed: info.page_removed,
   };
   const sessionId = info?.export?.status === 'pending' && info.export.stage === 'delivering' ? info.capture_session_id : null;
-  const entry = { key, row, page, sessionId };
+  const entry = { key, row, page, sessionId, proof, deletes: row && whatIs(info) };
   rowCache.set(dir, entry);
   return entry;
 }
-async function listCalls(dataDir, pages, delivery) {
+/** proofs: each row also says which folder it was read from and what a Delete removes, for one that is clicked in it. */
+async function listCalls(dataDir, pages, delivery, { proofs = false } = {}) {
   const ids = P.listMeetingIds(dataDir);
   const rows = [];
   for (const id of ids) {
@@ -93,7 +98,7 @@ async function listCalls(dataDir, pages, delivery) {
     const held = entry.page && pages?.held(id, entry.page);
     const pageOffer = held && pages.copyOffer(id, entry.page);
     const job = entry.sessionId && delivery?.job(entry.sessionId);
-    const row = job ? { ...entry.row, percent: shownPercent(job) } : entry.row;
+    const row = { ...entry.row, ...(job && { percent: shownPercent(job) }), ...(proofs && entry.proof && { deleteProof: entry.proof, deletes: entry.deletes }) };
     rows.push(pageOffer ? { ...row, unresolvedPage: true, pageOffer } : row);
   }
   const live = new Set(ids.map(id => P.meetingDir(dataDir, id)));
@@ -108,25 +113,35 @@ async function listCalls(dataDir, pages, delivery) {
 const ACTIONS_JSON = 'actions.json';
 const actionItemsOf = (summaryData) => (summaryData && summaryData.status === 'ready' && summaryData.summary && Array.isArray(summaryData.summary.actionItems) ? summaryData.summary.actionItems : [])
   .map((row) => row && row.text).filter((t) => typeof t === 'string' && t);
+const tickedIn = (saved, items) => (saved && Array.isArray(saved.done) ? [...new Set(saved.done.filter((t) => items.includes(t)))] : []);
 /** The items ticked, or READ_BUSY while another program holds the file: never taken for "none ticked". */
 function ticked(dir, items, { tries } = {}) {
   const saved = store.readJsonHeld(path.join(dir, ACTIONS_JSON), { tries });
   if (saved === store.READ_BUSY) return saved;
-  return saved && Array.isArray(saved.done) ? [...new Set(saved.done.filter((t) => items.includes(t)))] : [];
+  return tickedIn(saved, items);
 }
-/** A tick box clicked on the call's page: the item, as its words, is ticked (done true) or not. */
-function setTick(dataDir, id, item, done) {
+const TICK_WAIT_MS = 5000; // the tick shows at once, and goes away again when it couldn't be saved by then
+/**
+ * A tick box clicked on the call's page: the item, as its words, is ticked (done true) or not.
+ * run: the call's queue (call-writes.js), so a tick waits for what is being written into the call.
+ */
+async function setTick(dataDir, id, item, done, run) {
   const dir = callDir(dataDir, id);
   if (!dir || typeof item !== 'string' || typeof done !== 'boolean') return { ok: false };
-  const summary = store.readJsonHeld(path.join(dir, 'summary.json'));
-  if (summary === store.READ_BUSY) return { ok: false };
+  const info = store.readJsonHeld(path.join(dir, 'info.json'));
+  if (!info || info === store.READ_BUSY) return { ok: false };
+  try {
+    return await run('tick', { id, ...Info.caller(info), item, done }, { waitMs: TICK_WAIT_MS, fromNow: true }) || { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+/** What to save for that click, from what the two files say under the call's lock, so two quick clicks both count. */
+function ticksWith(summary, saved, item, done) {
   const items = actionItemsOf(summary);
   if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
-  const saved = ticked(dir, items);
-  if (saved === store.READ_BUSY) return { ok: false }; // nothing is written: the other ticks would be lost
-  const kept = saved.filter((t) => t !== item);
-  store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept });
-  return { ok: true };
+  const kept = tickedIn(saved, items).filter((t) => t !== item);
+  return { ok: true, ticks: { done: done ? [...kept, item] : kept } };
 }
 
 function callDetail(dataDir, id, options = {}, delivery) {
@@ -191,4 +206,4 @@ function seekTime(at, duration) {
 
 const { playerLink } = R; // Copy link and Open recording check a link as the browser call page's Copy link does
 
-module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, setTick };
+module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, setTick, ticksWith, ACTIONS_JSON };

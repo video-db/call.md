@@ -338,6 +338,24 @@ test('A live call that is being deleted gets no new folder', async t => {
   assert.deepEqual(P.listMeetingIds(a.dataDir), []);
 });
 
+test('A call whose log has a repaired line moves: the new log has every line, and nothing of the repair', async t => {
+  const a = app();
+  t.after(() => a.rec.shutdown());
+  const m = await recording(a);
+  const full = holdLog(t, () => m.dir, { code: 'ENOSPC', cut: 20 });
+  await say(m, 'me', 'Repaired.', 1);
+  full.mock.restore();
+  await until(() => !m.unwritten.length, 2000, 'the line to be written');
+  assert.match(fs.readFileSync(path.join(m.dir, LOG), 'utf8'), /^\{"repair":/m);
+  takeOver(m);
+  await say(m, 'them', 'After it was taken.', 6);
+  await until(() => a.moves().length === 1 && !m.unwritten.length, 2000, 'the call to move');
+  const moved = fs.readFileSync(path.join(m.dir, LOG), 'utf8');
+  assert.doesNotMatch(moved, /"repair"/);
+  assert.deepEqual(moved.split('\n').filter(Boolean).map(line => JSON.parse(line).text).filter(Boolean), ['Repaired.', 'After it was taken.']);
+  assert.equal(events(m.dir).unsure, undefined);
+});
+
 test('A new folder that can\'t be made yet costs no line: the call moves once it can', async t => {
   const a = app();
   t.after(() => a.rec.shutdown());

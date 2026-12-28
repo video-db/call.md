@@ -6,6 +6,7 @@ const fs = require('fs');
 const { randomUUID } = require('node:crypto');
 const path = require('path');
 const P = require('./paths');
+const { readLog } = require('./log-lines');
 const { userPath } = P;
 
 const FILE_MODE = 0o600;
@@ -433,28 +434,17 @@ function appendJsonLine(file, value, options) {
 
 /** Parse a JSONL file, skipping blank or half-written lines. */
 function readJsonLines(file, { strict = false } = {}) {
-  let text;
   try {
-    text = fs.readFileSync(userPath(file), 'utf8');
+    const text = fs.readFileSync(userPath(file), 'utf8');
+    return readLog(text, () => fs.readFileSync(userPath(file)));
   } catch (error) {
     if (strict && error.code !== 'ENOENT') throw error;
     return [];
   }
-  return parseJsonLines(text);
 }
 
-function parseJsonLines(text) {
-  const out = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      // a half-written last line is expected while recording
-    }
-  }
-  return out;
-}
+/** A half-written last line is expected while recording; what an unreadable one means for a call's log: log-lines.js. */
+const parseJsonLines = (text) => readLog(text);
 
 module.exports = {
   FILE_MODE,

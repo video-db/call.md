@@ -20,8 +20,9 @@ const T = require('./transcript');
 const store = require('./store');
 const { stat, identify, absent, missingFor } = require('./file-id');
 const { fail } = require('./meeting-lock');
+const { endOf, repair } = require('./log-lines');
 
-const { O_APPEND, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW = 0 } = fs.constants;
+const { O_APPEND, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW = 0 } = fs.constants;
 const MODE = 0o600;
 
 class CallLog {
@@ -50,15 +51,15 @@ class CallLog {
 
   /**
    * A write of these lines broke off, or the thread ended in it. What is so is read from the file alone, as nobody can say
-   * where that write began. Answers how many of the lines are in it (they count as written), and whether it ends without a
-   * newline, so with a piece of a line, or a line that lacks only that. Null while the file isn't there: it can come back,
-   * with a drive, or restore() makes it again.
+   * where that write began. Answers how many of the lines are in it (they count as written), and whether it ends with
+   * something else than a whole line: a piece, a mark (log-lines.js), or a line that lacks only its newline. Null while the
+   * file isn't there: it can come back, with a drive, or restore() makes it again.
    */
   catchUp(lines) {
     if (absent(this.file)) return null;
     const bytes = fs.readFileSync(this.file), there = bytes.toString('utf8').split('\n');
     let known = 0, written = 0;
-    for (const line of there) { // pieces of an earlier try can stand between them
+    for (const line of there) { // pieces of an earlier try and marks can stand between them
       if (!line) continue;
       if (line === this.lines[known]) known += 1;
       else if (line === lines[written]) written += 1;
@@ -66,7 +67,8 @@ class CallLog {
     // A file that lacks an earlier line stays shorter than it should be, so that restore() still sees it.
     const size = BigInt(bytes.length) + (known < this.lines.length ? 1n : 0n);
     this.took(lines.slice(0, written), size);
-    return { written, part: Boolean(there.at(-1)) };
+    const { pieces, open } = endOf(bytes);
+    return { written, part: pieces || open };
   }
 
   /** After Stop: whether the folder still holds this call, not finished. Throws while nobody can tell. */
@@ -131,7 +133,7 @@ class CallLog {
   /** The file, opened first and then checked: whatever comes into the folder's place after that doesn't get the line. */
   open() {
     let fd = null;
-    try { fd = fs.openSync(this.file, O_APPEND | O_WRONLY | O_NOFOLLOW); }
+    try { fd = fs.openSync(this.file, O_APPEND | O_RDWR | O_NOFOLLOW); }
     catch (error) { if (error.code !== 'ENOENT' || !absent(this.file)) throw error; }
     try {
       const sure = this.sure();
@@ -147,7 +149,8 @@ class CallLog {
   }
 
   /**
-   * Adds lines, in one write. afterPart: the last try may have left part of one, so these start on a line of their own.
+   * Adds lines, in one write. afterPart: the last try may have left part of one, so these start on a line of their own. Then,
+   * and in a log that has lost lines and can't be made again now, a mark goes before them (log-lines.js).
    * "ended" says that the log is whole, so it isn't added to one that has lost lines and can't be made again now.
    * When the write breaks off, the error says how many whole lines are in the file (written) and whether the
    * file ends with a piece of one (part); or doubt, when that can't be read now: then catchUp is asked before the next try.
@@ -167,7 +170,8 @@ class CallLog {
         this.append(lines.slice(0, end), { afterPart });
         throw Object.assign(new Error('The log has lost lines'), { code: 'EBUSY', written: end, part: false });
       }
-      const text = (afterPart ? '\n' : '') + lines.map((line) => line + '\n').join('');
+      const before = afterPart || this.short ? repair(fs.readFileSync(fd), lines[0], { before: this.lines.length, short: this.short }) : '';
+      const text = before + lines.map((line) => line + '\n').join('');
       try { fs.writeFileSync(fd, text); }
       catch (error) {
         let there = null;
@@ -213,12 +217,13 @@ function turn(log, { info, lines, afterPart = false, save, page, late, last, aga
       if (out.lost) fail();
       if (!log.unfinished(info)) return void (out.over = true);
     }
-    if (again && lines.length) Object.assign(out, log.catchUp(lines) ?? { part: true }, { again: false }); // no file: it can come back with a piece
+    const there = again && lines.length ? log.catchUp(lines) : null;
+    if (again && lines.length) Object.assign(out, there ? { ...there, again: false } : { part: true }); // no file: it can come back, with a piece or the lines
     const left = lines.slice(out.written);
     if (!left.length && !out.part) return; // a last line that lacks only its newline still gets it
     try { log.append(left, { afterPart: out.part }); }
     catch (error) {
-      out.again ||= Boolean(error.doubt);
+      out.again = error.part === undefined && Boolean(out.again || error.doubt);
       out.written += error.written ?? 0;
       out.part = error.part ?? out.part; // a full disk can leave part of a line: the next try starts a new one
       throw error;

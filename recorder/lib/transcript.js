@@ -380,12 +380,15 @@ function offSpans(events, side) {
  * A Stop whose last lines never reached the log has all its marks from call-marks.js. That is enough for the lines VideoDB
  * stored. For words from the recording (recorded) it stays a crash: what says where they belong can be among the lost lines.
  *
+ * A log in which something can't be read, or is missing, ends for this at the last whole line before that place, whatever
+ * comes later (log-lines.js: events.unsure).
+ *
  * Only for words that would be added. The call's length, its recording's clock and its muted stretches stay as they are.
  */
 function unsureFrom(events, { recorded = false } = {}) {
-  if (events.some((e) => e?.t === 'ended' && e.reason !== 'interrupted' && !(recorded && e.kept))) return Infinity;
+  if (events.unsure === undefined && events.some((e) => e?.t === 'ended' && e.reason !== 'interrupted' && !(recorded && e.kept))) return Infinity;
   const end = events.findIndex((e) => e?.t === 'ended');
-  const written = (end < 0 ? events.filter((e) => !e?.backfill && !e?.filled) : events.slice(0, end)).filter((e) => !e?.kept);
+  const written = (end < 0 ? events : events.slice(0, end)).slice(0, events.unsure).filter((e) => !e?.kept && (end >= 0 || (!e?.backfill && !e?.filled)));
   const last = written.at(-1)?.ts;
   if (!Number.isFinite(last)) return -Infinity;
   const ahead = written.reduce((least, e) => (e?.t === 'transcript' && !e.backfill && Number.isFinite(e.ts - e.end) ? Math.min(least, e.ts - e.end) : least), Infinity);
@@ -888,7 +891,7 @@ function inOneGo(steps) {
 const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begun after it
 
 /** Whether the call's recording may be more than one file, or its events may not be whole. */
-const restarted = (events) => events.some((e) => e && (
+const restarted = (events) => events.unsure !== undefined || events.some((e) => e && (
   (e.t === 'notice' && e.message === CAPTURE_DOWN_NOTICE) || // the capture ended by itself, and was started again
   e.t === 'unrecorded' || // a stretch of the call its file does not have
   (e.t === 'ended' && (e.reason === 'interrupted' || e.kept)))); // Call.md was cut off: the last events can be missing

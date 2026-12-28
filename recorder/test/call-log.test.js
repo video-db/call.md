@@ -10,7 +10,9 @@ const Gate = require('../lib/meeting-guard');
 const { folders, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha';
-const lines = call => call.text('events.jsonl').split('\n').filter(Boolean).map(x => JSON.parse(x).n);
+/** The log without the marks a repair leaves (log-lines.js). */
+const logged = call => call.text('events.jsonl').replace(/^\{"repair":.*\n/gm, '');
+const lines = call => logged(call).split('\n').filter(Boolean).map(x => JSON.parse(x).n);
 const add = (call, n, options) => call.log.append(JSON.stringify({ n }), options);
 
 test('A live event never makes the call folder', () => {
@@ -55,7 +57,7 @@ for (const verdict of [true, false]) {
       }
       add(call, 1);
       assert.equal(call.log.lost(), null);
-      assert.equal(call.text('events.jsonl'), before + '{"n":1}\n');
+      assert.equal(logged(call), before + '{"n":1}\n');
       fs.writeFileSync(call.file('events.jsonl'), before);
     };
     says({ ...info, capture_session_id: 'cap-of-another' }, 'EANOTHER');
@@ -103,7 +105,7 @@ test('Part of a line left by a full disk stays on a line of its own', () => {
   const call = record(A, { events: [] });
   fs.appendFileSync(call.file('events.jsonl'), '{"n":');
   add(call, 2, { afterPart: true });
-  assert.match(call.text('events.jsonl'), /\{"n":\n\{"n":2\}\n$/);
+  assert.match(logged(call), /\{"n":\n\{"n":2\}\n$/);
 });
 
 // ------------------------------------------------------- a lost claim or record
@@ -141,7 +143,7 @@ test('With claim and record both gone a line is still added, but no file is made
   fs.writeFileSync(call.file('events.jsonl'), '');
   add(call, 2); // no doubt costs a call its words
   assert.throws(() => call.log.put(call.file('transcript.md'), 'x'), { code: 'EBUSY' });
-  assert.deepEqual([fs.readdirSync(call.dir), call.text('events.jsonl')], [['events.jsonl'], '{"n":2}\n']);
+  assert.deepEqual([fs.readdirSync(call.dir), logged(call)], [['events.jsonl'], '{"n":2}\n']);
   for (const [file, text] of kept) fs.writeFileSync(file, text);
   add(call, 3);
   assert.deepEqual(lines(call).slice(-3), [1, 2, 3], 'what the file lost goes back once it is clear whose folder it is');
@@ -324,4 +326,28 @@ test('A write that breaks off anywhere, also right before a newline: every line 
     assert.ok(call.text('events.jsonl').endsWith('\n'));
     t.mock.restoreAll();
   }
+});
+
+test('A log that is away for two tries and comes back with a line that was written: it is there once', t => {
+  folders();
+  const call = record(A, { events: [] }), info = call.read(), { writeFileSync, readFileSync } = fs, file = call.file('events.jsonl');
+  let left = 1;
+  t.mock.method(fs, 'writeFileSync', (at, data, ...rest) => {
+    if (typeof at !== 'number' || !left) return writeFileSync(at, data, ...rest);
+    left = 0;
+    writeFileSync(at, data, ...rest);
+    throw Object.assign(new Error('no answer'), { code: 'EIO', syscall: 'write' });
+  });
+  t.mock.method(fs, 'readFileSync', (at, ...rest) => {
+    if (at === file && !left && fs.existsSync(file) && !fs.existsSync(file + '.seen')) {
+      writeFileSync(file + '.seen', '');
+      throw Object.assign(new Error('no answer'), { code: 'EIO', syscall: 'read' });
+    }
+    return readFileSync(at, ...rest);
+  });
+  call.read = () => info;
+  const held = ['info.json', Gate.RECORDING].map(call.file), away = names => names.forEach(name => fs.renameSync(name, name + '.away')), back = names => names.forEach(name => fs.renameSync(name + '.away', name));
+  const answers = turns(call, { between: { 1: () => away([...held, file]), 3: () => back([...held, file]) } });
+  assert.deepEqual(answers.map(([written, , again]) => [written, again]), [[0, true], [0, true], [0, true], [2, false]]);
+  assert.deepEqual(whole(call), waiting);
 });

@@ -19,6 +19,7 @@ const Claim = require('./recording-owner');
 const { addRow } = require('./meeting-index');
 const lock = require('./meeting-lock');
 const { readText, missingFor } = require('./file-id');
+const { readLog } = require('./log-lines');
 const P = require('./paths');
 const store = require('./store');
 const { CallLog, turn } = require('./call-log');
@@ -118,10 +119,7 @@ function jsonOf(c, name) {
 /** The log. text is null when it is missing: that is never the same as a call without events. */
 function logOf(c, info, more = []) {
   const text = textOf(c, EVENTS);
-  const events = [];
-  for (const line of (text ?? '').split('\n')) {
-    try { if (line.trim()) events.push(JSON.parse(line)); } catch { /* cut short by a crash */ }
-  }
+  const events = readLog(text ?? '', () => fs.readFileSync(path.join(c.dir, EVENTS)));
   events.push(...more);
   const startedAt = Date.parse(info.started_at);
   // lines: with the ones nobody can say who spoke. They are read, and never counted for a side.

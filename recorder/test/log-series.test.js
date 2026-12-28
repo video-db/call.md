@@ -3,7 +3,8 @@
 /**
  * Random series of failed writes to the log of a live call, with the same numbers in every run: a full disk that takes part of
  * a write or nothing, a log that is held, can't be read back, is cut short or gone, a folder nobody can tell, and a thread that
- * ends at any operation. Whatever happens, once the disk is good again every line is there, once and in order.
+ * ends at any operation. Whatever happens, once the disk is good again every line is there, once and in order, and nothing in it
+ * is in doubt. And at any time before that, no line is missing before the place up to which a reader takes the log for certain.
  * CALLMD_SERIES: how many. CALLMD_SEED: another start.
  */
 
@@ -13,11 +14,11 @@ const fs = require('node:fs');
 const { recorderDied } = require('./helpers');
 const { T0, folders, record } = require('./call-fixture.cjs');
 const { CallLog, turn } = require('../lib/call-log');
+const { readLog } = require('../lib/log-lines');
 
 const SERIES = Number(process.env.CALLMD_SERIES || 40), SEED = Number(process.env.CALLMD_SEED || 5);
 const TEXTS = ['Straße, €5?', '日本語です', 'plain words', '🙂🙂 fine'];
 const error = (code) => Object.assign(new Error(code), { code, syscall: 'test' });
-const isWhole = (line) => { try { return Boolean(JSON.parse(line)); } catch { return false; } };
 
 function numbers(seed) {
   let s = seed;
@@ -103,10 +104,14 @@ test(`${SERIES} random series of failed writes: every line is in the log, once a
         trace.push(kind + (with_ ? '+' + with_ : ''));
       } else trace.push(kind);
       save(next);
+      const read = now() && readLog(now().toString(), now);
+      if (read) assert.deepEqual(read.slice(0, read.unsure).map((e) => JSON.stringify(e)), all.slice(0, Math.min(read.length, read.unsure ?? Infinity)), `series ${n}, what is certain after ${trace.join(', ')}`);
     }
     say({ t: 'ended', reason: 'user', duration_sec: 60 });
     for (let tries = 0; tries < 4 && (lines.length || part); tries += 1) save(null);
-    assert.deepEqual(now().toString('utf8').split('\n').filter(isWhole), all, `series ${n}: ${trace.join(', ')}`);
+    const read = readLog(now().toString(), now);
+    assert.deepEqual(read.map((e) => JSON.stringify(e)), all, `series ${n}: ${trace.join(', ')}`);
+    assert.equal(read.unsure, undefined, `series ${n}: ${trace.join(', ')}`);
     recorderDied(call.dir);
   }
 });

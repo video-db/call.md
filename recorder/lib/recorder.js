@@ -6590,7 +6590,7 @@ class Recorder {
       return null;
     })()
       .catch((error) => {
-      if (error instanceof MediaPaused) return null;
+        if (error instanceof MediaPaused) return null;
         this.log('warn', 'reading the stored lines ended early', { meetingId: id, error: String(error) });
         return null;
       })
@@ -6948,6 +6948,12 @@ class Recorder {
     }
     const state = store.readInfo(this.paths.state);
     if (state === store.READ_BUSY) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    // The sessions that followed this call, by its name.
+    const followers = path.join(this.d.dataDir, 'follow.json'), follow = store.readInfo(followers);
+    if (follow === store.READ_BUSY) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    if (Array.isArray(follow?.entries) && follow.entries.some(entry => entry?.meeting_id === id)) {
+      store.writeJson(followers, { ...follow, entries: follow.entries.filter(entry => entry?.meeting_id !== id) });
+    }
     if (this.lastMeeting?.id === id) this.lastMeeting = null;
     if (state?.last_meeting?.id === id) store.writeJson(this.paths.state, { ...state, last_meeting: null });
     const aside = Gate.tombstonePath(id);

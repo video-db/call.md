@@ -64,6 +64,7 @@ const UNNAMED = {
   'recorder/lib/clip-attempt.js writeJson file': [1, "a clip's receipt under media/ in the data folder: the line above it takes info.json"],
   'recorder/lib/media-job.js writeJson store.writeJson, passed on': [1, "how a receipt under media/ is written: its only target is the receipt's own file"],
   'recorder/lib/recorder.js writeJson file': [3, 'follow.json and owed.json in the data folder'],
+  'recorder/lib/recorder.js writeJson followers': [1, 'follow.json in the data folder'],
   'recorder/lib/recorder.js writeJson notice': [1, 'private-page-notice.json in the data folder'],
   'recorder/lib/credentials.js writeFileAtomic file': [2, 'the sealed sign-in, in the data folder'],
   'recorder/lib/secret-file.js writeFileAtomic file': [1, 'the key of the sealed sign-in, in the data folder'],

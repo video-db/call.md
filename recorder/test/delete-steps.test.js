@@ -77,9 +77,8 @@ test('a call is set aside, and put back as it was', async () => {
 
 test('the files go, then the row, and other calls stay', async () => {
   const at = await ready(), beta = bytes(at.beta.dir);
-  const entry = online(at, at.aside()), dropped = [];
-  assert.equal(Steps.removeFiles(A, at.tools, e => dropped.push(e.id)), true);
-  assert.deepEqual(dropped, [entry.id]);
+  online(at, at.aside());
+  assert.equal(Steps.removeFiles(A, at.tools), true);
   deleted(at);
   assert.deepEqual(bytes(at.beta.dir), beta);
   assert.equal(Steps.removeFiles(A, at.tools), true, 'nothing to do');

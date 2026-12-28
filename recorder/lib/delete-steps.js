@@ -148,12 +148,11 @@ function withoutRow(text, id) {
 
 /**
  * The end of a Delete: the listed files, the record last, then the row in index.md, the marker, the empty folder and
- * the journal. drop(entry): removes what this profile keeps elsewhere about the call, before the journal goes. The row
+ * the journal. What this profile keeps elsewhere about the call went before this (recorder.js dropDeleted). The row
  * goes while the folder is still aside: until then no new call can have this name, so it can only be this one's. When
  * that folder is gone already, it goes unless a new call has the name.
  */
-function removeFiles(id, tools, drop = () => {}) {
-  const { journal } = tools;
+function removeFiles(id, { journal }) {
   return Gate.withDelete(id, c => {
     const entry = journal.read(c.key);
     if (!entry) return true;
@@ -181,7 +180,6 @@ function removeFiles(id, tools, drop = () => {}) {
     // A crash can have left an unfinished save of index.md, and after this nobody looks for it. It has only other calls'
     // rows, so one that can't go now doesn't hold up the end.
     try { Gate.sweepStages(id); } catch { /* it stays */ }
-    drop(entry);
     journal.end(entry);
     return true;
   }, { index: true });

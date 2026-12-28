@@ -97,11 +97,12 @@ const partialNote = (recording) => {
 
 function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
   let action = '';
+  const lacks = model.recording.status === 'ready' ? partialNote(model.recording) : '';
   if (shared) {
     if (statusLine) {
       const ring = model.pageStage === 'failed' ? '' : '<span class="ring" aria-hidden="true"></span>';
       action = `<div class="player player-wait" role="status"><div>${ring}<b>${esc(statusLine)}</b></div></div>`;
-    } else if (streamUrl) action = `<div class="player"><video controls playsinline preload="metadata" data-src="${esc(streamUrl)}" title="Recording"></video></div>`;
+    } else if (streamUrl) action = `<div class="player"><video controls playsinline preload="metadata" data-src="${esc(streamUrl)}" title="Recording"></video></div>${lacks ? `<span class="btn-note">${esc(lacks)}</span>` : ''}`;
     else {
       // No stream to play here but a player link Calls would open too. The page's script shows it and opens it in a new
       // tab; where the frame allows no new tab (VideoDB's, today), it shows the link to copy instead (sharedPlayerLink).
@@ -109,14 +110,12 @@ function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
       if (player) {
         const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
         // The warning about what is missing stays when the player note hides (the link to copy then replaces only the note).
-        const lacks = partialNote(model.recording);
         const early = lacks ? `<span class="btn-note" data-player-early hidden>${esc(lacks)}</span>` : '';
         action = `<a class="btn" href="${esc(player)}" target="_blank" rel="noopener noreferrer" data-player="${model.video ? 'watch' : 'listen'}" hidden>${ICONS.play}<span>${verb}</span></a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player.</span>${early}<p class="play-copy" id="play-copy" hidden><span class="play-hint" role="status" aria-live="polite"></span><span class="play-url"></span></p>`;
       }
     }
   } else if (model.recording.status === 'ready') {
     const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
-    const lacks = partialNote(model.recording);
     const early = lacks ? ` ${lacks}` : '';
     if (model.embed) {
       const coachNote = model.pending.coach ? " The coach's take is still being written: reload this page in a minute to see it." : '';

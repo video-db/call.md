@@ -750,7 +750,12 @@ test('a recording that lacks a part of the call: the page says that first, with 
     assert.ok(page(partial, 'https://console.videodb.io/player?url=p').includes(`Opens in the VideoDB player. ${note}</span>`), 'a link');
     assert.ok(page(partial, 'https://player.videodb.io/watch?v=example').includes(`<span class="btn-note">${note}</span>`), 'the player');
     assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true }).includes(`<span class="btn-note" data-player-early hidden>${note}</span>`), 'shared');
+    // How a published page has it: VideoDB's stream in the page's own player.
+    assert.ok(page(partial, 'https://player.videodb.io/watch?v=example', { shared: true, streamUrl: 'https://stream.example/p.m3u8' }).includes(`title="Recording"></video></div><span class="btn-note">${note}</span>`), 'shared, playing in the page');
   }
+  const whole = meeting({ exported: false });
+  whole.info.export = { status: 'ready', source: 'file', video_id: 'm-1', player_url: 'https://player.videodb.io/watch?v=example', length_sec: 200 };
+  assert.doesNotMatch(renderHeader(R.buildReview(whole, { now: at(500) }), { shared: true, streamUrl: 'https://stream.example/p.m3u8' }), /btn-note/, 'a whole recording has no note');
 });
 
 test('once the recording is a video in the account, the page offers to connect VideoDB to Claude and to ChatGPT; a test build names its own connector instead [CONN-02]', () => {

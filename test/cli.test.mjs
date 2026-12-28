@@ -226,6 +226,10 @@ test('recap changes nothing without sections, during the recording, or for a cal
   fs.writeFileSync(info, saved);
   fs.writeFileSync(path.join(dir, '.callmd-deleting'), '');
   refused('## Overview\n\nx', /that call was deleted, or another call is in its folder now/);
+  const input = path.join(data, 'recap-input.md');
+  fs.writeFileSync(input, '## Overview\n\nx');
+  assert.equal(cli(['recap', '--from', input], { data }).code, 1);
+  assert.equal(fs.existsSync(input), false, 'the words of a deleted call go too');
   fs.rmSync(path.join(dir, '.callmd-deleting'));
   // Another call's record: trying again would never help.
   fs.writeFileSync(info, JSON.stringify({ ...JSON.parse(saved), meeting_id: '2026-10-30-1100-another-call' }));

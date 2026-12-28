@@ -752,12 +752,12 @@ const commands = {
     } catch (error) {
       if (!store.TRANSIENT_IO.has(error.code)) throw error;
     }
-    if (saved === false) return fail("The recap wasn't saved: that call was deleted, or another call is in its folder now.", { meeting_id: id });
-    if (!saved) return fail("The recap wasn't saved: another program is using the call's files. Try again in a moment.", { meeting_id: id });
-    // The file the recap skill writes has words of the call, and is used once. As with upcoming-input.json, no link decides what goes.
-    if (input && path.basename(input) === 'recap-input.md' && paths.realFolder(path.dirname(input)) === dataDir) {
+    // The file the recap skill writes has words of the call, and is of no use once it was saved or its call is gone. As with upcoming-input.json, no link decides what goes.
+    if (saved !== null && input && path.basename(input) === 'recap-input.md' && paths.realFolder(path.dirname(input)) === dataDir) {
       fs.rmSync(paths.userPath(path.join(dataDir, 'recap-input.md')), { force: true });
     }
+    if (saved === false) return fail("The recap wasn't saved: that call was deleted, or another call is in its folder now.", { meeting_id: id });
+    if (!saved) return fail("The recap wasn't saved: another program is using the call's files. Try again in a moment.", { meeting_id: id });
     const file = path.join(paths.meetingDir(dataDir, id), 'summary.md');
     return print(`Saved: ${file}`, { ok: true, meeting_id: id, file });
   },

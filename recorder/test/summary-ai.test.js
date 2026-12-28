@@ -13,8 +13,7 @@ const drive = require('../lib/drive');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
 const { atLaunch, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
-const BESIDE = process.platform === 'win32'; // every save goes beside the file there, elsewhere through a folder of its own
-const isTemp = file => (BESIDE ? path.basename(file).startsWith('.callmd-save-') : path.basename(file) === 'payload');
+const isTemp = file => path.basename(String(file)).startsWith('.callmd-save-'); // the file beside the real one that gets the words first
 const sources = S.summarySources([
   { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
   { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
@@ -776,28 +775,33 @@ for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.
     await drive.ask(fs.realpathSync.native(root));
     assert.equal(drive.verdict(fs.realpathSync.native(root)).steady, numbers);
     // Select the exact write, including the second JSON write after generation.
-    let target = false, second;
-    const save = Gate.replace, open = fs.openSync;
+    let target = false, second, fd;
+    const save = Gate.replace, open = fs.openSync, write = fs.writeFileSync, close = fs.closeSync;
     t.mock.method(Gate, 'replace', (c, file, data, ...args) => {
       if (path.basename(file) === output && !String(data).includes('"status": "pending"')) target = true;
       return save(c, file, data, ...args);
     });
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-      // The file that gets the words: the empty one of the save beside the calls, opened again, or a new one in the call's folder.
-      if (target && !second && flags === (numbers && !BESIDE ? 'r+' : 'wx')) {
-        replaceCall(dir, { capture_session_id: 'second' });
-        second = snapshot(dir);
-      }
-      return open(file, flags, ...args);
+      if (!target || second || flags !== 'wx' || !isTemp(file)) return open(file, flags, ...args);
+      replaceCall(dir, { capture_session_id: 'second' });
+      second = snapshot(dir);
+      return fd = open(file, flags, ...args);
     });
+    // Bytes that are written and removed again count too.
+    t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+      if (fd !== undefined && file === fd) effects.push('private write');
+      return write(file, ...args);
+    });
+    t.mock.method(fs, 'closeSync', file => { if (file === fd) fd = undefined; return close(file); });
     rec.pages = { update: () => effects.push('page') };
     if (output.startsWith('summary')) await rec.summarizeMeeting(id);
     else await rec.coachReview(id);
     assert.ok(second, 'the write was reached');
+    assert.equal(fd, undefined, 'its file was closed');
     assert.deepEqual(effects, []);
     assert.deepEqual(Object.keys(second), ['info.json']);
     assert.deepEqual(snapshot(dir), second);
-    assert.deepEqual(fs.readdirSync(root, { recursive: true }).filter(name => path.basename(name) === 'payload' || path.basename(name).startsWith('.callmd-save-')), []);
+    assert.deepEqual(fs.readdirSync(root, { recursive: true }).filter(isTemp), []);
   });
 }
 

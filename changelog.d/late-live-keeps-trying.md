@@ -1,0 +1,1 @@
+- A late live transcript is looked for until Stop, not just for five minutes

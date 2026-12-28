@@ -261,7 +261,9 @@ test('a loss is noted with when the other side was surely transcribed: not befor
   await until(() => c.m.transcribing.them && c.m.heard.them.length === 2, 500, 'on again');
   assert.ok(c.m.heard.them[0].to <= off && c.m.heard.them[1].from >= off + 5);
   // Both are lost, the other side a moment later.
-  const at = Date.now();
+  // Counted from when it was heard again, and surely past: taken from the clock, it could be the same moment.
+  const at = c.m.heard.them[1].from + 5;
+  await until(() => Date.now() > at, 500, 'a later moment');
   c.rec.liveAway(c.m, 'me', at);
   c.m.away.me.from -= 8000;
   c.rec.liveAway(c.m, 'them', at - 1);
@@ -574,6 +576,17 @@ test('a pause: before the gap the lines are still placed; inside it nothing is p
   // After a pause with no line to check the clock by, nothing is guessed.
   const alone = [line('me', 1, 2, 'Hello'), ...pause(5, 15), gap('them', 20, 50)];
   assert.deepEqual(T.gapLines(indexOf(TURNS.slice(3, 6)), alone, START), { lines: [], unplaced: 1, why: ['no live line near it was found in the index'] });
+});
+
+test('after a sleep the recording is behind the call: no voice is taken for the wrong side from words said then', () => {
+  // I talk nearly all the time. The computer sleeps from 60 to 66 s, so later words stand 6 s earlier in the recording.
+  const mine = [];
+  for (let t = 3; t < 300; t += 10) if ((t < 50 || t > 66) && t !== 253) mine.push(['me', t, t + 6, `Point ${t} is about the plan that we have for the coming spring and summer`]);
+  const answer = ['them', 209.2, 212.8, 'That is fine with me and I will tell all the others'];
+  const lost = ['them', 253, 257, 'We should ask the office in Berlin about the travel first'];
+  const events = [...[...mine, answer].map((x) => line(...x)), { t: 'slept', ts: at(66), from: at(60), to: at(66) }, gap('them', 250, 262)].sort((a, b) => a.ts - b.ts);
+  const index = [...mine, answer, lost].flatMap(([src, a, b, text]) => spoken(a - (a > 66 ? 6 : 0), b - (a > 66 ? 6 : 0), text, VOICE[src])).sort((a, b) => a.start - b.start);
+  assert.deepEqual(placed(T.gapLines(index, events, START)), [['them', 253, lost[3]]]);
 });
 
 test('a muted side missed nothing while it was muted', () => {

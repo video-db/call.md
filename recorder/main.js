@@ -113,6 +113,7 @@ const SS = require('./lib/screen-share');
 const meetingsJob = require('./lib/meetings-job');
 const Tips = require('./lib/tips');
 const agentSkills = require('./lib/agent-skills');
+const { createUpgrade } = require('./lib/upgrade');
 const summaryEngines = require('./lib/summary-engines');
 const features = require('./lib/features');
 const meetingsSync = require('./lib/meetings-sync');
@@ -2700,6 +2701,7 @@ function onPillAction(id, slot, intent) {
     if (result.ok) startSignIn({ from: 'controls' });
     else flash({ kind: 'hint', text: result.message });
   } else if (id === 'billing') {
+    recorder.billingOpened();
     openWeb((recorder.account && recorder.account.console_url) || BILLING_URL, BILLING_URL);
     setPill('credits', null);
   } else if (id === 'signin-reopen') {
@@ -3051,7 +3053,7 @@ const menuAction = (source) => ({
   restart: () => restartApp(),
   updates: () => { openSettings({ tab: 'account' }); return checkForUpdates(); },
   diagnostics: () => exportDiagnostics({ from: 'menu' }),
-  credits: () => openWeb(menuState().creditsUrl, BILLING_URL),
+  credits: () => { recorder.billingOpened(); openWeb(menuState().creditsUrl, BILLING_URL); },
   signin: () => startSignIn({ from: 'menu' }),
   'signin-reopen': () => startSignIn({ from: 'menu' }),
   'signin-cancel': () => cancelSignIn(),
@@ -4456,6 +4458,15 @@ function educationRecorded() {
   });
 }
 
+// The strip above a free account's summary on the call's page (lib/upgrade.js).
+const upgrade = createUpgrade({
+  settings: getSettings,
+  save: (upgrade_prompt) => setSettings({ upgrade_prompt }),
+  user: () => { const s = auth ? auth.status() : {}; return s.signedIn ? s.userId || '' : null; },
+  readPlan: () => recorder.readPlan(),
+  track,
+});
+
 // One switch for the Calls menu, IPC and automatic deletion recovery.
 const DELETE_ENABLED = false;
 
@@ -4485,6 +4496,7 @@ async function appState() {
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
     // The sidebar foot's balance: the last one read, never waited for (lib/recorder.js creditBalance); null hides it.
     credit: signed.signedIn && recorder ? creditFoot(recorder.creditBalance(() => appWindow && appWindow.refresh())) : null,
+    upgrade: Boolean(recorder) && upgrade.state(() => appWindow && appWindow.refresh()), // whether that strip may show
     updates: updateView(),
     tip: windowTip, // the tip at the foot of the sidebar ({ id, title, line, actions }), or null
   };
@@ -4689,6 +4701,13 @@ async function appAction(msg) {
       return { ok: true };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
+    case 'summary-shown': {
+      const dir = appData.callDir(DATA, msg.id);
+      if (dir && upgrade.shown(msg.id, store.readJson(path.join(dir, 'summary.json'), null), msg.prompt === true)) appWindow?.refresh();
+      return { ok: true };
+    }
+    case 'upgrade': upgrade.clicked(); menuAction('app').credits(); break;
+    case 'upgrade-hide': upgrade.hide(); break;
     case 'retry-summary': {
       // Try again on a failed summary: the one place in the window that may spend credit, and only when asked.
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
@@ -5394,6 +5413,7 @@ async function settingsInvoke(event, msg) {
   if (msg.type === 'update-restart') return restartForUpdate();
   if (msg.type === 'diagnostics') return exportDiagnostics({ parent: settingsParent(), from: 'settings' });
   if (msg.type === 'credits') {
+    recorder.billingOpened();
     openWeb(menuState().creditsUrl, BILLING_URL);
     return { ok: true };
   }

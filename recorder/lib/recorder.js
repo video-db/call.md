@@ -2871,7 +2871,7 @@ class Recorder {
         const used = this.account?.plan;
         if (used) {
           // The balance says nothing about this one. A plan that can't be read lets the start ask VideoDB itself.
-          const plan = await withTimeout(this.readClient(vdb, (client) => client.plan()), CREDIT_CHECK_MS, 'The plan check').catch(() => null);
+          const plan = await this.readPlan(vdb).catch(() => null);
           if (account !== this.balanceAccount) return { ok: true, checked: false };
           if (plan?.limited && plan.recordings?.remaining === 0) return { ok: false, console_url: this.billingUrl(), plan: used };
         }
@@ -2933,6 +2933,21 @@ class Recorder {
     // Credit was added: the next summary asks for the larger model again.
     if (refused.balance !== null && balance > refused.balance) this.modelRefused = null;
     else refused.balance = balance;
+  }
+
+  /** The account's plan from VideoDB, or null when signed out. A paid one may use the larger model again. */
+  async readPlan(client) {
+    const account = this.balanceAccount;
+    const vdb = client || await this.client();
+    if (!vdb) return null;
+    const plan = await withTimeout(this.readClient(vdb, (c) => c.plan()), CREDIT_CHECK_MS, 'The plan check');
+    if (plan.limited === false && account === this.balanceAccount) this.modelRefused = null;
+    return plan;
+  }
+
+  /** Billing was opened: credit may be added there, so the next text asks for the larger model again. */
+  billingOpened() {
+    this.modelRefused = null;
   }
 
   /** What VideoDB said when it refused the larger model for this account, while that still holds, or null. */

@@ -2053,7 +2053,7 @@
       }
     }
     header();
-    if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'whats-new') renderWhatsNew(); else if (S.view === 'call') page.rail.updateAsk(ctx);
+    if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'whats-new') renderWhatsNew(); else if (S.view === 'call') { page.rail.updateAsk(ctx); page.summary.updateUpgrade(ctx); }
     $('content').setAttribute('aria-busy', 'false');
     if (S.pendingNotesScroll && S.view === 'whats-new' && !recordingBusy()) {
       root.requestAnimationFrame(() => { scrollToReleaseNotes(); });

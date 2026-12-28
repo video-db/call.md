@@ -400,10 +400,13 @@ function bothMutedBefore(events, beforeMs) {
  * from the recording (the same words, no new request): [{ t: 'transcript', src, text, start, end, ts, filled: true }],
  * times in epoch ms. words: [{ word, start, end }] in seconds of the recording. The words of the first live lines
  * that the recording's clock still reaches are dropped, so a line is never said twice. A "word" too long to be
- * one is left out: its text is a guess, and its line would run over the live ones. The recording does not say
- * who spoke, so a filled line belongs to the other side.
+ * one is left out: its text is a guess, and its line would run over the live ones.
+ *
+ * The recording is one mix of both sides. A line gets a side only on evidence: the other side was muted or not recorded all
+ * that time, or the voice the index hears is known from the rest of the call (voiceSides). Any other line is unnamed.
+ * A generator that yields between short pieces of work, as gapSteps does. headLines does it in one go.
  */
-function headLines(words, events, startedAtMs) {
+function* headSteps(words, events, startedAtMs) {
   const first = headGap(events, startedAtMs);
   if (first === null || !Array.isArray(words)) return [];
   let head = words
@@ -421,7 +424,46 @@ function headLines(words, events, startedAtMs) {
       break;
     }
   }
-  return filledLines(head, 'them', startedAtMs);
+  if (!head.length) return [];
+  const only = lonelySide(events, startedAtMs, head[0].start, first);
+  if (only) return filledLines(head, only, startedAtMs);
+  yield;
+  const voices = yield* voiceSides(words.filter((w) => w && w.speaker && w.end - w.start <= WORD_MAX_SEC), live, missedSpans(events, startedAtMs));
+  // A word the index gave no voice belongs to the voice it stands in the middle of.
+  const voiceAt = (i) => {
+    if (head[i].speaker) return head[i].speaker;
+    const before = head.slice(0, i).reverse().find((w) => w.speaker)?.speaker;
+    return before && before === head.slice(i + 1).find((w) => w.speaker)?.speaker ? before : null;
+  };
+  const lines = [];
+  let run = [];
+  let side = null;
+  for (let i = 0; i < head.length; i += 1) {
+    const now = voices[voiceAt(i)] || null;
+    if (run.length && now !== side) {
+      lines.push(...filledLines(run, side, startedAtMs));
+      run = [];
+    }
+    side = now;
+    run.push(head[i]);
+  }
+  return [...lines, ...filledLines(run, side, startedAtMs)];
+}
+
+const headLines = (...args) => inOneGo(headSteps(...args));
+
+/** The side that alone can have been heard from one second of the call to another, the other one being muted or not recorded all that time. Or null. */
+function lonelySide(events, startedAtMs, from, to) {
+  const heard = ['me', 'them'].filter((side) => {
+    let off = false;
+    for (const e of events) {
+      if (!e || e.t !== 'muted' || e.src !== side || !Number.isFinite(e.ts) || e.ts >= startedAtMs + to * 1000) continue;
+      // A side left out at the start has its mark a moment after the first sound.
+      off = e.muted === true && (off || e.ts <= startedAtMs + from * 1000 || e.reason === 'permission' || e.reason === 'device');
+    }
+    return !off;
+  });
+  return heard.length === 1 ? heard[0] : null;
 }
 
 const UNNAMED_GAP_SEC = 2; // a silence this long ends an unnamed line, once its sentence is over
@@ -755,9 +797,10 @@ function* gapSteps(words, events, startedAtMs) {
   return result;
 }
 
-/** gapSteps in one go. */
-function gapLines(words, events, startedAtMs) {
-  const steps = gapSteps(words, events, startedAtMs);
+const gapLines = (...args) => inOneGo(gapSteps(...args));
+
+/** A generator of short steps, all at once. */
+function inOneGo(steps) {
   for (;;) {
     const { done, value } = steps.next();
     if (done) return value;
@@ -797,6 +840,7 @@ module.exports = {
   gapSteps,
   headGap,
   headLines,
+  headSteps,
   GAP_TURN_SEC,
   captionFromMessage,
   SPEAKER,

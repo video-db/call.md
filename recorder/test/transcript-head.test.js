@@ -15,9 +15,11 @@ const START = Date.parse('2026-12-20T19:00:00Z');
 const live = (startSec, endSec, text, src = 'them') => ({ t: 'transcript', ts: START + endSec * 1000, src, text, start: START + startSec * 1000, end: START + endSec * 1000 });
 const words = (...rows) => rows.map(([word, start, end]) => ({ word, start, end }));
 const text = (lines) => lines.map((l) => l.text);
+/** I was muted from the start on: whatever the recording has is the other side's. */
+const meMuted = { t: 'muted', src: 'me', muted: true, ts: START };
 
 test('the words before the first live line become filled lines, in order, as epoch times', () => {
-  const events = [live(13, 18, 'Noted. Let me write that down.')];
+  const events = [meMuted, live(13, 18, 'Noted. Let me write that down.')];
   const lines = T.headLines(words(['Hi', 1, 1.3], ['there,', 1.4, 1.9], ['thanks', 2, 2.3], ['for', 2.3, 2.5], ['joining.', 2.5, 3], ['Sure,', 8, 8.4], ['before', 8.5, 8.9], ['we', 9, 9.1], ['start.', 9.2, 9.8]), events, START);
   assert.deepEqual(text(lines), ['Hi there, thanks for joining.', 'Sure, before we start.']);
   assert.deepEqual(lines.map((l) => [l.t, l.src, l.filled]), [['transcript', 'them', true], ['transcript', 'them', true]]);
@@ -67,11 +69,61 @@ test('several words the index could not tell apart are left out, and no opening 
 
 test('a long silence or a long run of words starts a new filled line', () => {
   const run = Array.from({ length: 35 }, (_, i) => [`w${i}`, 1 + i * 0.2, 1.15 + i * 0.2]);
-  const lines = T.headLines(words(['One', 1, 1.2], ['two', 1.3, 1.5], ['three', 4, 4.3], ...run.map(([w, s, e]) => [w, s + 10, e + 10])), [live(30, 33, 'x y')], START);
+  const lines = T.headLines(words(['One', 1, 1.2], ['two', 1.3, 1.5], ['three', 4, 4.3], ...run.map(([w, s, e]) => [w, s + 10, e + 10])), [meMuted, live(30, 33, 'x y')], START);
   assert.equal(lines[0].text, 'One two');
   assert.equal(lines[1].text.startsWith('three'), true);
   assert.ok(lines.length >= 3);
   assert.ok(lines.every((l) => l.text.split(' ').length <= 30));
+});
+
+// ---------------------------------------------------------------- whose the opening lines are
+
+/** Words a third of a second apart, said by one voice of the index. */
+const saying = (speaker, from, sentence) => sentence.split(' ').map((word, i) => ({ word, start: from + i / 3, end: from + i / 3 + 0.3, ...(speaker ? { speaker } : {}) }));
+const LATER = [
+  ['A', 13, 'me', 'I will send the first draft of it to everyone tonight.'],
+  ['B', 18, 'them', 'Good, then we can look at the numbers together tomorrow.'],
+];
+const laterLines = LATER.map(([, from, src, sentence]) => live(from, from + 3.7, sentence, src));
+const laterWords = LATER.flatMap(([speaker, from, , sentence]) => saying(speaker, from, sentence));
+const sides = (lines) => lines.map((l) => [l.t === 'unnamed' ? 'unnamed' : l.src, l.text]);
+
+test('an opening line stands under the side whose voice it is in the rest of the call', () => {
+  const head = [...saying('A', 1, 'Good morning, can you hear me?'), ...saying('B', 5, 'Yes, loud and clear.'), ...saying('A', 8, 'Then let us start.')];
+  assert.deepEqual(sides(T.headLines([...head, ...laterWords], laterLines, START)), [
+    ['me', 'Good morning, can you hear me?'], ['them', 'Yes, loud and clear.'], ['me', 'Then let us start.'],
+  ]);
+});
+
+test('an opening line whose voice is not known stands under nobody', () => {
+  const head = saying('A', 1, 'Good morning, can you hear me?');
+  const none = (words, events, why) => assert.deepEqual(sides(T.headLines(words, events, START)), [['unnamed', 'Good morning, can you hear me?']], why);
+  none([...head.map(({ speaker, ...w }) => w), ...laterWords], laterLines, 'the index gave it no voice');
+  none([...head.map((w) => ({ ...w, speaker: 'C' })), ...laterWords], laterLines, 'a voice that is not heard again');
+  none([...head, ...laterWords.map((w) => ({ ...w, speaker: 'A' }))], laterLines, 'one voice for both sides');
+  none([...head, ...laterWords.slice(0, 5)], laterLines, 'too few words to know it');
+  none(head, [live(13, 18, 'Something later.')], 'nothing to know it from');
+});
+
+test('a word without a voice belongs to the voice around it, and to nobody between two', () => {
+  const [a, b] = [saying('A', 1, 'Can you all hear me well?'), saying('B', 3.2, 'Yes, I can.')];
+  delete a[2].speaker;
+  assert.deepEqual(sides(T.headLines([...a, ...b, ...laterWords], laterLines, START)), [['me', 'Can you all hear me well?'], ['them', 'Yes, I can.']]);
+  delete b[0].speaker;
+  assert.deepEqual(sides(T.headLines([...a, ...b, ...laterWords], laterLines, START)), [['me', 'Can you all hear me well?'], ['unnamed', 'Yes,'], ['them', 'I can.']]);
+});
+
+test('with one side muted or not recorded all the while, an opening line is the other side\'s without any voice', () => {
+  const head = saying(null, 1, 'Good morning to you all.');
+  const mute = (src, sec, muted = true, more = {}) => ({ t: 'muted', src, muted, ts: START + sec * 1000, ...more });
+  const side = (...marks) => sides(T.headLines(head, [...marks, live(13, 18, 'Something later.')], START))[0][0];
+  assert.equal(side(mute('me', 0)), 'them');
+  assert.equal(side(mute('them', 0)), 'me');
+  assert.equal(side(mute('me', 1.5, true, { reason: 'permission' })), 'them', 'not recorded at all: its mark can come a moment late');
+  assert.equal(side(mute('me', 1.5)), 'unnamed', 'muted only after the first word');
+  assert.equal(side(mute('me', 0), mute('me', 10, false)), 'unnamed', 'unmuted before the live transcript began');
+  assert.equal(side(mute('me', 0), mute('me', 2, false), mute('me', 3)), 'unnamed', 'unmuted in between');
+  assert.equal(side(mute('me', 0), mute('me', 14, false)), 'them', 'unmuted later');
 });
 
 // ---------------------------------------------------------------- the recorder fills it in once, at no request cost
@@ -504,7 +556,7 @@ test('a call whose words arrive in the real shape gets its first seconds filled 
   const filled = ctx.events().filter((e) => e.filled);
   assert.equal(filled.length, 1);
   assert.equal(filled[0].text, SPOKEN.map((w) => w.text).join(' '), 'every spoken word in order, no "-"');
-  assert.equal(filled[0].src, 'them');
+  assert.deepEqual([filled[0].t, filled[0].src], ['unnamed', undefined], 'one short live line does not say whose voice it is');
   assert.equal(filled[0].start, START + 240);
   assert.equal(filled[0].end, START + 8400);
   assert.match(fs.readFileSync(path.join(ctx.dir, 'transcript.md'), 'utf8'), /word1 word2[\s\S]*word27[\s\S]*Something later\./);
@@ -520,8 +572,11 @@ test('the real words stop where the live transcript begins, and a voice change o
   // The same words with another voice from the 15th word on, and a 3 s silence before the 21st.
   const changed = SPOKEN.map((w, i) => ({ ...w, speaker: i >= 14 ? 'B' : 'A', start: w.start + (i >= 20 ? 3 : 0), end: w.end + (i >= 20 ? 3 : 0) }));
   const parts = T.headLines(await realVdb(changed).videoWords('c', 'v', () => {}), [live(20, 24, 'Something later.')], START);
-  assert.deepEqual(parts.map((l) => l.text.split(' ').length), [14, 6, 7], 'voice A, voice B, then B again after the silence');
-  assert.ok(parts.every((l) => l.src === 'them' && !/-/.test(l.text)));
+  assert.deepEqual(parts.map((l) => l.text.split(' ').length), [14, 13], 'voice A, then voice B: nobody knows who, and a pause in the middle of a sentence is no new line');
+  assert.ok(parts.every((l) => l.t === 'unnamed' && !/-/.test(l.text)));
+  const theirs = T.headLines(await realVdb(changed).videoWords('c', 'v', () => {}), [meMuted, live(20, 24, 'Something later.')], START);
+  assert.deepEqual(theirs.map((l) => l.text.split(' ').length), [14, 6, 7], 'voice A, voice B, then B again after the silence');
+  assert.ok(theirs.every((l) => l.src === 'them'));
 });
 
 test('a rename finishing after the initial index preserves the completed index', async t => {
@@ -619,7 +674,7 @@ test('an ordinary call keeps its first words, with the lengths real files have, 
   const later = [at(20, { t: 'paused' }), at(26, { t: 'resumed' }), at(30, { t: 'muted', src: 'me', muted: true })];
   for (const [call, file] of [[10, 10.198], [48, 48.022], [92, 98.048], [60, 58.1], [60, 60]]) {
     const r = await fill(t, [opening, ...later, ended(call)], saved(call, file), heard);
-    assert.deepEqual([r.first, r.asked, r.filled], [1, 1, [['them', 'Hi there.']]], `${file} s of a call of ${call} s`);
+    assert.deepEqual([r.first, r.asked, r.filled], [1, 1, [[undefined, 'Hi there.']]], `${file} s of a call of ${call} s`);
     assert.match(r.page, /Hi there\./);
   }
 });

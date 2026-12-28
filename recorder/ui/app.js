@@ -378,13 +378,13 @@
   /** The transcript line a time comes from: who said it and when, for the quote shown over a time. */
   function lineAt(at) {
     let found = null;
-    for (const line of list(S.model && S.model.segments)) if (sec(line.start) !== null && line.start <= at + 0.01) found = line;
+    for (const line of list(S.model && S.model.lines)) if (sec(line.start) !== null && line.start <= at + 0.01) found = line;
     return found;
   }
   function quoteShow(target, quote, at) {
     const box = $('quote'), line = sec(at) !== null ? lineAt(at) : null; box.replaceChildren();
     if (line) {
-      const head = el('small'), who = el('b', line.src === 'me' ? 'me' : '', line.src === 'me' ? 'You' : text(line.name) || 'Them');
+      const head = el('small'), who = el('b', line.src === 'me' ? 'me' : '', line.unnamed ? 'Unknown speaker' : line.src === 'me' ? 'You' : text(line.name) || 'Them');
       head.append(who, doc.createTextNode(` · ${stamp(line.start)}`)); box.append(head);
     }
     box.append(doc.createTextNode(`“${quote}”`)); box.hidden = false;
@@ -1430,7 +1430,7 @@
   }
   function renderCall() {
     const m = S.model;
-    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
+    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.lines, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
     if (signature === S.detailStamp) return;
     S.detailStamp = signature;
     const restoreFocus = keepFocus($('content'));

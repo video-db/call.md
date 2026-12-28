@@ -3518,11 +3518,11 @@ class Recorder {
   }
 
   writeTranscript(m, live) {
-    const segments = T.segmentsFrom(store.readJsonLines(path.join(m.dir, 'events.jsonl')), m.startedAt);
+    const events = store.readJsonLines(path.join(m.dir, 'events.jsonl'));
     const durationSec = m.clock.elapsedMs(Date.now()) / 1000;
-    store.writeFileAtomic(path.join(m.dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: m.title, startedAt: m.startedAt, durationSec, live }, segments));
+    store.writeFileAtomic(path.join(m.dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: m.title, startedAt: m.startedAt, durationSec, live }, T.linesFrom(events, m.startedAt)));
     m.transcriptDirty = false;
-    return segments;
+    return T.segmentsFrom(events, m.startedAt);
   }
 
   finalizeFiles(m, durationSec, endedAt) {

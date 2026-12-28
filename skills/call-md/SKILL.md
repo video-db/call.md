@@ -77,7 +77,7 @@ The Ask button on the floating controls opens a new session named "Ask anything:
 
 Meetings are saved in `~/Call.md` (on Windows, `Call.md` in the user's home folder), one folder per meeting named by its id, such as `~/Call.md/2026-10-30-1030-design-review/`. The `path` command prints the folder, and `show` prints one meeting's files. They stay there when the plugin is uninstalled.
 
-- `transcript.md`: the readable transcript, updated during the call (`**[MM:SS] You:** ...`)
+- `transcript.md`: the readable transcript, updated during the call (`**[MM:SS] You:** ...`). "Unknown speaker" is a line filled in after the call that could be from either side
 - `summary.md`: header facts, then Overview, Key Discussion Points, Decisions, Action Items. The recorder writes the facts; the `recap` skill writes the rest.
 - `metrics.md`: talk ratio, pace, questions, longest monologue
 - `coach-review.md`: the coach's review of the call. Find the call's page with `review` or Recent Calls.

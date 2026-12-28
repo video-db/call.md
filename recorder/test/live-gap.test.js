@@ -298,6 +298,36 @@ test('the summary and the coach read an unnamed line as one, and nobody is given
   assert.match(S.summaryMarkdown({ title: 'Budget', startedAt: START, durationSec: 65 }, { ...summary, keyPoints: [], decisions: [], actionItems: [] }), /Travel went up\. \(00:24\)/);
 });
 
+test('everything a person or an assistant reads has the unnamed lines, each on its own, and one ⓘ per run', () => {
+  const R = require('../lib/review');
+  const { transcriptTurns } = require('../ui/call-transcript');
+  const { renderTranscript } = require('../lib/review-page/sections');
+  const events = missing(['me', 20, 50], ['them', 20, 50]);
+  const all = [...events, ...T.gapLines(indexOf(TURNS), events, START).lines];
+  const model = (list) => R.buildReview({ info: { title: 'Budget', started_at: new Date(START).toISOString(), duration_sec: 65, status: 'complete' }, events: list }, { now: START + 100_000 });
+  // The call page.
+  const turns = transcriptTurns(model(all).lines);
+  assert.deepEqual(turns.map((x) => [x.name, x.lines.length, Boolean(x.first)]), [['You', 1, false], ['Them', 1, false], ['You', 1, false], ['Unknown speaker', 1, true], ['Unknown speaker', 1, false], ['Unknown speaker', 1, false], ['You', 1, false], ['Them', 1, false]]);
+  assert.deepEqual(transcriptTurns(model(all).lines, 'berlin').map((x) => [x.name, x.first]), [['Unknown speaker', true]], 'a search finds them');
+  // The browser page, and the public one, which is the same document.
+  const html = renderTranscript(model(all));
+  assert.equal((html.match(/<li class="tr-row l-unnamed">/g) || []).length, 3);
+  assert.equal((html.match(/<\/i>Unknown speaker<\/span>/g) || []).length, 3);
+  assert.equal((html.match(/title="These words were filled in after the call\./g) || []).length, 1);
+  assert.match(html, />8 lines</);
+  assert.doesNotMatch(renderTranscript(model(events)), /unnamed|Unknown speaker/, 'any other call\'s page is as it was');
+  // What an assistant reads on this computer.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-gap-'));
+  useMeetingsDir(root);
+  const id = '2026-12-20-1900-budget';
+  fs.mkdirSync(path.join(root, id));
+  fs.writeFileSync(path.join(root, id, 'info.json'), JSON.stringify({ title: 'Budget', started_at: new Date(START).toISOString(), duration_sec: 65 }));
+  fs.writeFileSync(path.join(root, id, 'events.jsonl'), `${all.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  const read = require('../lib/local-mcp').callContext(id, { fields: ['transcript'] });
+  assert.equal(read.transcript.total, 8);
+  assert.equal(read.transcript.lines[3], `[00:24] Unknown speaker: ${TURNS[3][3]}`);
+});
+
 test('a line cut by the loss is not said twice at the edges', () => {
   const turns = [...TURNS.slice(0, 3), ['them', 24, 33, 'Travel went up because of the Berlin office and the summer fair']];
   const events = [...liveOf(TURNS.slice(0, 3), []), line('them', 24, 27, 'Travel went up because'), gap('them', 26, 50), line('them', 58, 63, TURNS[7][3])];

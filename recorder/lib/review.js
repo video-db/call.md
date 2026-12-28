@@ -91,16 +91,16 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
   };
 }
 
-/** Consecutive lines from one speaker, gaps under gapSec, no one else in between. */
+/** Consecutive lines from one speaker, gaps under gapSec, no one else in between. A line whose speaker isn't known stays by itself. */
 function mergeTurns(segments, gapSec = 2) {
   const turns = [];
   for (const s of segments) {
     const cur = turns[turns.length - 1];
-    if (cur && cur.src === s.src && (cur.person || null) === (s.person || null) && s.start - cur.end < gapSec) {
+    if (cur && !s.unnamed && cur.src === s.src && (cur.person || null) === (s.person || null) && s.start - cur.end < gapSec) {
       cur.end = Math.max(cur.end, s.end);
       cur.texts.push(s.text);
     } else {
-      turns.push({ src: s.src, start: s.start, end: s.end, texts: [s.text], ...(s.person ? { person: s.person, name: s.name, shade: s.shade } : {}) });
+      turns.push({ src: s.src, start: s.start, end: s.end, texts: [s.text], ...(s.unnamed ? { unnamed: true } : {}), ...(s.person ? { person: s.person, name: s.name, shade: s.shade } : {}) });
     }
   }
   return turns.map(({ texts, ...t }) => ({ ...t, text: texts.join(' ') }));

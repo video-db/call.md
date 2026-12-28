@@ -1,1 +1,1 @@
-- Lines only one side's live transcript missed are added after the call
+- Words the live transcript missed when the internet dropped are added after the call

@@ -273,7 +273,7 @@ function loadMeeting(id) {
   const info = store.readJson(path.join(dir, 'info.json'), {}) || {};
   const events = store.readJsonLines(path.join(dir, 'events.jsonl'));
   const startedAt = Date.parse(info.started_at) || (events[0] && events[0].ts) || Date.now();
-  return { id, dir, info, events, startedAt, segments: T.segmentsFrom(events, startedAt) };
+  return { id, dir, info, events, startedAt, segments: T.segmentsFrom(events, startedAt), lines: T.linesFrom(events, startedAt) }; // lines: with the ones whose speaker isn't known
 }
 
 function creditMessage(r) {
@@ -625,10 +625,10 @@ const commands = {
     const cur = currentMeeting();
     const live = Boolean(cur && cur.meeting_id === id);
     const ended = m.events.find((e) => e.t === 'ended');
-    const lastEnd = m.segments.reduce((t, s) => Math.max(t, s.end), 0);
+    const lastEnd = m.lines.reduce((t, s) => Math.max(t, s.end), 0);
     // "The last ten minutes" of an ended meeting are its last ten minutes, not the ten minutes before now.
     const endSec = live ? (Date.now() - m.startedAt) / 1000 : ended && Number.isFinite(ended.ts) ? Math.max(lastEnd, (ended.ts - m.startedAt) / 1000) : lastEnd;
-    let segs = m.segments;
+    let segs = m.lines;
     let since = null;
     if (opts.since !== undefined) {
       since = parseSince(opts.since);
@@ -644,12 +644,12 @@ const commands = {
     const durationSec = live ? (Date.now() - m.startedAt) / 1000 : ended ? ended.duration_sec : m.info.duration_sec || endSec;
     const showing =
       since !== null ? `, showing the last ${T.formatDuration(since)}${shown.length < segs.length ? ` (its last ${shown.length})` : ''}` : shown.length < segs.length ? `, showing the last ${shown.length}` : '';
-    const header = `${q(m.info.title || id)} (${live ? 'recording now' : 'ended'}, ${T.formatDuration(durationSec || 0)}, ${m.segments.length} lines${showing})`;
+    const header = `${q(m.info.title || id)} (${live ? 'recording now' : 'ended'}, ${T.formatDuration(durationSec || 0)}, ${m.lines.length} lines${showing})`;
     let body;
     if (shown.length) body = T.renderPlainLines(shown).join('\n');
-    else if (m.segments.length) body = `Nothing was said in the last ${T.formatDuration(since || 0)}${live ? '' : ' of the meeting'}.`;
+    else if (m.lines.length) body = `Nothing was said in the last ${T.formatDuration(since || 0)}${live ? '' : ' of the meeting'}.`;
     else body = live ? 'No transcript lines yet. They appear a few seconds after people speak.' : 'No transcript was recorded for this meeting.';
-    print(`${header}\nFull transcript: ${path.join(m.dir, 'transcript.md')}\n\n${body}`, { meeting_id: id, title: m.info.title, live, lines: shown, total: m.segments.length, dir: m.dir });
+    print(`${header}\nFull transcript: ${path.join(m.dir, 'transcript.md')}\n\n${body}`, { meeting_id: id, title: m.info.title, live, lines: shown, total: m.lines.length, dir: m.dir });
   },
 
   coach() {

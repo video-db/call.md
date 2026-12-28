@@ -540,6 +540,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     }
     get className() { return [...this._classes].join(' '); }
     set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get parentNode() { return this.parentElement; }
     get childElementCount() { return this.children.filter(child => child.tagName !== "#text").length; }
     get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
     set textContent(v) { this.children.forEach(resetFocusIfRemoved); this._text = String(v); this.children = []; }
@@ -646,7 +647,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
     'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
     'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
-    'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+    'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock', 'rec-announce',
     'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
   ];
   for (const id of ids) {
@@ -700,7 +701,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'call' ? require('../lib/sample-call').sampleDetail() : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later', 'education-point', 'education-done', 'education-skip'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -737,6 +738,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     setDark(dark) { theme.matches = dark; theme.changed(); },
     update: updates => listener({ type: 'update', updates }),
     speak: speaking => listener({ type: 'speaking', speaking }),
+    open: id => listener({ type: 'open', id }),
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -1009,6 +1011,158 @@ test('a deleted row starts collapsing even when the other calls stay unchanged',
   assert.equal(app.doc.querySelector('.call-row.leaving')?.dataset.callId, deleting.id);
   await new Promise(resolve => setTimeout(resolve, 210));
   assert.deepEqual(app.doc.querySelectorAll('.call-row').map(row => row.dataset.callId), [kept.id]);
+});
+
+test('the recording clock is never a live region; only Recording and Paused are announced, once each', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.html'), 'utf8');
+  const pill = /<span class="rec-pill"[^>]*>/.exec(html)[0];
+  assert.doesNotMatch(pill, /role=|aria-live/, 'the pill with the running clock is not announced');
+  assert.match(html, /<span class="sr" id="rec-announce" role="status" aria-live="polite" aria-atomic="true"><\/span>/);
+  const rec = (over) => ({ calls: [], recording: { active: true, status: 'recording', paused: false, elapsedSec: 69, ...over } });
+  const app = mountListApp(rec());
+  await new Promise((r) => setImmediate(r));
+  const said = app.byId.get('rec-announce');
+  assert.equal(said.textContent, '', 'opening the window mid-call says nothing');
+  app.pushState(rec({ elapsedSec: 70 }));
+  app.pushState(rec({ elapsedSec: 71 }));
+  assert.equal(said.textContent, '', 'the clock moving says nothing');
+  app.pushState(rec({ paused: true, status: 'paused', elapsedSec: 72 }));
+  assert.equal(said.textContent, 'Paused');
+  app.pushState(rec({ paused: false, elapsedSec: 73 }));
+  assert.equal(said.textContent, 'Recording');
+  app.pushState({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  assert.equal(said.textContent, '');
+});
+
+const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+
+test('a menu choice that does not move the focus returns it to the row ⋮', async () => {
+  const ready = { id: 'r1', title: 'Ready call', startedAt: Date.now() - 2000, durationSec: 120, state: 'ready', hasPage: true, people: [], app: 'Zoom' };
+  const app = mountListApp({ calls: [ready], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.doc.querySelector('[data-call-id="r1"] .row-more').click();
+  const copy = app.doc.querySelectorAll('.row-menu button').find((b) => b.textContent === 'Copy link');
+  copy.focus();
+  await copy.click();
+  await settle();
+  assert.equal(app.doc.querySelector('.row-menu'), null);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+});
+
+test('opening a call focuses its title, and Back by keyboard returns to its row', async () => {
+  const calls = ['a1', 'r1', 'z1'].map((id, i) => ({ id, title: `Call ${id}`, startedAt: Date.now() - (i + 1) * 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }));
+  const app = mountListApp({ calls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  const row = app.doc.querySelector('[data-call-id="r1"]');
+  row.focus();
+  await row.dispatch('keydown', { key: 'Enter' });
+  await settle();
+  assert.equal(app.doc.activeElement, app.byId.get('call-title'), 'the page starts on the call that opened');
+  assert.equal(app.byId.get('call-title').tabIndex, -1, 'the title takes focus but is not a Tab stop');
+  await app.byId.get('back').dispatch('click', { detail: 0 });
+  await settle();
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"]'), 'Back lands on the call that was open');
+  // Esc goes back the same way.
+  await app.doc.querySelector('[data-call-id="z1"]').dispatch('keydown', { key: 'Enter' });
+  await settle();
+  await app.doc._emit('keydown', { key: 'Escape', target: app.doc.activeElement });
+  await settle();
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="z1"]'));
+  // A pointer click on Back keeps today's look: nothing in the list takes the focus.
+  await app.doc.querySelector('[data-call-id="a1"]').click();
+  await settle();
+  app.doc.activeElement = app.doc.body;
+  await app.byId.get('back').dispatch('click', { detail: 1 });
+  await settle();
+  assert.equal(app.doc.activeElement, app.doc.body);
+});
+
+test('going back aims at one render: a row hidden by a search never takes the focus later', async () => {
+  const calls = [{ id: 'd1', title: 'Design review', startedAt: Date.now() - 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' },
+    { id: 'w1', title: 'Weekly sync', startedAt: Date.now() - 2000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }];
+  const app = mountListApp({ calls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await settle();
+  await app.search('Design');
+  app.open('w1'); // opened from outside the list, as the bar or a notification does
+  await settle();
+  await app.doc._emit('keydown', { key: 'Escape', target: app.doc.activeElement });
+  await settle();
+  const search = app.byId.get('call-search');
+  search.focus();
+  await app.search('');
+  await settle();
+  assert.equal(app.doc.activeElement, search, 'clearing the search keeps the focus in the field');
+});
+
+test('after going back to a call a search hides, state updates keep a focused row and an open ⋮ menu', async () => {
+  const calls = [{ id: 'd1', title: 'Design review', startedAt: Date.now() - 1000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' },
+    { id: 'w1', title: 'Weekly sync', startedAt: Date.now() - 2000, durationSec: 60, state: 'ready', hasPage: true, people: [], app: 'Zoom' }];
+  const state = { calls, recording: { active: false, status: 'idle', elapsedSec: 0 } };
+  const app = mountListApp(state);
+  await settle();
+  await app.search('Design');
+  app.open('w1');
+  await settle();
+  await app.doc._emit('keydown', { key: 'Escape', target: app.doc.activeElement });
+  await settle();
+  const row = app.doc.querySelector('[data-call-id="d1"]');
+  row.focus();
+  app.pushState(structuredClone(state));
+  app.pushState(structuredClone(state));
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="d1"]'), 'the focused row keeps the focus');
+  await app.doc.querySelector('[data-call-id="d1"] .row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu'));
+  app.pushState(structuredClone(state));
+  app.pushState(structuredClone(state));
+  assert.ok(app.doc.querySelector('.row-menu'), 'an open ⋮ menu stays open');
+  assert.ok(app.doc.querySelector('.row-menu').contains(app.doc.activeElement));
+});
+
+test('Get started focuses the card\'s main button when the person starts a step or presses Next, never on a refresh', async () => {
+  const E = require('../lib/education');
+  const steps = E.STEPS.slice(0, 2).map((st) => ({ id: st.id, title: st.title, done: false })); // two steps: the second card ends with Done
+  const pointer = (step, sel) => ({ step, view: 'calls', sel, title: `Title ${step}`, body: 'Body' });
+  const base = { calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, education: { steps, pointer: null, sample: 'sample' } };
+  const app = mountListApp(base, (msg) => (msg.type === 'education-done' ? { ok: true, next: msg.step === 'record' ? 'find' : null } : { ok: true }));
+  await settle();
+  // Shown by a refresh, without the person asking: the focus stays where it is.
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') } });
+  assert.equal(app.byId.get('edu-coach').hidden, false);
+  assert.equal(app.doc.activeElement, app.doc.body);
+  app.pushState(base);
+  // Started from the checklist: the card's Next takes the focus once it shows.
+  await app.doc.querySelector('.gs-step').click();
+  await settle();
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') } });
+  const next = app.byId.get('edu-coach').querySelector('.button.primary');
+  assert.equal(app.doc.activeElement, next);
+  // A later refresh of the same step doesn't take it back.
+  app.doc.activeElement = app.doc.body;
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('record', '#record') }, calls: [] });
+  assert.equal(app.doc.activeElement, app.doc.body);
+  // Next: the new card's main button has the focus, not the page.
+  await next.click();
+  await settle();
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('find', '#search-label') } });
+  assert.equal(app.byId.get('edu-coach').dataset.step, 'find');
+  assert.equal(app.doc.activeElement, app.byId.get('edu-coach').querySelector('.button.primary'));
+  // Done on the last step ends the guide: the focus moves to Help & what's new, not to the page. The card still shows
+  // when the answer comes (main refreshes first), and hides only with the next state.
+  const done = app.byId.get('edu-coach').querySelector('.button.primary');
+  assert.equal(done.textContent, 'Done');
+  await done.click();
+  await settle();
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'), 'Done: the focus is on Help & what\'s new');
+  app.pushState(base);
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'));
+  // Skip the same way.
+  app.pushState({ ...base, education: { ...base.education, pointer: pointer('find', '#search-label') } });
+  const skip = app.byId.get('edu-coach').querySelectorAll('.button.quiet').find((b) => b.textContent === 'Skip');
+  skip.focus();
+  await skip.click();
+  await settle();
+  app.pushState(base);
+  assert.equal(app.doc.activeElement, app.byId.get('nav-help'), 'Skip: the focus is on Help & what\'s new');
 });
 
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {

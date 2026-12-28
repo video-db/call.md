@@ -8357,7 +8357,9 @@ class Recorder {
       }
       const info = await commit(current => current);
       if (!info) return null;
-      if (ifEnough && !R.coachable(speechOf(T.segmentsFrom(store.readJsonLines(path.join(dir, 'events.jsonl')), Date.parse(info.started_at))))) return null;
+      // A file that is held is waited for: it is never taken for a call with too little speech.
+      const call = ifEnough ? await commit(current => savedCall(dir, current)) : null;
+      if (ifEnough && !(call && R.coachable(call.metrics.speechSec))) return null;
       const vdb = info && info.collection_id ? await this.client() : null;
       if (!await guard.waitForCapture()) return null;
       if (!vdb) {

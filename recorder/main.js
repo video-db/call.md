@@ -93,6 +93,7 @@ const { offerMove } = require('./lib/mac-move');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
 const { trayMenu, controlsMenu, appMenu, HELP_LINKS, recentCallsMenuItems, header: menuHeader, menuSymbolImage } = require('./lib/menus');
 const Q = require('./lib/prompts');
+const { createReminderMemory } = require('./lib/reminder-memory');
 const CC = require('./lib/callcard');
 const { frontApp } = require('./lib/frontapp');
 const { createAppIcons } = require('./lib/app-icon');
@@ -6583,13 +6584,20 @@ function stopAgentRuns(why) {
   if (meetingsJobStop) meetingsJobStop.abort(why);
 }
 
+const reminderMemory = createReminderMemory({ log });
 // A reminder is handled per occurrence (id@start) as soon as it appears. Explicit skips stay keyed by event id.
 function loadReminders(events, { tries = 1 } = {}) {
   const file = path.join(DATA, 'reminders.json');
   // One look only: this runs every few seconds, also during a call, and must not keep Mute, Pause or Stop waiting.
   const raw = store.readJsonHeld(file, { tries });
   // held: another program has the file just now. Nothing may be written over it, and no reminder shows on a guess.
-  if (!raw || typeof raw !== 'object') return { handled: {}, skipped: [], skippedAt: {}, held: raw === store.READ_BUSY };
+  // Refused for minutes, it counts as missing.
+  if (raw === store.READ_BUSY && !reminderMemory.refused()) return { handled: {}, skipped: [], skippedAt: {}, held: true };
+  if (raw !== store.READ_BUSY) reminderMemory.answered();
+  if (!raw || typeof raw !== 'object') {
+    const kept = reminderMemory.withUnsaved({ handled: {}, skippedAt: {} });
+    return { ...kept, skipped: Object.keys(kept.skippedAt) };
+  }
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   let known = Array.isArray(events) ? events : null;
   let hasUpcoming = Array.isArray(events);
@@ -6648,16 +6656,16 @@ function loadReminders(events, { tries = 1 } = {}) {
       }
     }
   }
-  const skipped = Object.keys(skippedAt);
   if (hasUpcoming && raw.version !== 2) dirty = true;
   if (dirty && (hasUpcoming || raw.version === 2)) {
     try {
-      store.writeJson(file, { version: 2, handled, skipped, skippedAt });
+      store.writeJson(file, { version: 2, handled, skipped: Object.keys(skippedAt), skippedAt });
     } catch {
       // Keep the in-memory view if disk write fails during a read.
     }
   }
-  return { handled, skipped, skippedAt };
+  const all = reminderMemory.withUnsaved({ handled, skippedAt }); // handled while the file couldn't be saved: with its next write
+  return { ...all, skipped: Object.keys(all.skippedAt) };
 }
 
 function markHandled(target, skip = false) {
@@ -6689,12 +6697,17 @@ function markHandled(target, skip = false) {
   const nextHandled = occ ? { ...handled, [occ]: now } : { ...handled };
   const nextSkippedAt = skip && id ? { ...skippedAt, [id]: now } : { ...skippedAt };
   const allMigrated = Object.keys(nextHandled).every((k) => S.isReminderKey(k));
-  store.writeJson(path.join(DATA, 'reminders.json'), {
-    ...(allMigrated ? { version: 2 } : {}),
-    handled: nextHandled,
-    skipped: Object.keys(nextSkippedAt),
-    skippedAt: nextSkippedAt,
-  });
+  try {
+    store.writeJson(path.join(DATA, 'reminders.json'), {
+      ...(allMigrated ? { version: 2 } : {}),
+      handled: nextHandled,
+      skipped: Object.keys(nextSkippedAt),
+      skippedAt: nextSkippedAt,
+    });
+    reminderMemory.saved();
+  } catch {
+    reminderMemory.keep({ handled: nextHandled, skippedAt: nextSkippedAt }); // a reminder still shows, and only once
+  }
 }
 
 /**

@@ -1061,6 +1061,22 @@ test('signed in, Connect has no Sign in button', async () => {
   assert.ok(!app.doc.querySelectorAll('.connect .lede button').some((b) => b.textContent === 'Sign in'), 'its ⓘ stays, with no Sign in');
 });
 
+test('What\'s new names each See it after its row for screen readers, and the visible words stay', async () => {
+  const E = require('../lib/education');
+  const content = E.loadContent('2.3.0');
+  const items = E.highlightsFor(content, { platform: 'darwin', signedIn: true });
+  const app = mountListApp({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, whatsNew: { version: '2.3.0', items, notes: [], changelog: [] } });
+  await settle();
+  await app.byId.get('nav-help').click();
+  await app.byId.get('help-whats-new').click();
+  await settle();
+  const buttons = app.doc.querySelectorAll('.wn-see-it');
+  assert.equal(buttons.length, items.length);
+  buttons.forEach((b, i) => {
+    assert.equal(b.textContent, 'See it');
+    assert.equal(b.getAttribute('aria-label'), `See it: ${items[i].title}`);
+  });
+});
 
 test('a menu choice that does not move the focus returns it to the row ⋮', async () => {
   const ready = { id: 'r1', title: 'Ready call', startedAt: Date.now() - 2000, durationSec: 120, state: 'ready', hasPage: true, people: [], app: 'Zoom' };

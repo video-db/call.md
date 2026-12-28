@@ -1934,6 +1934,7 @@
         copy.append(el('b', '', item.title));
         if (text(item.body)) copy.append(el('span', '', text(item.body)));
         const see = button('See it', 'button tonal small wn-see-it', () => runSeeIt(item.target));
+        see.setAttribute('aria-label', `See it: ${item.title}`); // three See it buttons: each named after its row
         see.dataset.target = item.target;
         row.append(copy, see);
         box.append(row);

@@ -4556,7 +4556,8 @@ class Recorder {
     m.wokeAt = now;
     this.resetEndSignals(m);
     // Nothing is captured while the computer sleeps: clip times leave the stretch out, as they do a pause.
-    if (slept !== null && !m.paused) this.append(m, { t: 'slept', from: m.sleptAt, to: now });
+    // In a pause it is left out already. The recording's file may lack it all the same, so it has a kind of its own (play-time.js).
+    if (slept !== null) this.append(m, { t: m.paused ? 'slept_in_pause' : 'slept', from: m.sleptAt, to: now });
     m.sleptAt = null;
     m.lastTickAt = now;
     if (!m.paused) m.clock.resume(now);
@@ -6448,7 +6449,8 @@ class Recorder {
     const eventsFile = path.join(dir, 'events.jsonl');
     const events = store.readJsonLines(eventsFile);
     const startedAt = Date.parse(info.started_at);
-    const lastTs = events.reduce((t, e) => (Number.isFinite(e.ts) ? Math.max(t, e.ts) : t), startedAt);
+    // After a sleep during a pause nothing was recorded yet: the call still ends at the pause.
+    const lastTs = events.reduce((t, e) => (Number.isFinite(e.ts) && e.t !== 'slept_in_pause' ? Math.max(t, e.ts) : t), startedAt);
     // A stop that wrote its "ended" line before it was cut off keeps it: one "ended" per meeting.
     const ended = events.filter((e) => e && e.t === 'ended').pop();
     const durationSec = ended && Number.isFinite(Number(ended.duration_sec)) ? Number(ended.duration_sec) : Math.max(0, Math.round((lastTs - startedAt) / 1000));

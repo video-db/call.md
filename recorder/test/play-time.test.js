@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const COACH = require('../lib/coach');
 const MIX = require('../lib/mix');
 const { fileClock, clipOf, playShown } = require('../lib/play-time');
 const { recordingStart } = require('../lib/recording-file');
@@ -169,6 +170,22 @@ test('a call cut off by a crash: its file goes on after the last saved line, so 
   }
   // Asleep for 10 s, and 10 s more in the file than in the call: the length can't say whether the file has the sleep.
   both(crashed(60, [...said, { t: 'slept', ts: ms(40), from: ms(30), to: ms(40) }], { length_sec: 64.8, began_at: iso(-4.8) }), [17.8, UNKNOWN]);
+});
+
+test('a sleep during a pause: a later line plays where it is, whether the file has the time of the sleep or not', () => {
+  // Paused from 20 to 340 s, asleep from 30 to 330 s of it.
+  const pause = [{ t: 'paused', ts: ms(20) }, { t: 'resumed', ts: ms(340) }];
+  const slept = { t: 'slept_in_pause', ts: ms(330), from: ms(30), to: ms(330) };
+  const made = (length, events = [slept]) => call(400, [says(13), ...pause, ...events, says(350)], { length_sec: length, began_at: iso(-4.8) });
+  both(made(104.8), [17.8, 54.8]); // without it
+  both(made(404.8), [17.8, 354.8]); // with it
+  both(made(250), [17.8, UNKNOWN]); // neither: nobody can say
+  // The page, its times, the talk share and the notes are the same as without that line in the log.
+  const shown = ({ recording: { clock, ...recording }, ...model }) => JSON.parse(JSON.stringify({ ...model, recording }, (key, value) => (key === 'index' || key === 'generatedAt' ? undefined : value))); // index: the line's place in the log
+  for (const length of [104.8, 404.8]) assert.deepEqual(shown(places(made(length)).model), shown(places(made(length, [])).model));
+  const { startedAt, endedAt, events } = MIX.clockFor(made(104.8));
+  for (const sec of [13, 25, 200, 350]) assert.equal(T.recordingOffset(events, startedAt, sec), T.recordingOffset(made(104.8, []).events, startedAt, sec));
+  assert.deepEqual(COACH.mutedSpansFrom(events, startedAt, endedAt), COACH.mutedSpansFrom(made(104.8, []).events, startedAt, endedAt));
 });
 
 test('an earlier call whose capture ran twice: as before', () => {

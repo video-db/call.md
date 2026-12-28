@@ -6237,7 +6237,8 @@ async function filed(t, relay, { before } = {}) {
   relay(c.folder, startedAt);
   await ctx.rec.stop('user');
   const file = path.join(dir, 'events.jsonl');
-  fs.appendFileSync(file, [{ t: 'paused', ts: at(25) }, { t: 'resumed', ts: at(45) }].map((e) => `${JSON.stringify(e)}\n`).join(''));
+  const pause = [{ t: 'paused', ts: at(25) }, { t: 'resumed', ts: at(45) }]; // before the end, as a call logs it
+  fs.writeFileSync(file, eventsIn(dir).flatMap((e) => (e.t === 'ended' ? [...pause, { ...e, ts: at(105) }] : [e])).map((e) => `${JSON.stringify(e)}\n`).join(''));
   store.writeJson(path.join(dir, 'info.json'), { ...infoOf(dir), ended_at: new Date(at(105)).toISOString() });
   c.fileReady({ durationSeconds: 110 });
   await until(() => relays(c).length === 1, 1000, 'the token');

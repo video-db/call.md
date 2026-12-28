@@ -499,8 +499,9 @@ for (const [what, soon] of Object.entries(SOON)) for (const when of ['its text i
   const { a, b, root } = setup(), aside = path.join(root, 'aside');
   const files = dir => fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]);
   const [first, second] = [files(a.dir), files(b.dir)];
-  const { openSync, renameSync } = fs;
-  let swapped = false;
+  const { openSync, renameSync, writeFileSync } = fs;
+  let swapped = false, written = 0;
+  t.mock.method(fs, 'writeFileSync', (to, ...args) => { if (swapped && typeof to === 'number') written++; return writeFileSync(to, ...args); });
   const swap = () => {
     swapped = true;
     renameSync(a.dir, aside);
@@ -516,8 +517,43 @@ for (const [what, soon] of Object.entries(SOON)) for (const when of ['its text i
   });
   assert.throws(() => beside(A, { x: 1 }, soon), { code: when === 'the move' ? 'ENOENT' : 'EANOTHER' });
   assert.equal(swapped, true);
+  assert.equal(written, 0, 'not even for a moment');
   assert.deepEqual(files(a.dir), second);
   assert.deepEqual(files(aside).filter(([name]) => !name.startsWith('.callmd-save-')), first);
+});
+
+test('The folder is swapped right after the check of it and before the text is written: the other call gets no byte', { skip: BESIDE && 'an open file keeps its folder in place there' }, t => {
+  const { a, b, root } = setup(), theirs = fs.readFileSync(path.join(b.dir, 'info.json'), 'utf8');
+  const { openSync, readFileSync, renameSync, writeFileSync } = fs;
+  let made = false, swapped = false, written = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => { made ||= path.basename(String(file)).startsWith('.callmd-save-'); return openSync(file, ...args); });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const data = readFileSync(file, ...args);
+    if (made && !swapped && file === path.join(a.dir, 'info.json')) { // what the check reads last
+      swapped = true;
+      renameSync(a.dir, path.join(root, 'aside'));
+      renameSync(b.dir, a.dir);
+    }
+    return data;
+  });
+  t.mock.method(fs, 'writeFileSync', (to, ...args) => { if (swapped && typeof to === 'number') written++; return writeFileSync(to, ...args); });
+  assert.throws(() => beside(A, { x: 1 }, false));
+  assert.deepEqual([swapped, written], [true, 0]);
+  assert.equal(readFileSync(path.join(a.dir, 'info.json'), 'utf8'), theirs);
+  assert.deepEqual(saves(a.dir), []);
+});
+
+for (const [what, soon] of Object.entries(SOON)) test(`A file that already has the name a ${what} chose gets nothing, also when it is a link to another one`, { skip: process.platform === 'win32' && 'links need a right there' }, t => {
+  const { a, root } = setup(), file = path.join(a.dir, 'info.json'), was = fs.readFileSync(file, 'utf8'), theirs = path.join(path.dirname(root), 'theirs-' + path.basename(root));
+  fs.writeFileSync(theirs, 'theirs', { mode: 0o600 });
+  const { openSync } = fs;
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    if (path.basename(String(name)).startsWith('.callmd-save-')) fs.symlinkSync(theirs, name);
+    return openSync(name, ...args);
+  });
+  assert.throws(() => beside(A, { x: 1 }, soon), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(theirs, 'utf8'), 'theirs');
+  assert.equal(fs.readFileSync(file, 'utf8'), was);
 });
 
 test('One wait for a folder: a drive that has no such wait counts as done, a real error does not', { skip: BESIDE && 'folders are not waited for there' }, t => {

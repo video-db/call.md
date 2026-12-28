@@ -364,8 +364,8 @@ function replacePlainly(c, file, data, before, intent, soon) {
     let saved = null; // which file it is, where numbers say so
     try {
       if (c.steady) saved = stamp(fs.fstatSync(fd, { bigint: true }));
-      if (saved && !soon) own(temp, saved);
       standing(c);
+      if (saved && !soon) own(temp, saved); // last: a folder that was swapped during the check doesn't have this file
       fs.writeFileSync(fd, data, { flush: !soon });
     } finally { fs.closeSync(fd); }
     before();

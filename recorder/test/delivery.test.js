@@ -78,7 +78,7 @@ test('the whole way: the kept process closes the file, gets a fresh token when i
   assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 4, 41, 42, 44], 'told whenever the shown whole percent changes, including 42 -> 44');
 
   client.delivered({ videoId: 'm-9', playerUrl: 'https://console.videodb.io/player?url=x', streamUrl: 'https://stream.example/x.m3u8' });
-  assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null }]]);
+  assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null, recording_id: 'live-cap-1-1' }]]);
   assert.equal(d.busy(), false);
   assert.equal(d.summary(), null);
   await until(() => client.calls.some((c) => c[0] === 'shutdown'), 500, 'the kept process to end');
@@ -607,7 +607,7 @@ test('events that were missed are caught by asking the capture process: a closed
   // It was delivered, and nothing was heard about that either.
   Object.assign(FakeCaptureClient.files[0], { stage: 'complete', result: { videoId: 'm-quiet', playerUrl: null, streamUrl: 'https://stream.example/q.m3u8' } });
   await until(() => seen.ready.length === 1, 1000, 'the look that finds it done');
-  assert.deepEqual(seen.ready[0], ['cap-1', { video_id: 'm-quiet', player_url: null, stream_url: 'https://stream.example/q.m3u8', length_sec: 480, partial: null }]);
+  assert.deepEqual(seen.ready[0], ['cap-1', { video_id: 'm-quiet', player_url: null, stream_url: 'https://stream.example/q.m3u8', length_sec: 480, partial: null, recording_id: 'live-cap-1-1' }]);
   assert.equal(relays(client).length, 1, 'a file on its way is not handed a token on every look');
 });
 

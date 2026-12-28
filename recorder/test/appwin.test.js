@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, summary, onSummary, platform, capturing, screenApi, env, taskbar } = {}) {
+function harness({ recording, select, summary, onSummary, platform, capturing, screenApi, env, taskbar } = {}) {
   const created = [];
   const requests = [];
   function requestActivation(win, started) {
@@ -86,6 +86,7 @@ function harness({ select, summary, onSummary, platform, capturing, screenApi, e
       if (id === 'electron') return electron;
       if (id === './windows') return windows;
       if (id === './lib/app-data') return appData;
+      if (id === './lib/play-time') return require('../lib/play-time');
       return require(id);
     },
     setTimeout, clearTimeout,
@@ -95,7 +96,7 @@ function harness({ select, summary, onSummary, platform, capturing, screenApi, e
   const controller = context.module.exports.createAppWindow({
     taskbar, onSummary,
     state: () => { calls.push('state'); return { calls: [] }; },
-    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed, summaryData: summary?.(id) }; },
+    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed, recording, summaryData: summary?.(id) }; },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
@@ -147,6 +148,21 @@ test('seeking is scoped to the selected call, valid recording time, and the exac
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3.5 })).ok, true);
   assert.equal(h.executions.length, 1);
   assert.match(h.executions[0], /v\.currentTime = 3\.5;/);
+});
+
+test("a click plays the moment's own place in the file, and jumps nowhere when there is none", async () => {
+  const click = async (clock) => {
+    const h = harness({ recording: { clock: { length: 70, sleeps: [], skips: [{ at: 20, sec: 15 }], ...clock } } }); h.controller.open('call-a'); h.addFrame();
+    return { answer: await h.invoke({ type: 'seek', id: 'call-a', at: 30 }), executions: h.executions };
+  };
+  const found = await click({ began: -4.8 });
+  assert.equal(found.answer.ok, true);
+  assert.match(found.executions[0], /v\.currentTime = 49\.8;/);
+  for (const clock of [{ began: 50 }, { unknown: true }]) {
+    const { answer, executions } = await click(clock);
+    assert.deepEqual({ ...answer }, { ok: false, message: 'The recording is not ready to play at this moment.' });
+    assert.deepEqual(executions, []);
+  }
 });
 
 test('a ready summary is offered once per view, whether ready at open or after processing', async () => {

@@ -2424,7 +2424,6 @@ async function creditsBack(source) {
     return false;
   }
   const url = (r && r.console_url) || (recorder.account && recorder.account.console_url) || BILLING_URL;
-  recorder.billingOpened();
   if (r?.plan && source === 'widget') upgrade.clicked('recordings'); // the bar's own button says Upgrade then
   openWeb(url, BILLING_URL);
   const text = r?.plan ? 'Still on a free account. Upgrade on the billing page, then record.' : 'Still out of credits. Add them on the billing page, then record.';
@@ -2709,7 +2708,6 @@ function onPillAction(id, slot, intent) {
     if (result.ok) startSignIn({ from: 'controls' });
     else flash({ kind: 'hint', text: result.message });
   } else if (id === 'billing') {
-    recorder.billingOpened();
     if (recorder.account?.plan) upgrade.clicked('recordings');
     openWeb((recorder.account && recorder.account.console_url) || BILLING_URL, BILLING_URL);
     setPill('credits', null);
@@ -3062,7 +3060,7 @@ const menuAction = (source) => ({
   restart: () => restartApp(),
   updates: () => { openSettings({ tab: 'account' }); return checkForUpdates(); },
   diagnostics: () => exportDiagnostics({ from: 'menu' }),
-  credits: () => { recorder.billingOpened(); openWeb(menuState().creditsUrl, BILLING_URL); },
+  credits: () => openWeb(menuState().creditsUrl, BILLING_URL),
   upgrade: () => { upgrade.clicked('recordings'); menuAction(source).credits(); },
   signin: () => startSignIn({ from: 'menu' }),
   'signin-reopen': () => startSignIn({ from: 'menu' }),
@@ -5424,7 +5422,6 @@ async function settingsInvoke(event, msg) {
   if (msg.type === 'update-restart') return restartForUpdate();
   if (msg.type === 'diagnostics') return exportDiagnostics({ parent: settingsParent(), from: 'settings' });
   if (msg.type === 'credits') {
-    recorder.billingOpened();
     openWeb(menuState().creditsUrl, BILLING_URL);
     return { ok: true };
   }

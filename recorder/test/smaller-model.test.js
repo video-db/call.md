@@ -71,7 +71,7 @@ for (const [how, refusal] of [['at once', refusedAtOnce], ['while waiting', refu
   });
 }
 
-test('the coach review does the same, and a refusal is remembered from one text to the next', async t => {
+test('the coach review does the same, each text asking for the larger model first', async t => {
   const ctx = fixture(t, ({ model }, _, prompt) => {
     if (model === 'pro') throw refusedAtOnce();
     return /coach/i.test(prompt) ? review : reply;
@@ -81,7 +81,7 @@ test('the coach review does the same, and a refusal is remembered from one text 
   assert.equal(call.coach().status, 'ready');
   assert.equal(call.coach().model, 'basic');
   await ctx.rec.summarizeMeeting(call.id);
-  assert.deepEqual(ctx.asked, ['pro', 'basic', 'basic'], 'the larger model is not asked again');
+  assert.deepEqual(ctx.asked, ['pro', 'basic', 'pro', 'basic']);
   assert.equal(call.summary().plan, 'free');
 });
 
@@ -116,7 +116,6 @@ test('no other failure asks the smaller model', async t => {
     await ctx.rec.summarizeMeeting(call.id);
     assert.deepEqual(ctx.asked, ['pro'], what);
     assert.equal(call.summary().reason, reason, what);
-    assert.equal(ctx.rec.refusedModel(), null, what);
   }
 });
 
@@ -148,40 +147,20 @@ test('when the smaller model is refused as well, the summary fails and does not 
   assert.deepEqual([call.summary().status, call.summary().reason], ['failed', 'error']);
 });
 
-test('a larger balance, another account or ten minutes brings the larger model back', async t => {
-  let paid = false;
-  const ctx = fixture(t, ({ model }) => { if (model === 'pro' && !paid) throw refusedAtOnce(); return reply; });
-  let n = 0;
-  const next = async () => {
-    const call = ctx.call(`2026-12-10-0900-${++n}`);
-    ctx.asked.length = 0;
-    await ctx.rec.summarizeMeeting(call.id);
-    return ctx.asked.join();
-  };
-  ctx.rec.noteBalance({ credit_balance: 4 });
-  assert.equal(await next(), 'pro,basic');
-  ctx.rec.noteBalance({ credit_balance: 3.9 });
-  assert.equal(await next(), 'basic', 'spending is no reason to ask again');
-  paid = true;
-  ctx.rec.noteBalance({ credit_balance: 10.9 });
-  assert.equal(await next(), 'pro', 'credit was added');
-
-  paid = false;
-  assert.equal(await next(), 'pro,basic');
-  ctx.rec.forgetCredits(false);
-  assert.equal(await next(), 'pro,basic', 'signed out, or in as someone else');
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 11 * 60_000 });
-  assert.equal(await next(), 'pro,basic', 'ten minutes later');
-});
-
-test('a refusal that arrives after the account changed is not held against the new account', async t => {
-  const ctx = fixture(t, ({ model }) => {
-    if (model !== 'pro') return reply;
-    ctx.rec.forgetCredits(false);
-    throw refusedAtOnce();
-  });
-  await ctx.rec.summarizeMeeting(ctx.call('2026-12-10-0900-one').id);
-  assert.equal(ctx.rec.refusedModel(), null);
+test('refused, then paid: the very next summary and review use the larger model, whether the balance was ever read or not', async t => {
+  for (const balance of [null, 4]) {
+    let paid = false;
+    const ctx = fixture(t, ({ model }, _, prompt) => { if (model === 'pro' && !paid) throw refusedAtOnce(); return /coach/i.test(prompt) ? review : reply; });
+    if (balance !== null) ctx.rec.noteBalance({ credit_balance: balance });
+    const free = ctx.call('2026-12-10-0900-one');
+    await ctx.rec.summarizeMeeting(free.id);
+    assert.deepEqual([free.summary().model, free.summary().plan, ctx.asked.splice(0)], ['basic', 'free', ['pro', 'basic']]);
+    paid = true; // on the billing page, with nothing read since
+    const next = ctx.call('2026-12-10-1000-two');
+    await ctx.rec.summarizeMeeting(next.id);
+    await ctx.rec.coachReview(next.id);
+    assert.deepEqual([next.summary().model, 'plan' in next.summary(), next.coach().model, ctx.asked], ['pro', false, 'pro', ['pro', 'pro']], `balance ${balance}`);
+  }
 });
 
 test('Summaries turned off, or Quit, between the two requests sends nothing more', async t => {

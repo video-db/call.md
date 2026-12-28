@@ -76,9 +76,7 @@ const AI_TIP_MIN_WORDS = 60; // and only when enough was said in the last five m
 const AI_TIP_TIMEOUT_MS = 30_000; // a tip that takes longer is no longer timely
 const AI_TIP_BACKOFF_MS = 300_000; // after a failed call, wait five minutes
 const AI_REVIEW_TIMEOUT_MS = 180_000;
-// The model that writes when VideoDB refuses the larger one, and how long that refusal is remembered.
-const SMALLER_MODEL = 'basic';
-const MODEL_REFUSED_MS = 10 * 60_000;
+const SMALLER_MODEL = 'basic'; // writes when VideoDB refuses the larger one
 /** The summary from the person's Claude Code (lib/claude-direct.js): { ok, text } or { ok: false, reason }. */
 function claudeText(prompt, log, canSend) {
   const agent = claudeDirect.agentFor();
@@ -2856,7 +2854,6 @@ class Recorder {
     this.balance = null;
     this.balanceTried = 0;
     this.creditCheck = null;
-    this.modelRefused = null;
     this.balanceAccount = (this.balanceAccount || 0) + 1; // a read still on its way was for the last account
     if (this.account) {
       this.account = null;
@@ -2932,37 +2929,19 @@ class Recorder {
     const balance = credits.balanceOf(usage);
     this.balance = Number.isFinite(balance) ? { balance, currency: credits.currencyOf(usage) } : null;
     this.balanceTried = Date.now();
-    const refused = this.modelRefused;
-    if (!refused || !this.balance) return;
-    // Credit was added: the next summary asks for the larger model again.
-    if (refused.balance !== null && balance > refused.balance) this.modelRefused = null;
-    else refused.balance = balance;
   }
 
-  /** The account's plan from VideoDB, or null when signed out. A paid one may use the larger model again. */
+  /** The account's plan from VideoDB, or null when signed out. */
   async readPlan(client) {
-    const account = this.balanceAccount;
     const vdb = client || await this.client();
     if (!vdb) return null;
-    const plan = await withTimeout(this.readClient(vdb, (c) => c.plan()), CREDIT_CHECK_MS, 'The plan check');
-    if (plan.limited === false && account === this.balanceAccount) this.modelRefused = null;
-    return plan;
-  }
-
-  /** Billing was opened: credit may be added there, so the next text asks for the larger model again. */
-  billingOpened() {
-    this.modelRefused = null;
-  }
-
-  /** What VideoDB said when it refused the larger model for this account, while that still holds, or null. */
-  refusedModel() {
-    if (this.modelRefused && Date.now() - this.modelRefused.at >= MODEL_REFUSED_MS) this.modelRefused = null;
-    return this.modelRefused || null;
+    return withTimeout(this.readClient(vdb, (c) => c.plan()), CREDIT_CHECK_MS, 'The plan check');
   }
 
   /**
    * The summary's and the coach's text. A free account may not use the larger model, so when VideoDB refuses the model
-   * itself, the same prompt goes once to the smaller one. Every other failure is the caller's, as it is.
+   * itself, the same prompt goes once to the smaller one. Every other failure is the caller's, as it is. The larger one is
+   * asked first every time: a refusal costs nothing, and someone who has just paid gets it with the next text.
    * A sign-in renewed meanwhile gets each request one more try with the new token. A reply lost while waiting for it
    * is written, and paid for, a second time; never a third.
    * goOn: whether the text is still wanted before another request. Resolves { raw, model, refused }, or null when it isn't.
@@ -2980,20 +2959,16 @@ class Recorder {
         return withTimeout(client.generateText(collectionId, prompt, { ...options, model: name }), AI_REVIEW_TIMEOUT_MS, what);
       }, (error) => { expired = error; });
     };
-    let refused = this.refusedModel();
-    if (!refused) {
-      try {
-        const raw = await ask(model);
-        return raw === unwanted ? null : { raw, model, refused: null };
-      } catch (error) {
-        const refusal = credits.asModelRefusal(error);
-        if (!refusal) throw error;
-        refused = { ...refusal, at: Date.now(), balance: this.balance?.balance ?? null };
-        if (account === this.balanceAccount) this.modelRefused = refused;
-        this.log('info', 'VideoDB refused the larger model; the smaller one writes', { free: refused.free });
-      }
-      if (!await goOn()) return null;
+    let refused = null;
+    try {
+      const raw = await ask(model);
+      return raw === unwanted ? null : { raw, model, refused };
+    } catch (error) {
+      refused = credits.asModelRefusal(error);
+      if (!refused) throw error;
+      this.log('info', 'VideoDB refused the larger model; the smaller one writes', { free: refused.free });
     }
+    if (!await goOn()) return null;
     const raw = await ask(SMALLER_MODEL);
     return raw === unwanted ? null : { raw, model: SMALLER_MODEL, refused };
   }

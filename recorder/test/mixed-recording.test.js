@@ -620,11 +620,14 @@ test('only the step that fails is tried once more; after the second failure it i
 
   // It fails twice: not saved, and nothing else changes.
   const twice = setup({ sdkOverrides: { ...BOTH_READY, downloadStarts: [httpError(400, 'Cannot download this stream.'), httpError(400, 'Cannot download this stream.')] } });
+  const sent = [];
+  twice.rec.d.track = (...event) => sent.push(event);
   const bad = await mixed(twice);
   await until(() => saveOf(bad).status === 'failed', 2000, 'the save to be given up');
   const exp = infoOf(bad.dir).export;
   assert.deepEqual([exp.status, exp.source, exp.player_url, exp.video_id, exp.save.reason], ['ready', 'mix', 'https://console.videodb.io/player?url=mix-1', undefined, 'failed']);
   assert.deepEqual([twice.state.downloads.length, twice.state.uploads.length], [2, 0]);
+  assert.deepEqual(sent.filter(([name]) => name === 'callmd_recording_failed'), [['callmd_recording_failed', { stage: 'save', error_code: 'failed' }]]);
   await tick(60);
   assert.equal(twice.state.downloads.length, 2, 'not asked again');
   assert.doesNotMatch(pageOf(bad), /chatgpt\.com|http-equiv="refresh"/);
@@ -673,10 +676,14 @@ test("a free account may not have the file: asked once, given up at VideoDB's an
   const refused = Object.assign(httpError(403, 'Downloading and exporting is available once you add credits (from $5)'), { code: 'feature_requires_pro' });
   refused.response.data = { ...refused.response.data, error_code: 'feature_requires_pro', data: { feature: 'download' } };
   const ctx = setup({ sdkOverrides: { ...BOTH_READY, downloadStarts: [refused] } });
+  const sent = [];
+  ctx.rec.d.track = (...event) => sent.push(event);
   const mt = await mixed(ctx);
   await until(() => saveOf(mt).status, 2000, 'the save to end');
   await tick(60);
-  assert.deepEqual([saveOf(mt).status, saveOf(mt).reason, ctx.state.downloads.length, ctx.state.uploads.length], ['failed', 'failed', 1, 0]);
+  assert.deepEqual([saveOf(mt).status, saveOf(mt).reason, ctx.state.downloads.length, ctx.state.uploads.length], ['failed', 'plan_limit', 1, 0]);
+  assert.deepEqual(sent.filter(([name]) => name === 'callmd_recording_failed'), [], 'a plan that says no is not a failed recording');
+  assert.equal(sent.filter(([name]) => name === 'callmd_recording_ready').length, 1);
   assert.deepEqual([infoOf(mt.dir).export.status, infoOf(mt.dir).export.player_url], ['ready', 'https://console.videodb.io/player?url=mix-1']);
   assert.ok(!ctx.notes.some((n) => /credit/i.test(n.body)));
   assert.equal(ctx.rec.account, null, 'recording is not blocked');
@@ -698,9 +705,12 @@ test("a plan's limit that refuses a step is in the log, once for each kind", asy
 
 test('saving is followed for a limited time, then given up (VID-11)', async () => {
   const ctx = setup({ sdkOverrides: { ...BOTH_READY, downloadResult: 'processing' }, timing: { saveVideoWaitMs: 60 } });
+  const sent = [];
+  ctx.rec.d.track = (...event) => sent.push(event);
   const mt = await mixed(ctx);
   await until(() => saveOf(mt).status === 'failed', 2000, 'the save to time out');
   assert.equal(saveOf(mt).reason, 'timeout');
+  assert.deepEqual(sent.filter(([name]) => name === 'callmd_recording_failed'), [['callmd_recording_failed', { stage: 'save', error_code: 'timeout' }]]);
   assert.equal(infoOf(mt.dir).export.status, 'ready');
   await ctx.rec.shutdown();
 });

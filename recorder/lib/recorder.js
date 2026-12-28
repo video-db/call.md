@@ -5669,7 +5669,7 @@ class Recorder {
       if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
       const blocked = this.guardCredit(error);
-      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'failed', job.origin); // the plan says no: waiting for hours is no use
+      if (blocked && credits.asPlanLimit(error)) return this.saveFailed(meetingId, 'plan_limit', job.origin); // the plan says no: waiting for hours is no use
       if (blocked || unreachable(error)) return 'pending';
       if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
@@ -5701,7 +5701,8 @@ class Recorder {
   /** The recording could not be saved as a video. The recording link is untouched; the review page stops waiting for it. */
   saveFailed(meetingId, reason, origin) {
     if (this.writeSave(meetingId, { status: 'failed', reason, at: new Date().toISOString() }, {}, origin)) {
-      this.track('callmd_recording_failed', { stage: 'save', error_code: reason });
+      // The plan's refusal is no failure: the recording is ready. So it's not in the usage events.
+      if (reason !== 'plan_limit') this.track('callmd_recording_failed', { stage: 'save', error_code: reason });
       this.log('warn', 'the recording was not saved as a video', { meetingId, reason });
       this.rerenderReview(meetingId, origin);
     }

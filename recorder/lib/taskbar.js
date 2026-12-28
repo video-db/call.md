@@ -50,7 +50,7 @@ function createTaskbar({ app, win, program, args, log, now = () => performance.n
       })));
       if (!ok) why = 'refused';
     } catch (error) {
-      why = String(error.message);
+      why = String(error?.message || 'failed');
     }
     if (why) {
       nextAt = now() + RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)];

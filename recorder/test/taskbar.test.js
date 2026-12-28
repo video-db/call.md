@@ -130,12 +130,21 @@ test('a refused jump list is logged once and offered again rarely, or at once wh
   assert.deepEqual(logs.slice(1), [['warn', 'Windows did not accept the taskbar tasks', 'no shell'], ['info', 'Windows accepted the taskbar tasks again', undefined]]);
   assert.deepEqual(tried.slice(7), [[1815, 'Stop Recording'], [1825, 'Stop Recording'], [1845, 'New Recording']]);
 
+  // An error without a message is a refusal too.
+  answer = () => { throw new Error(); };
+  run('recording', 1);
+  answer = () => true;
+  run('recording', 10);
+  assert.deepEqual(tried.slice(10), [[1905, 'Stop Recording'], [1915, 'Stop Recording']]);
+  run('idle', 1);
+  tried.length = 0;
+
   // The list Windows still shows is right again: nothing to offer. The next change is offered at once.
   answer = () => false;
   run('recording', 2);
   run('idle', 2);
   run('recording', 2);
-  assert.deepEqual(tried.slice(10).map(([at]) => at), [1905, 1909]);
+  assert.deepEqual(tried.map(([at]) => at), [1917, 1921]);
 });
 
 test('a rejected jump list retries on an unchanged tray refresh until published', () => {

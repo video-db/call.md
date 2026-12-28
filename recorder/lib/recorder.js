@@ -4617,7 +4617,7 @@ class Recorder {
     // Written last: what was unmuted or shown before is in the log too. Not after Call.md itself was closed in the call.
     const ended = events.find((e) => e.t === 'ended');
     if (!ended) return info.status === 'recording' ? undefined : null;
-    if (ended.reason === 'interrupted') return null;
+    if (ended.reason === 'interrupted' || ended.kept) return null; // from the marks file: a window shown or a restart can be missing
     const { startedAt, endedAt } = MIX.clockFor({ info, events });
     const says = (r) => (r.sec >= SILENT_SEC ? true : r.on < SILENT_SEC || !r.screen ? false : null);
     return new Map(MIX.soundByRun(events, startedAt, endedAt).filter((r) => r.recording).map((r) => [r.recording, says(r)]));

@@ -243,6 +243,17 @@ test('Call.md was closed during the call: its log may lack an unmute, so the lon
   assert.deepEqual(sent(), [files()[1].recordingId]);
 });
 
+test('"ended" came from outside the log after a drive that failed: a window can be missing there, so the longest goes', async (t) => {
+  const ctx = setup(t);
+  const m = await crashed(ctx, MUTED);
+  const file = path.join(m.dir, 'events.jsonl');
+  fs.writeFileSync(file, eventsOf(m.dir).map((e) => `${JSON.stringify(e.t === 'ended' ? { ...e, kept: true } : e)}\n`).join(''));
+  assert.equal(ctx.rec.fileSound(m.captureSessionId), null);
+  close();
+  await until(() => sent().length === 1, 3000, 'the token');
+  assert.deepEqual(sent(), [files()[1].recordingId]);
+});
+
 test("the new file's name isn't known yet when the recorder runs again: the mutes are applied at once, and the longest goes", async (t) => {
   const { emit } = FakeCaptureClient.prototype;
   t.mock.method(FakeCaptureClient.prototype, 'emit', function (name, ...args) {

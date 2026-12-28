@@ -85,8 +85,8 @@ function drives(c, dataDir, disk) {
 // ------------------------------------------------------------------ the call
 
 /**
- * Refuses while the call's folder holds a recording claim, also a dead one: the next launch removes that of a finished
- * call by itself, so a Delete never judges one.
+ * Refuses while the call's folder holds a recording claim, also a dead one: a Delete never judges one. The sweep at
+ * launch removes that of a finished call (call-files.js), with one try each time.
  */
 function noClaim(c) {
   const text = Claim.read(c);

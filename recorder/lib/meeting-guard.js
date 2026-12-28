@@ -471,5 +471,5 @@ function updateIndexLocked(c, transform) {
   return next;
 }
 
-module.exports = { GONE_MS, investigate, listHeldElsewhere, gone, look, deleted, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
+module.exports = { digest, GONE_MS, investigate, listHeldElsewhere, gone, look, deleted, notDeleting, leftovers, whoIs, compare, tempName, MARKER, RECORDING, withDelete, withMutation, withRepair, claimNew, withIndex, clearThread, refuse,
   sweepStages, updateIndexLocked, hasReservations, fingerprint, tombstonePath, check, replace };

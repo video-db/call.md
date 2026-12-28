@@ -229,5 +229,5 @@ function threadEnded(id) {
   ended.add(id);
 }
 
-module.exports = { stat, stamp, fingerprint, fail, token, parse, judge, abandoned, investigate, investigateLocks, holderOf,
+module.exports = { stat, stamp, fingerprint, fail, token, parse, thisComputer, judge, abandoned, investigate, investigateLocks, holderOf,
   heldElsewhere, prepare, acquire, learn, holder, useProfile, threadEnded, DEAD, ALIVE, UNKNOWN };

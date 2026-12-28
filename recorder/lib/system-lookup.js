@@ -76,4 +76,4 @@ async function birth(pid) {
   return birthNow(pid);
 }
 
-module.exports = { boot, bootNow, birth, birthNow, once, powershell, FOLDER_MS };
+module.exports = { ask, boot, bootNow, birth, birthNow, once, powershell, FOLDER_MS };

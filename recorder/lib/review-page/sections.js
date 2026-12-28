@@ -7,6 +7,7 @@
  */
 
 const { clip, clockOf, coachable, mergeTurns, momentsFor, NO_COACH, NO_SPEECH } = require('../review');
+const { UNNAMED } = require('../transcript');
 const { esc, ICONS, chip, personLabel, boxHead } = require('./util');
 const { miniMarkdown } = require('./markdown');
 
@@ -78,19 +79,23 @@ function renderMoments(model) {
  */
 function renderTranscript(model) {
   const rows = [];
-  for (const t of mergeTurns(model.segments, Infinity)) rows.push({ at: t.start, kind: t.src, text: t.text, who: personLabel(model, t), shade: t.shade });
+  mergeTurns(model.lines, Infinity).forEach((t, i, turns) => {
+    // The first of a run of lines whose speaker isn't known says why.
+    const tip = t.unnamed && !turns[i - 1]?.unnamed ? "These words were filled in after the call. Who said each line isn't known." : '';
+    rows.push({ at: t.start, kind: t.unnamed ? 'unnamed' : t.src, text: t.text, who: personLabel(model, t), shade: t.shade, tip });
+  });
   for (const n of model.nudges) rows.push({ at: n.at, kind: 'coach', text: n.message });
   for (const a of model.alerts) rows.push({ at: a.at, kind: 'alert', text: `${a.label}: ${a.text}` });
   rows.sort((a, b) => a.at - b.at);
   // With no speech the coach's take already says so.
   if (!rows.length) return '';
-  const name = { me: 'You', them: 'Them', coach: 'Coach', alert: 'Alert' };
+  const name = { me: 'You', them: 'Them', coach: 'Coach', alert: 'Alert', unnamed: UNNAMED };
   const items = rows
-    .map((r) => `<li class="tr-row l-${esc(r.kind)}"><span class="l-at">${esc(clockOf(r.at))}</span><span class="l-who"><i class="key key-${esc(r.kind)}${Number.isInteger(r.shade) ? ` s${r.shade}` : ''}"></i>${esc(r.who || name[r.kind])}</span><p dir="auto">${esc(r.text)}</p></li>`)
+    .map((r) => `<li class="tr-row l-${esc(r.kind)}"><span class="l-at">${esc(clockOf(r.at))}</span><span class="l-who"${r.tip ? ` title="${esc(r.tip)}"` : ''}><i class="key key-${esc(r.kind)}${Number.isInteger(r.shade) ? ` s${r.shade}` : ''}"></i>${esc(r.who || name[r.kind])}</span><p dir="auto">${esc(r.text)}</p></li>`)
     .join('');
   const copy = `<button class="tr-copy" type="button" aria-label="Copy the transcript">${ICONS.copy}${ICONS.copied}<span class="tr-copy-tip" aria-hidden="true"><span class="t-copy">Copy transcript</span><span class="t-done">Copied</span><span class="t-fail">Couldn’t copy</span></span></button><span class="sr-only" id="tr-copy-status" role="status"></span>`;
-  const lines = model.segments.length === 1 ? '1 line' : `${model.segments.length} lines`;
-  return `<section class="transcript box box-soft${model.people && model.people.length ? ' named' : ''}" id="transcript" aria-labelledby="tr-h">${copy}<details><summary><span class="box-icon" aria-hidden="true">${ICONS.message}</span><h2 id="tr-h">Transcript</h2><span class="count">${lines}</span><span class="tr-toggle" aria-hidden="true"><span class="if-closed">Show</span><span class="if-open">Hide</span></span></summary><ol>${items}</ol><div class="tr-end-bar"><a class="tr-bottom" href="#tr-end" aria-label="Go to the end of the transcript">${ICONS.arrowDown}</a></div><span id="tr-end"></span></details></section>`;
+  const lines = model.lines.length === 1 ? '1 line' : `${model.lines.length} lines`;
+  return `<section class="transcript box box-soft${model.people && model.people.length ? ' named' : ''}${model.lines.some((l) => l.unnamed) ? ' unnamed' : ''}" id="transcript" aria-labelledby="tr-h">${copy}<details><summary><span class="box-icon" aria-hidden="true">${ICONS.message}</span><h2 id="tr-h">Transcript</h2><span class="count">${lines}</span><span class="tr-toggle" aria-hidden="true"><span class="if-closed">Show</span><span class="if-open">Hide</span></span></summary><ol>${items}</ol><div class="tr-end-bar"><a class="tr-bottom" href="#tr-end" aria-label="Go to the end of the transcript">${ICONS.arrowDown}</a></div><span id="tr-end"></span></details></section>`;
 }
 
 module.exports = { renderCoach, renderMoments, renderSummary, renderTranscript };

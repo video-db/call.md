@@ -77,6 +77,8 @@
     const tick = doc.createElementNS(svg.namespaceURI, 'path'); tick.setAttribute('d', 'M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z'); svg.append(tick); box.append(svg);
     return box;
   }
+  /** Where a row comes from. unnamed_at: words nobody can say who spoke, kept apart from at (lib/summary-ai.js). */
+  const timeOf = (row) => row.at ?? row.unnamed_at;
   /** One row of a section: a dot or the action item's tick box, the words, the owner and the time that plays it. */
   function item(ctx, row, action) {
     const { el } = ctx, line = el('li', 'item'), words = el('span', 'item-text');
@@ -86,14 +88,14 @@
     else { mark = el('i', 'dot'); mark.setAttribute('aria-hidden', 'true'); }
     words.append(el('span', 'item-words', said.text));
     if (said.owner) words.append(el('span', 'owner', said.owner));
-    const c = ctx.chip(row.at, text(row.quote)); if (c) words.append(c);
+    const c = ctx.chip(timeOf(row), text(row.quote)); if (c) words.append(c);
     line.append(mark, words);
     return line;
   }
   function structured(ctx, pane, data) {
     const { el } = ctx;
     for (const row of rowsOf(data.overview)) {
-      const p = el('p', 'outcome', row.text), c = ctx.chip(row.at, text(row.quote)); if (c) p.append(c);
+      const p = el('p', 'outcome', row.text), c = ctx.chip(timeOf(row), text(row.quote)); if (c) p.append(c);
       pane.append(p);
     }
     for (const [key, label] of SECTIONS) {

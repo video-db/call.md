@@ -4137,7 +4137,7 @@ test('capture 0.3.10 battery: a start refused for the battery says so, once, and
   await ctx.rec.shutdown();
 });
 
-test('capture 0.3.10 system notices: an overloaded computer is a log line at its edges, nothing on screen; losing the live streams mid-recording says the existing line once', async () => {
+test('capture 0.3.10 system notices: an overloaded computer is a log line at its edges, nothing on screen; losing the live streams mid-recording never says the call has no live transcript', async () => {
   const ctx = setup();
   const m = await started(ctx, { title: 'Weekly sync' });
   const client = m.capture.client;
@@ -4168,9 +4168,8 @@ test('capture 0.3.10 system notices: an overloaded computer is a log line at its
 
   assert.ok(m.streams.me || m.streams.them, 'the live streams had come');
   notice('LIVE_UNAVAILABLE');
-  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length, 1);
   notice('LIVE_UNAVAILABLE');
-  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\./).length, 1, 'once');
+  assert.equal(flashed(ctx, /^Live transcript not available for this call/).length, 0, 'it had begun, so it is only away (live-gap.test.js)');
   assert.equal(ctx.rec.status, 'recording', 'the recording goes on');
   await ctx.rec.stop();
   await ctx.rec.shutdown();

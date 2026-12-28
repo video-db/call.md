@@ -447,6 +447,9 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .turn:last-child { border-bottom: 0; }
 .turn .who { position: relative; display: flex; align-items: baseline; gap: 8px; margin: 0 0 3px; font-size: 13px; line-height: 18px; font-weight: 730; overflow-wrap: anywhere; }
 .turn .who.you { color: var(--tonal-fg); }
+.turn .who.unnamed { color: var(--faint); font-weight: 560; white-space: nowrap; }
+.turn .who .info { align-self: center; height: 18px; }
+.turn:has(.info:hover, .info:focus-visible) { position: relative; z-index: 1; } /* its tip, over the next turn */
 .turn .who .t { padding: 0; color: var(--faint); font-size: 11.5px; line-height: 14px; font-weight: 490; font-variant-numeric: tabular-nums; }
 .turn .who .t:hover { color: var(--text); }
 .bub { position: relative; isolation: isolate; display: block; width: 100%; max-width: 100%; margin: 0 -6px; padding: 3px 6px; border-radius: 6px; background: transparent; text-align: left; font-size: 13.5px; line-height: 20px; font-weight: 490; overflow-wrap: anywhere; }

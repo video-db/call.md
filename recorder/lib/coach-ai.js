@@ -12,7 +12,7 @@
  * the VideoDB SDK turns snake_case keys into camelCase.
  */
 
-const { formatClock, formatDuration, parseClock } = require('./transcript');
+const { formatClock, formatDuration, parseClock, UNNAMED } = require('./transcript');
 const { shorten } = require('./coach');
 
 const DEFAULT_COACH_PROMPT =
@@ -39,7 +39,7 @@ function coachPromptFrom(settings) {
 
 /** "[12:03] Them: ..." lines, with the middle left out when a call is very long. */
 function transcriptLines(segments, maxChars = MAX_TRANSCRIPT_CHARS) {
-  const lines = segments.map((s) => `[${formatClock(s.start)}] ${s.src !== 'me' && s.name ? clean(s.name, 60) : SPEAKER[s.src] || 'Them'}: ${clean(s.text, 2000)}`);
+  const lines = segments.map((s) => `[${formatClock(s.start)}] ${s.unnamed ? UNNAMED : s.src !== 'me' && s.name ? clean(s.name, 60) : SPEAKER[s.src] || 'Them'}: ${clean(s.text, 2000)}`);
   const total = lines.reduce((n, l) => n + l.length + 1, 0);
   if (total <= maxChars) return lines.join('\n');
   // Keep the opening and the close, which matter most for a review.
@@ -80,9 +80,11 @@ function factLines(model) {
 
 /** The prompt for the coach's review of a whole call. */
 function reviewPrompt(model, userPrompt = DEFAULT_COACH_PROMPT) {
+  const lines = model.lines || model.segments; // with the ones nobody can say who spoke
   const when = model.startedAt ? new Date(model.startedAt).toISOString().slice(0, 10) : '';
   return [
     'You are a conversation coach. The person you coach is "You" in the transcript below. "Them" is everyone else on the call; some of them may appear by name or as "Speaker A", "Speaker B". Write your review of the whole call.',
+    ...(lines.some((s) => s.unnamed) ? [`Lines from "${UNNAMED}" were heard, but nobody knows who said them; two of them in a row can be two people. Use them to understand the call, but never coach the person on them, and never say or guess who said them. They are in none of the numbers.`] : []),
     '',
     'What the person wants from their coach, in their own words:',
     '"""',
@@ -94,7 +96,7 @@ function reviewPrompt(model, userPrompt = DEFAULT_COACH_PROMPT) {
     factLines(model),
     '',
     'Transcript (times are minutes:seconds into the recording):',
-    transcriptLines(model.segments),
+    transcriptLines(lines),
     '',
     DATA_RULE,
     '',

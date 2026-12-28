@@ -7,10 +7,13 @@
   const F = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const { list, text, sec, clock } = F;
 
-  const speaker = (line) => line.src === 'me' ? 'You' : text(line.name) || 'Them';
+  // unnamed: filled in after the call where nobody can say who spoke (lib/transcript.js linesFrom).
+  const speaker = (line) => line.unnamed ? 'Unknown speaker' : line.src === 'me' ? 'You' : text(line.name) || 'Them';
+  const UNNAMED_TIP = "These words were filled in after the call. Who said each line isn't known.";
   /**
    * The lines that match a search (in the speaker's name or the words), grouped into turns: one speaker's lines in a
-   * row share a name. [{ src, name, start, lines: [{ start, text }] }].
+   * row share a name. A line without a known speaker is always a turn of its own, since the next can be someone else's;
+   * first marks the one a run of them begins with. [{ src, name, start, lines: [{ start, text }], unnamed?, first? }].
    */
   function transcriptTurns(segments, query = '') {
     const q = text(query).trim().toLocaleLowerCase(), turns = [];
@@ -19,6 +22,7 @@
       const name = speaker(line);
       if (q && !`${name} ${line.text}`.toLocaleLowerCase().includes(q)) continue;
       const last = turns[turns.length - 1], src = line.src === 'me' ? 'me' : 'them';
+      if (line.unnamed) { turns.push({ src: null, unnamed: true, first: !last?.unnamed, name, start: line.start, lines: [{ start: line.start, text: line.text }] }); continue; }
       if (last && last.src === src && last.name === name) last.lines.push({ start: line.start, text: line.text });
       else turns.push({ src, name, start: line.start, lines: [{ start: line.start, text: line.text }] });
     }
@@ -36,13 +40,13 @@
   function fill(ctx) {
     const { doc, el, button, S } = ctx, pane = doc.getElementById('transcript-lines'); if (!pane) return; pane.replaceChildren();
     const query = S.transcriptQuery;
-    for (const turn of transcriptTurns(S.model.segments, query)) {
-      const box = el('div', 'turn'), who = el('div', `who${turn.src === 'me' ? ' you' : ''}`), name = el('span');
+    for (const turn of transcriptTurns(S.model.lines, query)) {
+      const box = el('div', 'turn'), who = el('div', `who${turn.unnamed ? ' unnamed' : turn.src === 'me' ? ' you' : ''}`), name = el('span');
       const total = turn.lines.length;
       if (who.style) who.style.zIndex = String(total + 1);
       name.append(highlighted(ctx, turn.name, query));
       const time = button(clock(turn.start), 't', () => ctx.seek(turn.start, box.querySelector('.bub'))); time.setAttribute('aria-label', `Play from ${clock(turn.start)}`);
-      who.append(name, time); box.append(who);
+      who.append(name, time); if (turn.first) who.append(ctx.infoMark(UNNAMED_TIP)); box.append(who);
       for (let i = 0; i < total; i++) {
         const line = turn.lines[i];
         const bubble = button('', 'bub', () => ctx.seek(line.start, bubble)); bubble.dataset.at = String(line.start);
@@ -55,7 +59,7 @@
   }
   function render(ctx, pane) {
     const { el, S } = ctx;
-    if (!list(S.model.segments).length) { pane.append(el('p', 'quiet', 'No speech was transcribed in this call.')); return; }
+    if (!list(S.model.lines).length) { pane.append(el('p', 'quiet', 'No speech was transcribed in this call.')); return; }
     const search = el('label', 'search transcript-search'), input = el('input');
     input.autocomplete = 'off'; input.spellcheck = false;
     input.id = 'transcript-search'; input.type = 'search'; input.placeholder = 'Search the transcript'; input.setAttribute('aria-label', 'Search the transcript'); input.value = S.transcriptQuery;

@@ -1,0 +1,1 @@
+- A paused call's page says its recording keeps the pause as silence.

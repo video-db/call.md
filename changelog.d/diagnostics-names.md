@@ -1,0 +1,1 @@
+- Diagnostics reports no longer contain the names of your calls.

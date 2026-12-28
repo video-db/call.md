@@ -177,6 +177,7 @@ const TIMING = Object.freeze({
   storedTriesMs: [1000, 5000, 15000, 45000], // after Stop, VideoDB's stored lines are asked for after these waits
   muteEdgeMs: 1500, // a stored line that begins and ends this soon after a mute or a pause may have been said before it (saidWhileMuted)
   storedOfflineMs: 30000, // without internet it is asked again after this, and that is no try
+  storedHeldMs: [500, 1000, 2000, 3000], // a file of the call that another program holds is tried again after these waits, then every last one
   sessionCheckMs: 30000,
   oneSidedMs: 3 * 60_000,
   recoveredFlashMs: 3000, // the controls may still be loading when a recovered meeting is announced
@@ -6210,13 +6211,13 @@ class Recorder {
   }
 
   /** transcript.md from the lines in events.jsonl, after some were added. Null without a line, false when the call was replaced. */
-  rewriteTranscript(id, info, origin) {
+  rewriteTranscript(id, info, origin, { tries } = {}) {
     const dir = P.meetingDir(this.d.dataDir, id);
     const startedAt = Date.parse(info.started_at);
     const segments = T.linesFrom(store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: true }), startedAt);
     if (!segments.length) return null;
     const text = T.renderTranscriptMarkdown({ title: info.title, startedAt, durationSec: Number(info.duration_sec) || 0, live: false }, segments);
-    return store.writeFileAtomic(path.join(dir, 'transcript.md'), text, undefined, { capture: origin.read }) !== false;
+    return store.writeFileAtomic(path.join(dir, 'transcript.md'), text, undefined, { capture: origin.read, tries }) !== false;
   }
 
   /**
@@ -6227,29 +6228,37 @@ class Recorder {
    * Tried after storedTriesMs. When that fails there is one more round of tries (last): as soon as the recording's words
    * are ready to be read (fillTranscriptHead), or at the next launch. Then it is over: the missed lines are taken from the
    * recording, and a stored line is never added after that, or it could be there twice. A try without internet is no try:
-   * it is made again until there is an answer, as long as the app runs.
+   * it is made again until there is an answer, as long as the app runs. Nor is a file of the call that another program
+   * holds: that step is made again until the file is free, and VideoDB is not asked again for it.
    */
   readStoredLines(id, { origin = pinWriting(this, id), last = false } = {}) {
     const running = this.storedReads?.get(id);
     if (running) return running;
     if (!origin?.current() || !this.storedReads || (!last && this.storedTried.has(id))) return Promise.resolve(null);
     const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
-    const first = store.readInfo(file);
-    if (!first || first === store.READ_BUSY || !storedOpen(first) || !first.capture_session_id || !first.collection_id) return Promise.resolve(null);
+    const wanted = (info) => storedOpen(info) && info.capture_session_id && info.collection_id;
+    const now = store.readInfo(file);
+    if (now !== store.READ_BUSY && !wanted(now)) return Promise.resolve(null);
     const over = () => this.closed || this.quitting || !origin.current();
-    const mark = (state) => {
-      const fresh = origin.read();
-      if (fresh && fresh !== store.READ_BUSY) store.writeJson(file, { ...fresh, stored_lines: { ...state, at: new Date().toISOString() } }, undefined, { capture: origin.read });
-    };
+    let held = false; // said once
+    const free = (step) => this.onceFree(origin, step, over, (error) => {
+      if (!held) this.log('info', 'the stored lines wait for a file that another program holds', { meetingId: id, error: String(error.code) });
+      held = true;
+    });
+    const mark = (state) => free((fresh) => {
+      if (fresh) store.writeJson(file, { ...fresh, stored_lines: { ...state, at: new Date().toISOString() } }, undefined, { capture: origin.read, tries: 1 });
+    });
     const run = (async () => {
+      const first = now === store.READ_BUSY ? await free((fresh) => fresh) : now;
+      if (!wanted(first)) return null;
       const waits = [...(last ? [0] : []), ...this.t.storedTriesMs.slice(last ? 1 : 0)];
       let offline = false; // said once, not at every look
       while (waits.length) {
         if (waits[0]) await this.quietly(waits[0]);
         if (over()) return null;
         try {
-          const lines = await this.storedLinesOnce(id, first, origin);
-          mark({ status: 'read', lines });
+          const lines = await this.storedLinesOnce(id, first, origin, free);
+          await mark({ status: 'read', lines });
           this.log('info', 'the lines VideoDB stored were read after the call', { meetingId: id, added: lines });
           return lines;
         } catch (error) {
@@ -6262,10 +6271,11 @@ class Recorder {
         }
       }
       this.storedTried.add(id);
-      if (last) mark({ status: 'failed' });
+      if (last) await mark({ status: 'failed' });
       return null;
     })()
       .catch((error) => {
+        if (error instanceof MediaPaused) return null;
         this.log('warn', 'reading the stored lines ended early', { meetingId: id, error: String(error) });
         return null;
       })
@@ -6274,8 +6284,28 @@ class Recorder {
     return run;
   }
 
-  /** One try: every line stored for the call, and those not in events.jsonl added to it. How many were added. */
-  async storedLinesOnce(id, info, origin) {
+  /**
+   * A step that only uses the call's files, given what info.json holds now. One of them may be held by another program
+   * (a scan, a backup): then the step is made again, whole, after storedHeldMs. A single look each time, so that the app
+   * never stands still for it. waiting: told of each failure.
+   */
+  async onceFree(origin, step, over, waiting) {
+    for (let n = 0; ; n += 1) {
+      try {
+        const info = origin.read();
+        if (info === store.READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+        return step(info);
+      } catch (error) {
+        if (!store.TRANSIENT_IO.has(error.code) && error.code !== store.NOT_OURS) throw error;
+        waiting(error);
+        await this.quietly(this.t.storedHeldMs[Math.min(n, this.t.storedHeldMs.length - 1)]);
+        if (over()) throw new MediaPaused();
+      }
+    }
+  }
+
+  /** One try: every line stored for the call, and those not in events.jsonl added to it. How many were added. free: onceFree. */
+  async storedLinesOnce(id, info, origin, free) {
     const vdb = await this.client();
     if (!vdb) throw new Error('signed out');
     const account = new MediaJob(this, id, info, { origin });
@@ -6297,33 +6327,34 @@ class Recorder {
         failed = error;
         stored.push(...(error.lines || [])); // what came counts, and the side is read whole the next time
       }
-      own();
-      const events = store.readJsonLines(eventsFile, { strict: true });
-      const lines = new T.LineSet();
-      for (const x of T.segmentsFrom(events, startedAt)) lines.add(x.src, x.text, x.start);
-      // VideoDB answers with no lines, not with an error, when its own store fails.
-      if (!failed && !stored.length && events.some((e) => e && e.t === 'transcript' && e.src === side)) {
-        failed = Object.assign(new Error(`VideoDB has none of the lines it sent for ${side}`), { answered: true });
-      }
-      const muted = T.saidWhileMuted(events, side, this.t.muteEdgeMs);
       let leftOut = 0;
-      for (const l of stored) {
-        const start = Math.max(0, (l.start - startedAt) / 1000);
-        if (lines.has(side, l.text, start)) continue;
-        if (muted(l)) {
-          leftOut += 1;
-          continue;
+      await free(() => {
+        own();
+        // Read again at every try, so that a line added before the file was held is not added twice.
+        const events = store.readJsonLines(eventsFile, { strict: true });
+        const lines = new T.LineSet();
+        for (const x of T.segmentsFrom(events, startedAt)) lines.add(x.src, x.text, x.start);
+        // VideoDB answers with no lines, not with an error, when its own store fails.
+        if (!failed && !stored.length && events.some((e) => e && e.t === 'transcript' && e.src === side)) {
+          failed = Object.assign(new Error(`VideoDB has none of the lines it sent for ${side}`), { answered: true });
         }
-        lines.add(side, l.text, start);
-        if (this.addEvent(eventsFile, { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true }, origin.read) === false) throw new MediaPaused();
-        added += 1;
-      }
+        const muted = T.saidWhileMuted(events, side, this.t.muteEdgeMs);
+        leftOut = 0;
+        for (const l of stored) {
+          const start = Math.max(0, (l.start - startedAt) / 1000);
+          if (lines.has(side, l.text, start)) continue;
+          if (muted(l)) {
+            leftOut += 1;
+            continue;
+          }
+          lines.add(side, l.text, start);
+          if (this.addEvent(eventsFile, { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true }, origin.read) === false) throw new MediaPaused();
+          added += 1;
+        }
+      });
       if (leftOut) this.log('info', 'stored lines from a muted or paused time were left out', { meetingId: id, side, lines: leftOut });
     }
-    if (added) {
-      const now = origin.read();
-      if (now && now !== store.READ_BUSY && this.rewriteTranscript(id, now, origin)) this.renderReview(id, true, undefined, origin);
-    }
+    if (added && await free((now) => now && this.rewriteTranscript(id, now, origin, { tries: 1 }))) this.renderReview(id, true, undefined, origin);
     if (failed) throw failed;
     return added;
   }

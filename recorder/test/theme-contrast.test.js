@@ -37,6 +37,23 @@ test('the quiet ink, Quit and the live label read at 4.5:1 or more on the bar, i
   assert.doesNotMatch(widget, /#ff8a6a|#7fd48a/, 'the bar uses the named colours, not fixed ones');
 });
 
+test('the What\'s new card\'s × takes the ink in light, on its pale button', () => {
+  const widget = read('widget.html');
+  assert.match(widget, /@media \(prefers-color-scheme: light\) \{ \.panel\[data-kind="whatsnew"\] \.msg\.banner \.close svg \{ color: rgb\(var\(--fg\) \/ 0\.85\); \} \}/);
+  // It must come after the rule that makes other cards' × white in light, or that rule would win.
+  assert.ok(widget.indexOf('.panel[data-kind="whatsnew"] .msg.banner .close svg { color: rgb(var(--fg) / 0.85)') > widget.indexOf('.msg.banner .close svg { color: #fff; }'));
+  const paper = over([252, 252, 251], 0.94, [255, 255, 255]);
+  for (const [state, alpha] of [['at rest', 0.1], ['under the pointer', 0.22]]) {
+    const button = over([26, 26, 25], alpha, paper);
+    const ink = over([26, 26, 25], 0.85, button);
+    assert.ok(ratio(ink, button) >= 3, `× ${state} ${ratio(ink, button).toFixed(2)}`);
+  }
+  // Under the pointer it keeps its pale button: the grey hover rule for other cards has the id, so this one must too, after it.
+  const hover = '#panel[data-kind="whatsnew"] .msg.banner .close.is-hover';
+  assert.match(widget, /#panel\[data-kind="whatsnew"\] \.msg\.banner \.close:hover, #panel\[data-kind="whatsnew"\] \.msg\.banner \.close\.is-hover \{ background: rgb\(var\(--fg\) \/ 0\.22\); \}/);
+  assert.ok(widget.indexOf(hover) > widget.indexOf('#panel .msg.banner .close.is-hover { background: rgba(78, 78, 86, 1); }'));
+});
+
 test('the transcript window and Settings use the readable faint ink, and an off switch has a visible edge in light', () => {
   assert.match(read('sidepanel.css'), /--faint:\s*var\(--ink-quiet\)/);
   const settings = read('settings.html');

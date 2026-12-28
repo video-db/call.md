@@ -121,6 +121,23 @@ test('the list fails at the start and ever after, and the file is ready before S
   assert.deepEqual([ctx.state.exportCalls.length, ctx.state.renders.length, ctx.state.uploads.length], [0, 0, 0], 'nothing is made from the streams');
 });
 
+test('what the call learned about its file while info.json was held is saved by Stop', async (t) => {
+  const ctx = setup(t, { listFails: true });
+  const { m } = await record(ctx);
+  assert.equal(infoOf(m.dir).capture_unsure, true);
+  const save = Gate.replace;
+  const held = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+    if (path.basename(file) === 'info.json') throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return save(c, file, ...rest);
+  });
+  ctx.rec.fileAnswer(m, true);
+  assert.ok(held.mock.callCount() > 0);
+  held.mock.restore();
+  assert.equal(infoOf(m.dir).capture_unsure, true, 'not saved yet');
+  await ctx.rec.stop('user');
+  assert.deepEqual([infoOf(m.dir).capture_local, infoOf(m.dir).capture_unsure], [true, undefined]);
+});
+
 test('an answer without a list, also after Stop, says nothing: the call keeps waiting for its file', async (t) => {
   const ctx = setup(t, { listFails: 'empty' });
   const { m, c } = await record(ctx);
@@ -294,6 +311,7 @@ test('a call saved without knowing reads as a call with a file to every version,
     if (!listFails) continue;
     // Call.md ends here. The next launch finishes the call and waits for its file.
     FakeCaptureClient.listFails = false;
+    recorderDied(m.dir);
     const again = setup(t, { dataDir: ctx.dataDir, keepCapture: true });
     again.rec.resumeExportPolls();
     assert.equal(infoOf(m.dir).export.stage, 'delivering');
@@ -311,7 +329,6 @@ test('the capture ends mid-call and starts again: a definite yes from either pro
     const { m, c } = await record(ctx);
     FakeCaptureClient.listFails = order[1];
     c.crash();
-    recorderDied(m.dir);
     await until(() => FakeCaptureClient.instances.length === 2 && !m.captureDown && did(client(), 'start'), 2000, 'the restart');
     await tick(60);
     assert.deepEqual([infoOf(m.dir).capture_local, infoOf(m.dir).capture_unsure], [true, undefined]);

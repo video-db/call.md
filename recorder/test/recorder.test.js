@@ -1502,6 +1502,7 @@ test('the count-in hides the slow connection: every step is on its way before ze
   warm.answer('createCaptureSession');
   await starting;
   assert.equal(warm.ctx.rec.status, 'recording');
+  assert.equal(warm.asked.length, STEPS.length + 4, 'and no request follows the session');
   await warm.ctx.rec.shutdown();
 
   // Without the count-in's warm-up the start has every step still to do.

@@ -52,6 +52,7 @@ const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
 const Pages = require('./pages');
 const { CallDeletes, unknownMedia } = require('./call-delete');
+const { ownMark } = require('./delete-checks');
 const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
@@ -2777,6 +2778,7 @@ class Recorder {
       meeting_id: m.id,
       page_owner: m.pageOwner,
       media_owner: m.pageOwner,
+      made_by: ownMark(), // Delete doesn't wait for a call of this profile (lib/delete-checks.js)
       title: m.title,
       status: 'recording',
       started_at: new Date(m.startedAt).toISOString(),

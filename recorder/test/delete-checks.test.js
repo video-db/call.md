@@ -1,0 +1,308 @@
+'use strict';
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const Checks = require('../lib/delete-checks');
+const { matches } = require('../lib/delete-files');
+const { madeFor } = require('../lib/delete-media');
+const Gate = require('../lib/meeting-guard');
+const L = require('../lib/meeting-lock');
+const { DeleteDisk } = require('../lib/delete-disk');
+const { tryNow, record, other } = require('./call-fixture.cjs');
+const { OWNER, READY, setup, finished, change, rested, picture } = require('./delete-fixture.cjs');
+
+const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta';
+const MIN = 60_000, HOUR = 60 * MIN;
+
+async function ready() {
+  const at = setup();
+  await Checks.prepare(at.data);
+  return at;
+}
+const ask = (at, call, more = {}, tools = {}) => Checks.check({ id: call.id, account: OWNER, ...more }, { ...at.tools, ...tools });
+/** Refused for this reason, with everything as it was. */
+function refuses(at, call, reason, { job = {}, tools = {}, message } = {}) {
+  const before = [picture(at.root), picture(at.data)];
+  const answer = ask(at, call, job, tools);
+  assert.equal(answer.refused, reason, message ?? answer.why);
+  assert.ok(!answer.why.includes(call.id));
+  assert.deepEqual([picture(at.root), picture(at.data)], before, message);
+}
+
+test('a finished call may be deleted, and the answer says exactly what that removes', async () => {
+  const at = await ready();
+  const call = finished(A, { info: { shared_page: { id: 'page-1' } } });
+  const before = picture(at.root);
+  const answer = ask(at, call);
+  assert.equal(answer.refused, undefined, answer.why);
+  assert.deepEqual(answer.files.map(([name]) => name).sort(), fs.readdirSync(call.dir).sort());
+  assert.deepEqual([answer.owner, answer.confirm, answer.page, answer.assets, answer.jobs, answer.file, answer.left],
+    [OWNER, false, 'page-1', ['m-video'], [], false, false]);
+  assert.equal(answer.folder, Gate.fingerprint(call.dir));
+  assert.ok(matches(call.dir, answer.files));
+  assert.deepEqual(picture(at.root), before);
+  JSON.parse(JSON.stringify(answer)); // goes to the main thread and into the journal
+});
+
+test('a call that is live, stopping, processing or being recovered is busy', async () => {
+  const at = await ready();
+  refuses(at, record(A), 'busy');
+  const call = finished(B);
+  for (const info of [{ status: 'recording' }, { ended_at: null }, { export: { status: 'pending' } }, { export: { status: 'starting' } }, { status: 'processing', export: null },
+    { media_pending: 'x' }]) {
+    change(call, { status: 'ready', ended_at: '2026-01-01T10:11:00.000Z', export: READY, media_pending: undefined, ...info });
+    rested(call.dir, 5 * HOUR);
+    refuses(at, call, 'busy', { message: JSON.stringify(info) });
+  }
+});
+
+test('requests nobody knows the end of hold up a Delete', async () => {
+  const at = await ready();
+  const call = finished(A), now = Date.now();
+  const hour = ago => new Date(now - ago * HOUR).toISOString();
+  for (const [info, reason] of [
+    [{ page_pending: { post_in_flight: true, post_id: 'p' } }, 'busy'], [{ page_pending: { status: 'uncertain' } }, 'busy'], [{ page_pending: { patch_id: 'p' } }, 'busy'],
+    [{ page_pending: {} }], [{ page_pending: undefined, label_attempts: { one: { at: hour(100) } } }, 'busy'], [{ label_attempts: {} }],
+    [{ direct_clip_attempts: { one: { at: hour(23) } } }, 'busy'], [{ direct_clip_attempts: { one: { at: hour(25) } } }], [{ direct_clip_attempts: { one: {} } }, 'busy'],
+    [{ direct_clip_attempts: 'x' }, 'busy'], [{ direct_clip_attempts: undefined, clips: [{ status: 'rendering' }] }, 'busy'], [{ clips: [{ stream_url: 'x' }] }],
+    [{ clip_attempts: { k: { id: 'x' } } }, 'busy'], [{ clip_attempts: { k: { id: 'x', rejected: true } } }], [{ clip_receipts: { k: { attempt: 'x' } } }, 'busy'],
+  ]) {
+    change(call, info);
+    rested(call.dir, 5 * HOUR);
+    if (reason) refuses(at, call, reason, { message: JSON.stringify(info) });
+    else assert.equal(ask(at, call).refused, undefined, JSON.stringify(info));
+  }
+});
+
+test('a Delete that is under way, here or anywhere, holds up another', async () => {
+  const at = await ready();
+  const call = finished(A);
+  const { files, folder } = ask(at, call);
+  const marker = path.join(call.dir, Gate.MARKER);
+  fs.writeFileSync(marker, '');
+  refuses(at, call, 'busy');
+  fs.unlinkSync(marker);
+  fs.mkdirSync(Gate.tombstonePath(A));
+  refuses(at, call, 'busy');
+  fs.rmdirSync(Gate.tombstonePath(A));
+  at.journal.begin({ id: A, root: 'r', folder, session: null, started: null, collection: null, owner: null, page: null, assets: [], files, row: {} });
+  refuses(at, call, 'busy');
+});
+
+test('a call another process holds is busy', async () => {
+  const at = await ready();
+  const call = finished(A);
+  const gate = path.join(at.root, '.callmd-lock-' + Gate.digest(A));
+  fs.mkdirSync(gate);
+  fs.writeFileSync(path.join(gate, L.token().replace(/^(\w+\.\w+\.\d+\.\d+)\.\w{12}/, '$1.0123456789ab').replace(/\.\d+\.0123/, '.' + process.ppid + '.0123')), '');
+  assert.equal(ask(at, call).refused, 'busy');
+  assert.equal(fs.existsSync(gate), true);
+});
+
+test('a claim: busy while its recorder may live, another computer\'s is never taken for dead', async () => {
+  const at = await ready();
+  const call = finished(A), claim = path.join(call.dir, Gate.RECORDING);
+  const said = owner => { fs.writeFileSync(claim, JSON.stringify({ owner, id: A })); rested(call.dir, 5 * HOUR); };
+  said(L.token());
+  refuses(at, call, 'busy');
+  said('0123456789ab.0123456789ab.4242.0.0123456789ab.0.0123456789ab.0123456789ab.' + randomUUID());
+  refuses(at, call, 'other');
+  fs.writeFileSync(claim, '{"owner":');
+  rested(call.dir, 5 * HOUR);
+  refuses(at, call, 'busy');
+  const dead = other('console.log(require("./meeting-lock").token())').stdout.trim();
+  await L.investigate(dead);
+  said(dead);
+  const answer = ask(at, call);
+  assert.equal(answer.refused, undefined, answer.why);
+  assert.equal(answer.left, true);
+  assert.ok(!answer.files.some(([name]) => name === Gate.RECORDING));
+});
+
+test('somebody else\'s call has to rest: its log for 4 hours, its other files for 10 minutes', async () => {
+  const at = await ready();
+  const call = finished(A), now = Date.now();
+  const asked = () => Checks.check({ id: A, account: OWNER }, { ...at.tools, now });
+  const touch = (name, ago) => fs.utimesSync(call.file(name), new Date(now - ago), new Date(now - ago));
+  for (const [name, ago, reason] of [['events.jsonl', 4 * HOUR - MIN, 'busy'], ['events.jsonl', 4 * HOUR + MIN], ['info.json', 9 * MIN, 'busy'], ['info.json', 11 * MIN],
+    ['summary.md', 0, 'busy'], ['summary.md', -HOUR, 'busy'], ['summary.md', 11 * MIN], ['events.jsonl', -24 * 365 * HOUR, 'busy']]) {
+    touch(name, ago);
+    assert.equal(asked().refused, reason, `${name} ${ago / MIN} min`);
+  }
+});
+
+test('its own call doesn\'t have to rest, and the mark allows nothing else', async t => {
+  const at = await ready();
+  const call = finished(A, { ago: 0 });
+  refuses(at, call, 'busy');
+  t.mock.method(L, 'holder', () => ({ profile: '0123456789ab', folder: 'ba9876543210' }));
+  assert.equal(Checks.ownMark(), '0123456789ab.ba9876543210');
+  change(call, { made_by: '0123456789ab.000000000000' }); // the same path on another computer
+  refuses(at, call, 'busy');
+  change(call, { made_by: Checks.ownMark() });
+  assert.equal(ask(at, call).refused, undefined);
+  refuses(at, call, 'account', { job: { account: 'user-2' } });
+  change(call, { export: { status: 'pending' } });
+  refuses(at, call, 'busy');
+  L.holder.mock.restore();
+  t.mock.method(L, 'holder', () => ({ profile: '0123456789ab', folder: '0' }));
+  assert.equal(Checks.ownMark(), null, 'a profile that can\'t be told from another one has no mark');
+});
+
+test('the account has to be the call\'s, or VideoDB has to confirm the session', async () => {
+  const at = await ready();
+  const call = finished(A, { info: { shared_page: { id: 'page-1' } } });
+  const now = fields => { change(call, fields); rested(call.dir, 5 * HOUR); };
+  refuses(at, call, 'account', { job: { account: null } });
+  refuses(at, call, 'account', { job: { account: 'user-2' } });
+  now({ page_owner: 'user-2' });
+  refuses(at, call, 'account');
+  now({ page_owner: OWNER, media_owner: undefined });
+  assert.deepEqual([ask(at, call).owner, ask(at, call).confirm], [OWNER, true]);
+  now({ collection_id: null });
+  refuses(at, call, 'unmatched');
+  now({ collection_id: 'c-1', capture_session_id: null });
+  refuses(at, call, 'unmatched');
+  // Nothing online and never a session: no account is needed.
+  now({ export: { status: 'failed', reason: 'no_session' }, shared_page: undefined });
+  const answer = ask(at, call, { account: null });
+  assert.deepEqual([answer.refused, answer.owner, answer.confirm], [undefined, null, false]);
+});
+
+test('a record that doesn\'t name what was made is refused, never read as nothing', async () => {
+  const at = await ready();
+  const call = finished(A);
+  for (const exp of [{ status: 'failed', reason: 'mix_failed' }, { status: 'failed', source: 'mix', reason: 'no_audio' }, { status: 'failed', media_unknown: true },
+    { status: 'failed', save: { reason: 'timeout' } }, { ...READY, video_id: '../other' }, { status: 'failed', tracks: [{ state: 'pending' }] },
+    { status: 'ready', resume: { status: 'failed', media_unknown: true } }, { status: 'failed', render: { job_url: 'http://not-secure.example/1' } }]) {
+    change(call, { export: exp });
+    rested(call.dir, 5 * HOUR);
+    refuses(at, call, 'unmatched', { message: JSON.stringify(exp) });
+  }
+});
+
+test('everything that was made is named: files of both sides, a second video, finished and lost work', () => {
+  const url = n => 'https://api.example/job/' + n;
+  assert.deepEqual(madeFor({ export: { status: 'ready', source: 'mix', video_id: 'm-1', tracks: [{ asset_id: 'z-1' }, { asset_id: 'z-2' }], render: { job_url: url(1) },
+    resume: { tracks: [{ asset_id: 'z-1' }, { job_url: url(2) }] } }, label: { video_id: 'm-2' } }),
+  { assets: ['m-1', 'z-1', 'z-2', 'm-2'], jobs: [{ kind: 'render', url: url(1) }, { kind: 'export', url: url(2) }], file: false });
+  assert.deepEqual(madeFor({ export: { status: 'failed', save: { reason: 'timeout', job_url: url(3) } } }), { assets: [], jobs: [{ kind: 'upload', url: url(3) }], file: false });
+  assert.deepEqual(madeFor({ export: null }), { assets: [], jobs: [], file: false });
+  for (const info of [{ capture_local: true, export: { status: 'failed' } }, { export: { status: 'failed', source: 'file', reason: 'file_missing' } }]) assert.equal(madeFor(info).file, true);
+  assert.equal(madeFor({ capture_local: true, export: READY }).file, false);
+});
+
+test('leftovers of a crash are told from everything else', async () => {
+  const at = await ready();
+  const call = finished(A);
+  const put = (name, folder, inside) => {
+    const to = path.join(call.dir, name);
+    if (folder) { fs.mkdirSync(to); if (inside) fs.mkdirSync(path.join(to, inside)); }
+    else fs.writeFileSync(to, 'words of the call');
+    rested(call.dir, 5 * HOUR);
+    return () => fs.rmSync(to, { recursive: true });
+  };
+  const dead = other('console.log(process.pid)').stdout.trim() + '-' + randomUUID();
+  const live = process.pid + '-' + randomUUID();
+  for (const [args, reason] of [
+    [['.callmd-save-' + Gate.digest(A) + '-' + randomUUID()]], [['.callmd-' + randomUUID() + '.tmp']], [['.page-post.lock', true, dead]], [['.page-ack.lock', true]],
+    [['.page-post.lock', true, live], 'busy'], [['.page-post.lock', true, 'other'], 'busy'],
+    [['.callmd-save-' + Gate.digest(B) + '-' + randomUUID()], 'failed'], [['.callmd-something'], 'failed'], [['pictures', true], 'failed'], [['.page-other.lock', true], 'failed'],
+  ]) {
+    const remove = put(...args);
+    if (reason) refuses(at, call, reason, { message: args[0] });
+    else {
+      const answer = ask(at, call);
+      assert.deepEqual([answer.refused, answer.left], [undefined, true], args[0] + ' ' + answer.why);
+      assert.ok(!answer.files.some(([name]) => name === args[0]));
+    }
+    remove();
+  }
+  // The person's own file in the folder is one of its files.
+  put('notes.txt');
+  assert.ok(ask(at, call).files.some(([name]) => name === 'notes.txt'));
+  fs.linkSync(call.file('notes.txt'), path.join(at.data, 'second'));
+  refuses(at, call, 'failed');
+});
+
+test('an unfinished save of this process holds up a Delete', async () => {
+  const at = await ready();
+  const call = finished(A);
+  for (const name of ['.callmd-' + randomUUID() + '.tmp', '.callmd-save-' + Gate.digest(A) + '-' + randomUUID()]) {
+    rested(call.dir, 5 * HOUR);
+    fs.writeFileSync(call.file(name), '');
+    refuses(at, call, 'busy');
+    fs.unlinkSync(call.file(name));
+  }
+});
+
+test('the drives: FAT and network drives, an unknown one, and a disk module that is missing or stopped', async () => {
+  const at = await ready();
+  const call = finished(A);
+  const native = at.disk.native;
+  const says = code => ({ tools: { disk: new DeleteDisk({ ...native, verifyVolume() { throw Object.assign(new Error('x'), { code }); } }) } });
+  refuses(at, call, 'drive', says('ENOTSUP'));
+  refuses(at, call, 'unavailable', { tools: { disk: null } });
+  for (const [code, reason] of [['ENOADDON', 'unavailable'], ['ERECORDING', 'busy']]) {
+    refuses(at, call, reason, { tools: { disk: new DeleteDisk(native, () => { throw Object.assign(new Error('x'), { code }); }) } });
+  }
+  // A data folder on such a drive counts as much as the calls folder.
+  const only = new DeleteDisk({ ...native, verifyVolume(dir) { if (dir === at.data) throw Object.assign(new Error('x'), { code: 'ENOTSUP' }); } });
+  refuses(at, call, 'drive', { tools: { disk: only } });
+  tryNow(at.root, false); // numbers mean nothing there
+  refuses(at, call, 'drive');
+});
+
+test('macOS says which drives are its own', () => {
+  const lines = ['/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse)', '//me@server/calls on /Volumes/calls (smbfs, nodev, nosuid, mounted by me)',
+    'server:/calls on /Volumes/nfs (nfs)', '/dev/disk5s1 on /Volumes/My (local) disk (hfs, local, nodev)'];
+  for (const [at, is] of [['/System/Volumes/Data', true], ['/Volumes/calls', false], ['/Volumes/nfs', false], ['/Volumes/My (local) disk', true], ['/Volumes/none', false]]) {
+    assert.equal(Checks.isLocal(lines, at), is, at);
+  }
+});
+
+test('a drive nobody was asked about is refused', { skip: process.platform !== 'darwin' }, () => {
+  const at = setup();
+  refuses(at, finished(A), 'drive');
+});
+
+test('another folder, another call\'s record, a missing call and a damaged record', async () => {
+  const at = await ready();
+  const call = finished(A);
+  refuses(at, call, 'failed', { job: { source: '1:2:3' } });
+  assert.equal(ask(at, call, { source: call.source }).refused, undefined);
+  change(call, { meeting_id: B });
+  rested(call.dir, 5 * HOUR);
+  refuses(at, call, 'failed');
+  fs.writeFileSync(call.file('info.json'), '{"meeting_id":');
+  refuses(at, call, 'busy');
+  assert.equal(ask(at, { id: B }).refused, 'gone');
+});
+
+test('a list of files is held against every change after it', async () => {
+  const at = await ready();
+  const call = finished(A), { files } = ask(at, call);
+  const kept = call.text('summary.md');
+  const check = (fits, options) => assert.equal(matches(call.dir, files, options), fits);
+  check(true);
+  fs.writeFileSync(call.file(Gate.MARKER), 'x'); // Delete's own
+  check(true);
+  fs.writeFileSync(call.file('new.txt'), 'x');
+  check(false);
+  check(false, { partly: true });
+  fs.unlinkSync(call.file('new.txt'));
+  check(true);
+  fs.unlinkSync(call.file('metrics.md'));
+  check(false);
+  check(true, { partly: true });
+  // The same words in another file of that name.
+  fs.writeFileSync(call.file('other'), kept);
+  fs.renameSync(call.file('other'), call.file('summary.md'));
+  check(false, { partly: true });
+  fs.unlinkSync(call.file('summary.md'));
+  fs.unlinkSync(call.file('info.json'));
+  check(false, { partly: true }); // the record goes last
+});

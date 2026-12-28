@@ -108,7 +108,7 @@ class DeleteJournal {
 
   /** The first state of a new Delete. Nothing else may be there for this call, not even a damaged one. */
   begin(facts) {
-    const entry = { ...facts, v: 1, generation: randomUUID(), number: 1, phase: 'prepared', asked: [], gone: [] };
+    const entry = JSON.parse(JSON.stringify({ ...facts, v: 1, generation: randomUUID(), number: 1, phase: 'prepared', asked: [], gone: [] }));
     const key = digest(entry.id);
     this.disk.privateDir(this.dir);
     if (this.numbers(key).length) fail('EEXIST');

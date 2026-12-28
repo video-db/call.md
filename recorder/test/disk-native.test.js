@@ -134,12 +134,12 @@ test('verifyVolume passes only a drive that is known to do it; one it cannot rea
   assert.ok(!REASONS.includes(VOLUME_REASON), 'never taken for a missing or damaged addon');
 });
 
-test('only the loader and its check know verifyVolume, so recording, saving and Rename cannot depend on it', () => {
+test('only the loader, its check and Delete know verifyVolume, so recording, saving and Rename cannot depend on it', () => {
   const root = path.join(__dirname, '..', '..');
   const users = ['recorder', 'scripts', 'hooks', 'monitors'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))
     .filter((f) => /\.(js|cjs|mjs)$/.test(f) && !/node_modules|[\\/]test[\\/]/.test(f) && /verifyVolume|delete_volume_unsupported|VOLUME_REASON/.test(fs.readFileSync(path.join(root, f), 'utf8')))
     .map((f) => f.split(path.sep).join('/')).sort();
-  assert.deepEqual(users, ['recorder/lib/disk-native.js', 'scripts/lib/disk-probe.cjs'], 'Delete joins them, and calls it before it writes or asks anything');
+  assert.deepEqual(users, ['recorder/lib/delete-disk.js', 'recorder/lib/disk-native.js', 'scripts/lib/disk-probe.cjs']);
 });
 
 test('release.json\'s entry names exactly the four builds at their fixed places', () => {

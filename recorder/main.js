@@ -1511,6 +1511,19 @@ function caption(c) {
   if (sidePanel) sidePanel.send(msg);
 }
 
+/** Lines read from VideoDB's stored transcript during the call, for their places in the live transcript (CAP.addLate). */
+function lateLines(lines) {
+  const kept = [];
+  for (const l of lines) {
+    const line = CAP.addLate(txModel, l);
+    if (line) kept.push({ ...l, uid: line.uid });
+  }
+  if (!kept.length) return;
+  const msg = { type: 'late-lines', lines: kept };
+  sendWidget(msg);
+  if (sidePanel) sidePanel.send(msg);
+}
+
 /**
  * A coach tip (lib/recorder.js: { id, kind, question }, beside its words): kept in the live transcript at its moment,
  * after the newest line, in every window, whether or not its card can show now. Its card carries the tip's number.
@@ -7718,6 +7731,7 @@ async function boot() {
       autoStop: reason => widgetGate?.autoStop(reason),
       flash,
       caption,
+      lateLines,
       tipNice: niceCoachTip,
       meeting: (signal, info) => onMeeting(signal, info),
       meetingUnheard: () => {

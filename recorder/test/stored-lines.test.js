@@ -34,6 +34,7 @@ async function call(t, { timing, prepare = () => {}, settings: patch = {} } = {}
   patchSettings(settings, { review: false, summary: false, ...patch });
   const flashes = [];
   const shown = [];
+  const later = [];
   const logs = [];
   FakeCaptureClient.reset();
   const rec = new Recorder({
@@ -41,7 +42,7 @@ async function call(t, { timing, prepare = () => {}, settings: patch = {} } = {}
     auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null },
     getSettings: () => loadSettings(settings), patchSettings: (p) => patchSettings(settings, p),
     log: (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) }),
-    ui: { state() {}, pill() {}, flash: (f) => flashes.push(f), caption: (c) => shown.push(c), tipNice() {} },
+    ui: { state() {}, pill() {}, flash: (f) => flashes.push(f), caption: (c) => shown.push(c), lateLines: (l) => later.push(...l), tipNice() {} },
     notify() {}, openExternal() {}, openReview() {},
     fetch: async (url, init) => {
       const tr = /\/rtstream\/([^/]+)\/transcription$/.exec(String(url));
@@ -67,7 +68,7 @@ async function call(t, { timing, prepare = () => {}, settings: patch = {} } = {}
   await tick(10);
   const events = () => store.readJsonLines(path.join(m.dir, 'events.jsonl'));
   return {
-    rec, m, state, server, logs, shown, events, dataDir,
+    rec, m, state, server, logs, shown, later, events, dataDir,
     flashed: () => flashes.map((f) => f && f.text),
     texts: (side) => events().filter((e) => e.t === 'transcript' && (!side || e.src === side)).map((e) => e.text),
     info: () => store.readJson(path.join(m.dir, 'info.json')),
@@ -134,6 +135,30 @@ test('VideoDB stops sending a side and goes on writing: the lines are found and 
   assert.deepEqual([starts(c, 'me'), stops(c, 'me')], [1, 0]);
   assert.deepEqual(c.flashed().filter((x) => /transcript/i.test(x)), [], 'nothing is said');
   assert.equal(c.m.stored.them.fetching, false);
+});
+
+test('the live transcript gets the lines read later, each once and with its times, and a line that then comes live is marked as known', async (t) => {
+  const c = await call(t);
+  c.server.say('me', 'Hello there.');
+  await until(() => c.shown.length === 1, 500, 'the live line');
+  assert.ok(Number.isFinite(c.shown[0].said) && !c.shown[0].known);
+  c.server.gone('me');
+  c.server.say('me', 'Never sent.');
+  await ticking(c, () => c.later.length === 1, 2000, 'the late line');
+  await tick(60);
+  const [line] = c.later;
+  const stored = c.server.sides.me.lines.at(-1);
+  assert.deepEqual([c.later.length, line.src, line.text], [1, 'me', 'Never sent.']);
+  assert.ok(Math.abs(line.said - stored.start * 1000) < 2);
+  assert.ok(line.at >= 0 && line.until >= line.at && line.until <= c.m.clock.elapsedMs());
+  c.m.sockets.me.push({ channel: 'transcript', data: { text: 'Never sent.', is_final: true, start: stored.start * 1000, end: stored.end * 1000 } });
+  await until(() => c.shown.length === 2, 500, 'the live copy');
+  assert.equal(c.shown[1].known, true);
+  assert.equal(c.texts('me').filter((x) => x === 'Never sent.').length, 1);
+  // Lines read after Stop are not sent to a transcript that is gone.
+  c.server.say('me', 'The last words.');
+  await c.rec.stop('user');
+  assert.equal(c.later.some((l) => l.text === 'The last words.'), false);
 });
 
 test('someone who only listens: VideoDB is asked for lines and status each time, and nothing else happens', async (t) => {

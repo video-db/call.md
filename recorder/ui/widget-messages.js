@@ -84,6 +84,8 @@ window.callmd.on('widget', (msg) => {
   } else if (msg.type === 'caption') {
     // A new caption replaces "Listening…" at the foot of the transcript.
     CAP.addCaption(caps, msg.caption, Date.now());
+  } else if (msg.type === 'late-lines' && Array.isArray(msg.lines)) {
+    for (const l of msg.lines) CAP.addLate(caps, l);
   } else if (msg.type === 'transcript') {
     // The transcript so far (main.js keeps it): this page loaded during a recording.
     CAP.restore(caps, msg.snapshot);

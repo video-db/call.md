@@ -179,6 +179,18 @@ test('the recording clock leaves paused time out', () => {
   assert.equal(c.elapsedMs(60_000), 6_000);
 });
 
+test('the recording clock tells the recording time of a moment before a pause', () => {
+  const c = new S.RecordingClock();
+  assert.equal(c.atMs(5), 0);
+  c.start(1000);
+  c.pause(6_000);
+  assert.deepEqual([500, 3_000, 6_000, 20_000].map((t) => c.atMs(t)), [0, 2_000, 5_000, 5_000]);
+  c.resume(50_000);
+  assert.deepEqual([3_000, 20_000, 50_000, 52_000].map((t) => c.atMs(t)), [2_000, 5_000, 5_000, 7_000]);
+  c.start(100_000);
+  assert.equal(c.atMs(101_000), 1_000);
+});
+
 // ---------------------------------------------------------------- export
 
 test('summary.md carries the facts and a placeholder for the recap', () => {

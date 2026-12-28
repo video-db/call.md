@@ -589,7 +589,7 @@ function unfinished(state) {
 class Recorder {
   /**
    * deps: dataDir, sdk, CaptureClient, auth, getSettings, patchSettings, log,
-   *       ui { state(snapshot), pill(pill|null), flash(text), caption(c) }, notify({title, body, onClick}),
+   *       ui { state(snapshot), pill(pill|null), flash(text), caption(c), lateLines(lines) }, notify({title, body, onClick}),
    *       openExternal(url), openReview(url, { background }), fetch, platform, arch, timing
    */
   constructor(deps) {
@@ -3197,8 +3197,12 @@ class Recorder {
       }
     }
     if (line && line.who && SP.see(m.people, line.who)) this.publish();
+    const isNew = line ? this.addLine(m, line) : false;
+    if (caption && line) {
+      caption.said = line.start; // where a line that comes late goes (lateLines)
+      if (!isNew && m.startedAt) caption.known = true; // read from VideoDB's stored lines before it came live: it shows already
+    }
     if (caption && !m.paused && this.d.ui.caption) this.d.ui.caption(caption);
-    if (line) this.addLine(m, line);
   }
 
   /**
@@ -3419,14 +3423,10 @@ class Recorder {
     gap.filling = (async () => {
       try {
         const lines = await this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[gap.side], gap.from - 5000, (gap.to || Date.now()) + 5000));
-        let added = 0;
-        for (const l of lines) {
-          if (this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5)) {
-            added += 1;
-          }
-        }
+        const added = lines.filter((l) => this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5));
         gap.filled = true;
-        if (added) this.log('info', 'filled in the lines the live connection missed', { side: gap.side, added });
+        this.lateLines(m, gap.side, added);
+        if (added.length) this.log('info', 'filled in the lines the live connection missed', { side: gap.side, added: added.length });
       } catch (error) {
         this.log('warn', 'could not fetch the lines the live connection missed', { side: gap.side, error: String(error) });
       } finally {
@@ -3553,15 +3553,22 @@ class Recorder {
 
   /** Keeps stored lines the app lacks, as lines that came. How many were new. */
   keepStored(m, side, lines) {
-    let kept = 0;
+    const kept = [];
     for (const l of lines) {
       const line = { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true };
       this.liveAgain(m, side, line);
       this.heardAgain(m, side, line);
-      if (this.addLine(m, line)) kept += 1;
+      if (this.addLine(m, line)) kept.push(l);
     }
-    if (kept) this.log('info', 'lines VideoDB stored and did not send', { side, added: kept });
-    return kept;
+    this.lateLines(m, side, kept);
+    if (kept.length) this.log('info', 'lines VideoDB stored and did not send', { side, added: kept.length });
+    return kept.length;
+  }
+
+  /** Lines read later go to the live transcript too, at their place: when each was said, and its times in the recording. */
+  lateLines(m, side, lines) {
+    if (!lines.length || !this.d.ui.lateLines || this.m !== m || m.closed || m.stopping || !m.clock) return;
+    this.d.ui.lateLines(lines.map((l) => ({ src: side, text: l.text, said: l.start, at: m.clock.atMs(l.start), until: m.clock.atMs(l.end) })));
   }
 
   /**

@@ -935,3 +935,84 @@ test('something to fix shows over a message that lasts, one after another, and t
   C.pushMessage(q, disk, 0);
   assert.equal(C.tickMessages(q, 0).text, 'Let people know');
 });
+
+// --------------------------------------------------------- lines that come late
+
+const live = (c, src, text, said, extra = {}) => C.addCaption(c, { src, text, final: true, said, ...extra }, T0);
+const late = (src, text, said, extra = {}) => ({ src, text, said, at: said, until: said + 1000, ...extra });
+const said = (c) => c.lines.map((l) => l.text);
+
+test('a line that comes late goes to its place by time, with a number and a time of its own', () => {
+  const c = C.create();
+  live(c, 'them', 'One.', 1000);
+  live(c, 'them', 'Three.', 3000);
+  live(c, 'me', 'Four.', 4000);
+  const line = C.addLate(c, late('me', ' Two. ', 2000));
+  assert.deepEqual(said(c), ['One.', 'Two.', 'Three.', 'Four.']);
+  assert.deepEqual([line.text, line.uid, line.at], ['Two.', 4, 2000]);
+  C.addLate(c, late('me', 'Zero.', 0));
+  C.addLate(c, late('me', 'Five.', 5000));
+  assert.deepEqual(said(c), ['Zero.', 'One.', 'Two.', 'Three.', 'Four.', 'Five.']);
+  assert.deepEqual(C.groups(c).map((g) => [g.name, g.lines.map((l) => l.text)]), [
+    ['You', ['Zero.']], ['Them', ['One.']], ['You', ['Two.']], ['Them', ['Three.']], ['You', ['Four.', 'Five.']],
+  ]);
+  for (const bad of [null, {}, late('me', ' ', 1), late('me', 'No time.', undefined)]) assert.equal(C.addLate(c, bad), false);
+});
+
+test('a line that comes late is not taken for someone speaking now, and has no speaker of its own', () => {
+  const c = C.create();
+  const state = recording();
+  live(c, 'me', 'Hello.', 1000);
+  const before = { at: c.lastCaptionAt, until: { ...c.speakingUntil } };
+  C.addLate(c, late('them', 'Said a while ago.', 5000));
+  assert.deepEqual({ at: c.lastCaptionAt, until: c.speakingUntil }, before);
+  assert.equal(C.speaking(c, state, 'them', T0), false);
+  assert.equal(C.newestLive(c).text, 'Hello.');
+  assert.equal(C.txNote(c, state, T0), null, 'they were heard: no "Waiting to hear them…"');
+  assert.deepEqual(C.groups(c, { names: true, people: [] }).map((g) => [g.name, Boolean(g.wait)]), [['You', false], ['Them', false]]);
+  assert.equal(C.newestLive(C.create()), null);
+});
+
+test('unfinished words become the late line that completes them; newer words stay', () => {
+  const c = C.create();
+  const words = C.addCaption(c, { src: 'me', text: 'Let me', final: false, at: 2000 }, T0);
+  C.pin(c, words.uid);
+  C.addLate(c, late('me', 'An earlier one.', 500, { until: 1500 }));
+  assert.equal(c.interim.me.text, 'Let me');
+  const line = C.addLate(c, late('me', 'Let me share.', 1900, { until: 3000 }));
+  assert.equal(line.uid, words.uid, 'the same line, its pin with it');
+  assert.equal(c.interim.me, null);
+  assert.deepEqual(C.groups(c)[0].lines.map((l) => [l.text, Boolean(l.pinned)]), [['An earlier one.', false], ['Let me share.', true]]);
+});
+
+test('a live line that was read before it came shows once: only its unfinished words go', () => {
+  const c = C.create();
+  C.addLate(c, late('me', 'Let me share.', 1900));
+  C.addCaption(c, { src: 'me', text: 'Let me', final: false }, T0);
+  assert.equal(live(c, 'me', 'Let me share.', 1900, { known: true }), false);
+  assert.deepEqual([said(c), c.interim.me], [['Let me share.'], null]);
+});
+
+test('a full transcript keeps the newest lines: a late one older than all of them is left out', () => {
+  const c = C.create({ maxLines: 3 });
+  for (const n of [2, 3, 4]) live(c, 'me', `L${n}`, n * 1000);
+  assert.equal(C.addLate(c, late('me', 'L1', 1000)), false);
+  C.addLate(c, late('me', 'L3b', 3500));
+  assert.deepEqual(said(c), ['L3', 'L3b', 'L4']);
+});
+
+test('every window takes the late line at the same place, by the number it was given', () => {
+  const whole = C.create();
+  const window = C.create();
+  for (const [text, at] of [['One.', 1000], ['Three.', 3000]]) {
+    const line = live(whole, 'them', text, at);
+    live(window, 'them', text, at, { uid: line.uid });
+  }
+  const kept = C.addLate(whole, late('me', 'Two.', 2000));
+  C.addLate(window, late('me', 'Two.', 2000, { uid: kept.uid }));
+  assert.deepEqual(window.lines, whole.lines);
+  const again = C.create();
+  C.restore(again, C.snapshot(whole));
+  C.addLate(again, late('me', 'Two and a half.', 2500));
+  assert.deepEqual(said(again), ['One.', 'Two.', 'Two and a half.', 'Three.']);
+});

@@ -173,8 +173,8 @@ test('a recording writes the transcript, then the Call.md files when it stops', 
   assert.equal(current.meeting_id, m.id);
   assert.equal(current.source, 'cli');
   assert.deepEqual(ctx.ui.captions, [
-    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true },
-    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true },
+    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true, said: m.startedAt + 1000 },
+    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true, said: m.startedAt + 6000 },
     { src: 'me', text: 'partial', final: false },
   ]);
 

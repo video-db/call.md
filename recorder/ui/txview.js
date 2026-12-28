@@ -9,7 +9,7 @@
  * changes what is already drawn rather than drawing it again (draw), so a click that starts on a line ends on it.
  *
  * Read back: while the pointer is on the transcript it stops following the newest line, so it can be scrolled back
- * through everything it keeps. "Live ↓" (.live-chip) shows whenever the newest line is out of view, with the lines
+ * through everything it keeps. What comes above or goes there leaves the line being read where it is (place). "Live ↓" (.live-chip) shows whenever the newest line is out of view, with the lines
  * that came meanwhile where it has room for a count (.n); a click on it goes back to now and follows again, and so does
  * the pointer leaving (unless told to keep the place).
  *
@@ -278,6 +278,30 @@
       }
     }
 
+    /*
+     * The place being read: the row under the pointer, or else the first ones in view, and where they stand. Afterwards
+     * put() scrolls so that the first of them still there stands where it stood, whatever came or went above it.
+     */
+    function place() {
+      if (follow && (!hovering || locked)) return () => {}; // it goes to the end (keepUp)
+      const top = body.getBoundingClientRect().top;
+      const all = list.querySelectorAll('.ut, .coach-row');
+      let lo = 0;
+      for (let hi = all.length; lo < hi;) {
+        const mid = (lo + hi) >> 1;
+        if (all[mid].getBoundingClientRect().bottom > top + 1) hi = mid;
+        else lo = mid + 1;
+      }
+      const under = list.querySelector('.ut:hover, .coach-row:hover');
+      const seen = [...(under ? [under] : []), ...[...all].slice(lo, lo + 8)].map((row) => ({ row, at: row.getBoundingClientRect().top }));
+      const scroll = body.scrollTop;
+      return () => {
+        const still = seen.find(({ row }) => list.contains(row));
+        const moved = still ? still.row.getBoundingClientRect().top - still.at : 0;
+        if (still ? Math.abs(moved) >= 0.5 : body.scrollTop !== scroll) body.scrollTop = still ? body.scrollTop + moved : scroll;
+      };
+    }
+
     let rows = { lines: new Map(), tips: new Map(), note: null }; // what is drawn, by line uid and tip id
 
     /*
@@ -287,6 +311,7 @@
      */
     function draw({ groups = [], note = null } = {}) {
       const now = Date.now();
+      const put = place();
       const next = new Map();
       const nextRows = { lines: new Map(), tips: new Map(), note: null };
       const claimed = new Set(); // the groups taken in this draw: one element each
@@ -359,7 +384,7 @@
           if (line.pinned && !pin) ut.append(pinMark(true, pinKind));
           else if (!line.pinned && pin) pin.remove();
           ut.classList.toggle('pinned', Boolean(line.pinned)); // the side panel's bubble takes an amber edge
-          if (!rows.lines.has(line.uid) && box.classList.contains('behind')) unread += 1;
+          if (!rows.lines.has(line.uid) && !line.late && box.classList.contains('behind')) unread += 1;
           nextRows.lines.set(line.uid, ut);
           lines.push(ut);
         }
@@ -375,10 +400,8 @@
       times = next;
       rows = nextRows;
       showUnread();
-      // A redraw keeps the place being read: the lines above stay where they were.
-      const scroll = body.scrollTop;
       order(list, top);
-      if (body.scrollTop !== scroll) body.scrollTop = scroll;
+      put();
       keepUp();
     }
 

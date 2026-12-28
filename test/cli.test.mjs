@@ -225,7 +225,19 @@ test('recap changes nothing without sections, during the recording, or for a cal
   refused('## Overview\n\nx', /still being recorded/);
   fs.writeFileSync(info, saved);
   fs.writeFileSync(path.join(dir, '.callmd-deleting'), '');
-  refused('## Overview\n\nx', /wasn't saved/);
+  refused('## Overview\n\nx', /that call was deleted, or another call is in its folder now/);
+  fs.rmSync(path.join(dir, '.callmd-deleting'));
+  // Another call's record: trying again would never help.
+  fs.writeFileSync(info, JSON.stringify({ ...JSON.parse(saved), meeting_id: '2026-10-30-1100-another-call' }));
+  refused('## Overview\n\nx', /that call was deleted, or another call is in its folder now/);
+  fs.writeFileSync(info, '{"title": "Pric');
+  refused('## Overview\n\nx', /no whole info\.json/);
+  // Held by a program that is still running: that passes.
+  fs.writeFileSync(info, saved);
+  const gate = path.join(path.dirname(dir), '.callmd-lock-' + require('../recorder/lib/paths.js').profileId('2026-10-30-1030-pricing-call'));
+  fs.mkdirSync(gate, { recursive: true });
+  fs.writeFileSync(path.join(gate, 'somebody'), '');
+  refused('## Overview\n\nx', /another program is using the call's files\. Try again/);
 });
 
 // ------------------------------------------------------------ review --refresh

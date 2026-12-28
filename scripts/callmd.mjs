@@ -57,6 +57,8 @@ import {
 const require = createRequire(import.meta.url);
 const { pageBinding, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
 const Gate = require('../recorder/lib/meeting-guard.js');
+const drive = require('../recorder/lib/drive.js');
+const { realPath } = require('../recorder/lib/file-id.js');
 const { quoteTitle, quoteText } = require('../recorder/lib/ask.js');
 const { mutedNote } = require('../recorder/lib/export-md.js');
 
@@ -265,10 +267,15 @@ function pickMeeting(query) {
   return fail(noMatch(text));
 }
 
-/** The newest meeting that is not being recorded right now. */
+/** Before a write into a call, as the app does at launch: who holds it, and whether folder numbers mean something here. Without that, a record that names no recording can't be told from another call's. */
+async function beforeWriting(id) {
+  await Gate.investigate(id);
+  try { await drive.ask(realPath(paths.userPath(paths.meetingsRoot()))); } catch { /* the write says what is wrong */ }
+}
+
 /** Leaves word for the next launch in the call's record. False while the call is held by another program. */
 async function markPage(id, file, info, page_pending) {
-  await Gate.investigate(id);
+  await beforeWriting(id);
   try {
     store.writeJson(file, { ...info, page_pending }, undefined, { writer: 'page', strict: true, base: info });
     return true;
@@ -278,6 +285,7 @@ async function markPage(id, file, info, page_pending) {
   }
 }
 
+/** The newest meeting that is not being recorded right now. */
 function latestFinished() {
   const cur = currentMeeting();
   return paths.listMeetingIds(dataDir).find((id) => !(cur && cur.meeting_id === id)) || null;
@@ -734,11 +742,13 @@ const commands = {
     const id = pickMeeting(meetingQuery());
     const info = store.readInfo(path.join(paths.meetingDir(dataDir, id), 'info.json'));
     if (info?.status === 'recording') return fail('That meeting is still being recorded.', { meeting_id: id });
+    if (!info || (info !== store.READ_BUSY && !info.capture_session_id && !info.started_at)) return fail("The recap wasn't saved: that call has no whole info.json.", { meeting_id: id });
     const { step } = require('../recorder/lib/call-files.js');
-    let saved = null;
+    let saved = null; // held by another program
     try {
-      await Gate.investigate(id);
-      saved = await store.patiently(() => info && info !== store.READ_BUSY && step('recap', { id, source: Gate.look(id), ...Gate.whoIs(info), text: text.slice(at) }));
+      await beforeWriting(id);
+      if (Gate.deleted(id)) saved = false;
+      else if (info !== store.READ_BUSY) saved = await store.patiently(() => step('recap', { id, source: Gate.look(id), ...Gate.whoIs(info), text: text.slice(at) }));
     } catch (error) {
       if (!store.TRANSIENT_IO.has(error.code)) throw error;
     }

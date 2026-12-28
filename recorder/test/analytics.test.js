@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const A = require('../lib/analytics');
+const { holdReads } = require('./held-file');
 
 const KEY = 'a'.repeat(32);
 const URL_ = 'https://proxy.example.test/2/httpapi';
@@ -265,6 +266,17 @@ test('user properties are sent as an $identify, cleaned', async () => {
   assert.equal(e.event_type, '$identify');
   assert.deepEqual(e.user_properties, { $set: { signed_in: true, assistant_default: 'claude', recordings: '6-20', install_day: '2026-12-11' } });
   assert.deepEqual([0, 1, 3, 20, 99].map(A.recordingsBand), ['0', '1', '2-5', '6-20', '21+']);
+});
+
+test('the install ID is kept when another program holds its file for a moment', async (t) => {
+  const dataDir = tmp();
+  const one = make({ dataDir });
+  const { device_id } = one.a.remember();
+  await one.a.shutdown();
+  const file = fs.readdirSync(dataDir, { recursive: true }).map((name) => path.join(dataDir, name)).find((name) => path.basename(name) === 'state.json');
+  const hold = holdReads(t, file, { times: 2 });
+  assert.equal(make({ dataDir }).a.remember().device_id, device_id);
+  assert.equal(hold.refused(), 2);
 });
 
 test('the install ID is random and kept between launches, with what analytics remembers', async () => {

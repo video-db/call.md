@@ -22,6 +22,7 @@ const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
   transcriptSettleMs: 5,
+  storedTriesMs: [1, 5, 5, 5],
   finalLinesMs: 150,
   finalMinMs: 20,
   socketCloseMs: 100,

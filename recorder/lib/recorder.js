@@ -85,6 +85,7 @@ const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer 
 const LIVE_GAP_MIN_MS = 3000; // a side whose live lines were away for less than this missed nothing worth noting
 const LIVE_LOST_MS = 10_000; // the capture says LIVE_UNAVAILABLE after this long without VideoDB's confirmation
 const MISSED_WAIT_MS = 90 * 1000; // a summary waits this long after Stop, at most, for the lines the live transcript missed
+const STORED_WAIT_MS = 10 * 1000; // and this long, at most, for the lines VideoDB stored (readStoredLines)
 const HEAD_FILL_WAIT_MS = 60 * 1000; // a resumed summary waits this long, at most, for the call's first seconds to be filled in
 const RESUME_WRITING_MAX_MS = 7 * 24 * 60 * 60 * 1000; // at launch, a summary or review cut short in a call this recent is written again
 const OWED_MAX_MS = 30 * 24 * 60 * 60 * 1000; // what a call is still owed is forgotten after this
@@ -165,6 +166,8 @@ const TIMING = Object.freeze({
   languageStartMs: 15000, // a transcript request with a language that takes longer is tried again
   transcriptStartWaitMs: 30000, // a started transcript that never says transcript_started is started again (the pro model has done this)
   transcriptRestarts: 3, // at most this many times per side and meeting
+  storedTriesMs: [1000, 5000, 15000, 45000], // after Stop, VideoDB's stored lines are asked for after these waits
+  storedOfflineMs: 30000, // without internet it is asked again after this, and that is no try
   sessionCheckMs: 30000,
   oneSidedMs: 3 * 60_000,
   recoveredFlashMs: 3000, // the controls may still be loading when a recovered meeting is announced
@@ -236,6 +239,10 @@ const missedLines = (events, info, startedAtMs) => {
   const spans = T.missedSpans(events, startedAtMs);
   return spans.me.length + spans.them.length + spans.both.length > 0;
 };
+/** Whether VideoDB's stored lines of a call are still to be read: until then nothing is taken from the recording. */
+const storedOpen = (info) => info?.stored_lines?.status === 'pending';
+/** Whether VideoDB answered at all, if only with an error. Without internet, or after a timeout, it did not. */
+const answered = (error) => Boolean(error && (error.answered || (error.response && error.response.status) || error.status || error.data));
 /** Lets everything else that waits have its turn. */
 const breathe = () => new Promise((resolve) => setImmediate(resolve));
 /** Goes through a generator of short steps, letting others have their turn every few milliseconds. */
@@ -619,6 +626,8 @@ class Recorder {
     this.resumeQueue = Promise.resolve(); // those restarts, one call at a time
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
+    this.storedReads = new Map(); // calls whose stored lines are being read after Stop (readStoredLines)
+    this.storedTried = new Set(); // calls whose stored lines could not be read in this launch
     this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
@@ -5964,6 +5973,138 @@ class Recorder {
     });
   }
 
+  /** transcript.md from the lines in events.jsonl, after some were added. Null without a line, false when the call was replaced. */
+  rewriteTranscript(id, info, origin) {
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const startedAt = Date.parse(info.started_at);
+    const segments = T.linesFrom(store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: true }), startedAt);
+    if (!segments.length) return null;
+    const text = T.renderTranscriptMarkdown({ title: info.title, startedAt, durationSec: Number(info.duration_sec) || 0, live: false }, segments);
+    return store.writeFileAtomic(path.join(dir, 'transcript.md'), text, undefined, { capture: origin.read }) !== false;
+  }
+
+  /**
+   * After Stop: the lines VideoDB stored and the app never got. VideoDB can stop sending a side's lines while it goes on
+   * writing them down, so each side's stored transcript is read once, whole, and what is missing is added to events.jsonl
+   * (backfill: true), transcript.md and the page. It costs nothing, and holds up nothing but the summary (waitForStoredLines).
+   *
+   * Tried after storedTriesMs, and when that fails once more at the next launch (last). Then it is over: the missed lines
+   * are taken from the recording (fillTranscriptHead), and a stored line is never added after that, or it could be there
+   * twice. A try without internet is no try: it is made again until there is an answer, as long as the app runs.
+   */
+  readStoredLines(id, { origin = pinWriting(this, id), last = false } = {}) {
+    const running = this.storedReads?.get(id);
+    if (running) return running;
+    if (!origin?.current() || !this.storedReads || this.storedTried.has(id)) return Promise.resolve(null);
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
+    const first = store.readInfo(file);
+    if (!first || first === store.READ_BUSY || !storedOpen(first) || !first.capture_session_id || !first.collection_id) return Promise.resolve(null);
+    const over = () => this.closed || this.quitting || !origin.current();
+    const mark = (state) => {
+      const fresh = origin.read();
+      if (fresh && fresh !== store.READ_BUSY) store.writeJson(file, { ...fresh, stored_lines: { ...state, at: new Date().toISOString() } }, undefined, { capture: origin.read });
+    };
+    const run = (async () => {
+      const waits = last ? [0] : [...this.t.storedTriesMs];
+      let offline = false; // said once, not at every look
+      while (waits.length) {
+        if (waits[0]) await this.quietly(waits[0]);
+        if (over()) return null;
+        try {
+          const lines = await this.storedLinesOnce(id, first, origin);
+          mark({ status: 'read', lines });
+          this.log('info', 'the lines VideoDB stored were read after the call', { meetingId: id, added: lines });
+          return lines;
+        } catch (error) {
+          if (over() || error instanceof MediaPaused) return null;
+          const counts = answered(error);
+          if (counts || !offline) this.log('info', 'the lines VideoDB stored could not be read', { meetingId: id, answered: counts, error: String(error) });
+          offline = !counts;
+          if (counts) waits.shift();
+          else waits[0] = this.t.storedOfflineMs;
+        }
+      }
+      this.storedTried.add(id);
+      if (last) mark({ status: 'failed' });
+      return null;
+    })()
+      .catch((error) => {
+        this.log('warn', 'reading the stored lines ended early', { meetingId: id, error: String(error) });
+        return null;
+      })
+      .finally(() => { if (this.storedReads.get(id) === run) this.storedReads.delete(id); });
+    this.storedReads.set(id, run);
+    return run;
+  }
+
+  /** One try: every line stored for the call, and those not in events.jsonl added to it. How many were added. */
+  async storedLinesOnce(id, info, origin) {
+    const vdb = await this.client();
+    if (!vdb) throw new Error('signed out');
+    const account = new MediaJob(this, id, info, { origin });
+    const own = () => {
+      account.guardAccount(vdb.apiKey, mediaOwner(info));
+      if (this.deletes?.state(id) || !origin.current()) throw new MediaPaused();
+    };
+    own();
+    const startedAt = Date.parse(info.started_at);
+    const eventsFile = path.join(P.meetingDir(this.d.dataDir, id), 'events.jsonl');
+    const streams = await vdb.everyStream(info.capture_session_id, info.collection_id);
+    let added = 0;
+    let failed = null;
+    for (const side of SIDES) {
+      let stored = [];
+      try {
+        for (const stream of streams[side]) stored.push(...await vdb.transcriptBetween(stream));
+      } catch (error) {
+        failed = error;
+        stored = []; // what is left of a side is read whole the next time
+      }
+      own();
+      const events = store.readJsonLines(eventsFile, { strict: true });
+      const lines = new T.LineSet();
+      for (const x of T.segmentsFrom(events, startedAt)) lines.add(x.src, x.text, x.start);
+      // VideoDB answers with no lines, not with an error, when its own store fails.
+      if (!failed && !stored.length && events.some((e) => e && e.t === 'transcript' && e.src === side)) {
+        failed = Object.assign(new Error(`VideoDB has none of the lines it sent for ${side}`), { answered: true });
+      }
+      for (const l of stored) {
+        const start = Math.max(0, (l.start - startedAt) / 1000);
+        if (lines.has(side, l.text, start)) continue;
+        lines.add(side, l.text, start);
+        if (this.addEvent(eventsFile, { t: 'transcript', ts: Date.now(), src: side, text: l.text, start: l.start, end: l.end, backfill: true }, origin.read) === false) throw new MediaPaused();
+        added += 1;
+      }
+    }
+    if (added) {
+      const now = origin.read();
+      if (now && now !== store.READ_BUSY && this.rewriteTranscript(id, now, origin)) this.renderReview(id, true, undefined, origin);
+    }
+    if (failed) throw failed;
+    return added;
+  }
+
+  /** Waits ms without keeping the app open; Quit is seen by the caller after it. */
+  quietly(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+  }
+
+  /** A summary or coach review waits for the stored lines, at most STORED_WAIT_MS. Never throws. */
+  async waitForStoredLines(id) {
+    const read = this.storedReads?.get(id);
+    if (!read) return;
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, this.t?.storedWaitMs ?? STORED_WAIT_MS); });
+    try {
+      await Promise.race([read, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * The live transcript begins some seconds after the recording does, so a call's first words are missing from it.
    * Once the recording is a video whose spoken words VideoDB has indexed (labelVideo), those words are read back,
@@ -5991,7 +6132,7 @@ class Recorder {
     // The words are private to this call: every write below belongs to its folder and session.
     origin ||= pinWriting(this, meetingId, info);
     if (!origin?.current()) return Promise.resolve(null);
-    const own = (result) => { if (result === false) throw new MediaPaused(); };
+    const own = (result) => { if (result === false) throw new MediaPaused(); return result; };
     const mark = (lines) => {
       const fresh = origin.read();
       if (!fresh) throw new MediaPaused();
@@ -6023,6 +6164,12 @@ class Recorder {
     };
     const run = (async () => {
       job.guard();
+      // VideoDB's stored lines come first: what is taken from the recording is only what they don't have, and no line is
+      // there twice. While they can still be read, nothing is taken.
+      if (storedOpen(info)) {
+        await this.readStoredLines(meetingId, { origin });
+        if (storedOpen(current())) return null;
+      }
       await breathe();
       const before = store.readJsonLines(eventsFile, { strict: true });
       if (T.headGap(before, startedAt) === null && !missedLines(before, info, startedAt)) return mark(0);
@@ -6057,13 +6204,9 @@ class Recorder {
       const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
       if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
       const now = await pause();
-      if (lines.length) {
-        const segments = T.linesFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
-        if (segments.length) {
-          own(store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: now.title, startedAt, durationSec: Number(now.duration_sec) || 0, live: false }, segments), undefined, { capture: origin.read }));
-          await pause();
-          this.renderReview(meetingId, true, undefined, origin);
-        }
+      if (lines.length && own(this.rewriteTranscript(meetingId, now, origin))) {
+        await pause();
+        this.renderReview(meetingId, true, undefined, origin);
       }
       this.log('info', 'the first seconds of the call are in the transcript', { meetingId, lines: lines.length - missed.lines.length });
       if (gaps) this.log('info', 'lines the live transcript missed were looked for in the recording', { meetingId, lines: missed.lines.length, unplaced: missed.unplaced, ...(missed.why.length ? { why: missed.why.join('; ') } : {}) });
@@ -6522,6 +6665,7 @@ class Recorder {
     if (recent && !rename && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
       this.labelVideo(id, labelVideoId);
     }
+    if (storedOpen(info)) this.readStoredLines(id, { last: true });
     if (recent && info.label?.indexed === true && !info.transcript_head) this.fillTranscriptHead(id);
     const origin = pinWriting(this, id, info);
     if (origin?.current()) {
@@ -6684,6 +6828,7 @@ class Recorder {
       this.delivery.expect(info.capture_session_id, { unsure: info.capture_unsure === true });
     }
     this.log('info', 'recovered an interrupted meeting', { id });
+    this.readStoredLines(id, { last: true });
     this.writeRecovered(id, info, pinWriting(this, id, info));
     this.pollExport(id);
   }
@@ -6915,6 +7060,7 @@ class Recorder {
   adoptStreams(m, streams) {
     m.streams = { ...(streams.me ? { me: streams.me } : {}), ...(streams.them ? { them: streams.them } : {}) };
     m.info.rtstreams = { me: streams.me ? streams.me.id : null, them: streams.them ? streams.them.id : null };
+    m.info.stored_lines = { status: 'pending' }; // read after the call, or at the next launch if this one is cut short
     this.saveInfo(m);
   }
 
@@ -7352,6 +7498,7 @@ class Recorder {
       return null;
     };
     if (!origin?.current()) return owe();
+    if (!quit) this.readStoredLines(m.id, { origin });
     this.startSummary(m.id, { quit, origin });
     if (this.d.getSettings().review === false) return null;
     const enough = R.coachable(speechOf(m.segments));
@@ -7516,9 +7663,10 @@ class Recorder {
         return next;
       });
       if (!SUMMARY.hasSummaryPlaceholder(store.readText(markdownFile))) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
-      if (this.missesLines(meetingId, info)) {
+      if (this.storedReads?.has(meetingId) || this.missesLines(meetingId, info)) {
         const waiting = await saveState({ status: 'pending' });
         if (waiting?.status !== 'pending') return waiting;
+        await this.waitForStoredLines(meetingId);
         await this.waitForMissedLines(meetingId, guard);
         if (this.closed || this.quitting || !await guard.waitForCapture()) return null;
       }
@@ -7631,6 +7779,7 @@ class Recorder {
       // The summary arrives first; a failed summary still allows the coach to run.
       const summaryJob = this.summaryJobs.get(meetingId);
       if (summaryJob) await summaryJob.catch(() => {});
+      await this.waitForStoredLines(meetingId);
       await this.waitForMissedLines(meetingId, guard);
       if (!await guard.waitForCapture()) return null;
       if (this.closed || this.quitting) {

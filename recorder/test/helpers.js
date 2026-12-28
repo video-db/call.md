@@ -3,6 +3,7 @@
 /** Fakes for the VideoDB SDK and the capture client, recording what the recorder asks for. */
 
 const { assertFixturePaths } = require('./temp.cjs');
+const T = require('../lib/transcript');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -72,6 +73,7 @@ class FakeSocket {
   }
 
   push(msg) {
+    this.state.keepLine(this, msg);
     if (this.waiters.length) this.waiters.shift()({ value: msg, done: false });
     else this.queue.push(msg);
   }
@@ -132,7 +134,15 @@ function fakeSdk(overrides = {}) {
     generated: [],
     transcriptStops: [],
     transcriptQueries: [],
+    statusQueries: [],
     storedTranscript: {}, // rtstream id -> what getTranscript returns
+    kept: {}, // rtstream id -> the final lines sent live, which VideoDB stores too
+    // Like VideoDB: a final line of a side is stored with the stream it was said on.
+    keepLine: (socket, msg) => {
+      const line = msg && msg.channel === 'transcript' && T.transcriptEventFromMessage(msg, 'me');
+      const run = state.transcripts.findLast((x) => x.wsId === socket.connectionId);
+      if (run && line) (state.kept[run.id] ||= []).push({ text: line.text, start: line.start / 1000, end: line.end / 1000 });
+    },
     startTranscriptFailures: 0,
     generateReply: null,
     generateError: null,
@@ -239,6 +249,10 @@ function fakeSdk(overrides = {}) {
     },
     get: async (urlSeries, options, poll) => {
       const [url] = urlSeries;
+      if (url === 'rtstream' && urlSeries[3] === 'status') {
+        state.statusQueries.push(urlSeries[1]);
+        return { success: true, data: state.transcriptStatusOn ? await state.transcriptStatusOn(urlSeries[1]) : { status: 'running' } };
+      }
       const saving = /\/(download|upload)-(\d+)$/.exec(String(url));
       if (saving) {
         const [, what, job] = saving;
@@ -291,6 +305,7 @@ function fakeSdk(overrides = {}) {
     createdAt,
     startTranscript: async (wsId) => state.startTranscriptOn(id, { ws_connection_id: wsId }),
     stopTranscript: async (mode) => {
+      if (state.stopTranscriptOn) return state.stopTranscriptOn(id, mode);
       const planned = failure(state, 'stopTranscript');
       if (planned) throw planned;
       state.transcriptStops.push({ id, mode });
@@ -298,7 +313,10 @@ function fakeSdk(overrides = {}) {
     },
     getTranscript: async (cfg) => {
       state.transcriptQueries.push({ id, ...cfg });
-      return state.storedTranscript[id] || {};
+      if (state.getTranscriptOn) return state.getTranscriptOn(id, cfg);
+      if (state.storedTranscript[id]) return state.storedTranscript[id];
+      const { start = 0, end = Infinity } = cfg || {};
+      return { transcriptions: (state.kept[id] || []).filter((l) => l.start >= start && l.start <= end).sort((a, b) => a.start - b.start) };
     },
     indexAudio: async (cfg) => {
       state.indexConfigs = [...(state.indexConfigs || []), { id, ...cfg }];

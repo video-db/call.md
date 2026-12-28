@@ -785,6 +785,70 @@ test('Quit during the wait ends it at once; the next launch waits for the rest a
   assert.ok(c.prompts[0].includes(TURNS[3][3]));
 });
 
+/** A call whose recording is named and indexed by the real labelVideo; label answers for VideoDB. */
+function indexing(t, label, { retryMs = [], ...options } = {}) {
+  const c = ended(t, { wait: 60_000, ...options });
+  const asked = [];
+  Object.assign(c.rec, { labelRetries: new Map(), unindexed: new Set(), pendingRenames: new Map(), guardCredit: () => null });
+  c.rec.t.labelRetryMs = retryMs;
+  const { client } = c.rec;
+  c.rec.client = async () => ({ ...(await client()), labelVideo: async (collection, video, opts) => { asked.push(opts.index); return label(asked.length); } });
+  t.after(() => { for (const r of c.rec.labelRetries.values()) clearTimeout(r.timer); });
+  return Object.assign(c, { asked });
+}
+const refused = () => { throw Object.assign(new Error('Bad request'), { status: 400 }); };
+
+test('the summary stops waiting as soon as the recording gets no word index: refused, answered with no, or out of tries', async (t) => {
+  for (const [label, answer, options] of [
+    ['refused', refused, {}],
+    ['named, but not indexed', () => ({ named: true, indexed: false }), {}],
+    ['out of tries', () => { throw new Error('socket hang up'); }, { retryMs: [] }],
+  ]) {
+    const c = indexing(t, answer, options);
+    const job = c.rec.summarizeMeeting(c.id);
+    await until(() => c.state()?.status === 'pending', 2000, label);
+    await tick(100);
+    assert.equal(c.prompts.length, 0, `${label}: it waits while the index may come`);
+    await c.rec.labelVideo(c.id, 'v-1');
+    await until(() => c.state()?.status === 'ready', 5000, `${label}: written with what is there`);
+    await job;
+    assert.equal(c.prompts.length, 1, label);
+    assert.deepEqual(c.asked, [true], label);
+  }
+});
+
+test('while another try for the word index is on its way the summary goes on waiting, and gets the missed lines', async (t) => {
+  const keep = setInterval(() => {}, 1000); // the retry's own timer does not keep the test alive
+  t.after(() => clearInterval(keep));
+  const c = indexing(t, (n) => { if (n === 1) throw new Error('socket hang up'); return { named: true, indexed: true }; }, { retryMs: [700] });
+  const job = c.rec.summarizeMeeting(c.id);
+  await until(() => c.state()?.status === 'pending', 2000, 'the wait');
+  await c.rec.labelVideo(c.id, 'v-1');
+  assert.equal(c.rec.unindexed.has(c.id), false, 'a failed try with another to come');
+  await until(() => c.state()?.status === 'ready', 10_000, 'the summary');
+  await job;
+  assert.deepEqual(c.asked, [true, true]);
+  assert.equal(c.prompts.length, 1);
+  assert.ok(c.prompts[0].includes(TURNS[3][3]) && c.prompts[0].includes(TURNS[5][3]));
+});
+
+test('a try that failed only at naming says nothing about the index, and a new try for the index opens the wait again', async (t) => {
+  const c = indexing(t, refused, { info: { export: { status: 'ready', source: 'file', length_sec: 65, video_id: 'v-1' } } });
+  await c.rec.labelVideo(c.id, 'v-1', { renameOnly: true });
+  assert.deepEqual(c.asked, [false], 'the rename was asked for, without an index');
+  assert.equal(c.rec.unindexed.has(c.id), false, 'a rename asks for no index');
+  await c.rec.labelVideo(c.id, 'v-1');
+  assert.equal(c.rec.unindexed.has(c.id), true);
+  let answer;
+  c.rec.client = async () => ({ apiKey: 'k', videoWords: async () => [], labelVideo: () => new Promise((resolve) => { answer = resolve; }) });
+  const again = c.rec.labelVideo(c.id, 'v-1');
+  assert.equal(c.rec.unindexed.has(c.id), false, 'asked again');
+  await until(() => answer, 2000, 'the request');
+  answer({ named: true, indexed: true });
+  await again;
+  assert.equal(c.rec.unindexed.has(c.id), false);
+});
+
 test('the coach waits for the missed lines too, with summaries off', async (t) => {
   const c = ended(t, { wait: 5000, settings: { summary: false, review: true } });
   const job = c.rec.coachReview(c.id);

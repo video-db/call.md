@@ -633,6 +633,7 @@ class Recorder {
     this.saveChecks = new Map();
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
     this.labelRetries = new Map();
+    this.unindexed = new Set(); // calls whose recording got no word index and gets none until the next launch
     this.indexWrites = new Set(); // index.md rows still to be written
     this.pendingRenames = new Map();
     this.openWhenReady = new Set();
@@ -6185,6 +6186,11 @@ class Recorder {
     const askIndex = !renameOnly && (prior === undefined || prior === false);
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info, { origin });
+    if (!renameOnly) this.unindexed?.delete(meetingId);
+    // This run ended without an index. With no other try on its way, a summary has no missed lines to wait for.
+    const noIndex = () => {
+      if (!renameOnly && !this.labelRetries?.get(meetingId)?.timer) this.unindexed?.add(meetingId);
+    };
     let vdb;
     const saveLabel = (fresh, label) => {
       const next = { ...fresh, label };
@@ -6240,6 +6246,7 @@ class Recorder {
       if (r.named) label.name = name;
       if (r.named && !changed) label.v = VIDEO_NAMES_V;
       saveLabel(now, label);
+      if (r.named && label.indexed !== true) noIndex(); // named, so only its name can be tried again
       if (changed) {
         const sameLabel = () => {
           const fresh = guard();
@@ -6256,6 +6263,7 @@ class Recorder {
         this.clearLabelRetry(meetingId);
       } else {
         this.scheduleLabelRetry(meetingId, videoId, { renameOnly, origin });
+        if (label.indexed !== true) noIndex();
       }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
       if (label.indexed === true) this.fillTranscriptHead(meetingId, { origin });
@@ -6266,6 +6274,7 @@ class Recorder {
       try { job.guard(vdb?.apiKey); } catch { return null; }
       const credit = this.guardCredit(error);
       if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId, { renameOnly, origin });
+      noIndex();
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });
@@ -7082,7 +7091,8 @@ class Recorder {
   /**
    * A summary or coach review of a call whose live transcript was away waits for the missed lines (fillTranscriptHead),
    * so it is written once and from the whole transcript: at most MISSED_WAIT_MS after Stop, then it is written with what
-   * is there. Any other call goes on at once. It holds up nothing else, and ends with Quit: the summary is marked
+   * is there. Any other call goes on at once, and so does one whose recording gets no word index (unindexed): its lines
+   * cannot come. It holds up nothing else, and ends with Quit: the summary is marked
    * pending meanwhile, so the next launch writes it, and waits for what is left of the time.
    */
   async waitForMissedLines(id, guard) {
@@ -7097,7 +7107,7 @@ class Recorder {
       if (!info) return;
       if (info !== store.READ_BUSY) {
         const endedAt = Date.parse(info.ended_at);
-        if (info.transcript_head || info.export?.status === 'failed') return;
+        if (info.transcript_head || info.export?.status === 'failed' || this.unindexed?.has(id)) return;
         if (misses === null || source !== info.export?.source) misses = missedLines(store.readJsonLines(path.join(dir, 'events.jsonl')), info, Date.parse(info.started_at));
         source = info.export?.source;
         if (!misses) return;

@@ -154,8 +154,10 @@ anywhere; share it only if you choose to.
 What is inside
 - report.json: Call.md and system versions, your computer's chip, memory, free disk
   space, language and time zone, permission states, whether and how you are signed in,
-  your settings (choices only), the app or display chosen for recording, and the state
-  of your recent recordings (dates, lengths and whether they reached VideoDB).
+  your settings (choices only), the app or display chosen for recording, what Call.md is
+  doing now (recording, or how far sending one has got), an id for this launch, and the
+  state of your recent recordings (dates, lengths, VideoDB's id for the recording session
+  and whether they reached VideoDB).
 - logs/: Call.md's logs from the last ${REPORT_DAYS} days, with what the recorder said about
   itself.
 

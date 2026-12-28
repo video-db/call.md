@@ -1,1 +1,1 @@
-- Diagnostics reports no longer contain call names or your Windows user name.
+- Diagnostics reports no longer contain call names or the path of your Windows home folder.

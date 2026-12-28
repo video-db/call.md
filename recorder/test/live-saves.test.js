@@ -107,6 +107,19 @@ test('A name given while info.json is held for a moment is saved, and nobody hea
   }
 });
 
+test('A name right before Stop, while another program holds the lock that the live thread lets go: the call is saved, name and all', async (t) => {
+  const { rec, m, flags, root } = await setup(t);
+  said(rec, m, 'me', 'Hello.');
+  await settled(m);
+  Atomics.store(flags, 5, 5); // for longer than the live thread lives
+  const named = rec.renameCall(m.id, 'New name');
+  assert.equal((await rec.stop('user')).saved, true);
+  assert.deepEqual(await named, { ok: true });
+  assert.equal(await rec.writes.settled(5000), true, 'nothing waits any more');
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).title, 'New name');
+  await until(() => !fs.readdirSync(root).some((name) => name.startsWith('.callmd-lock-')), 5000, 'every lock to be gone');
+});
+
 test('A name that info.json is held against for long: the person hears it, and the call keeps the name it had', async (t) => {
   const { rec, m, flags } = await setup(t, { timing: { eventRetryMs: 50, nameWaitMs: 200 } });
   Atomics.store(flags, 5, 3);

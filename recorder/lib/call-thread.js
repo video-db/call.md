@@ -22,14 +22,16 @@ for (const name of Object.keys(fs)) {
 const F = require('./call-files');
 const store = require('./store');
 const drive = require('./drive');
+const lock = require('./meeting-lock');
 const gate = new AddonGate(memory, { allowed: addon });
 F.useData(dataDir);
 if (naming) store.requireWriters({ throws: naming === 'throw', log: F.note });
 
-parentPort.on('message', async ({ n, name, job, verdict }) => {
+parentPort.on('message', async ({ n, name, job, verdict, ended = [] }) => {
   let reply;
   try {
     drive.take(verdict);
+    ended.forEach(lock.threadEnded);
     if (name === 'live') reply = { n, value: F.live(job) }; // nothing is asked first that could hold up the lines of a call
     else {
       await F.prepare(job);

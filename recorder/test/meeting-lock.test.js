@@ -158,6 +158,45 @@ test('The same pid and start ticks after a restart are not taken for the old rec
   } finally { await other.kill(); }
 });
 
+test('A lock whose folder goes away with its drive is removed once that is back, also for another thread, and never one that somebody else took meanwhile', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const away = (before) => {
+    const root = folder(), dir = path.join(root, 'lock'), release = L.acquire(dir), [holder] = fs.readdirSync(dir);
+    fs.renameSync(root, root + '-away');
+    release();
+    t.mock.timers.tick(60_000);
+    before?.(path.join(root + '-away', 'lock'), holder);
+    fs.renameSync(root + '-away', root);
+    return dir;
+  };
+  const back = away();
+  assert.equal(fs.readdirSync(back).length, 1);
+  t.mock.timers.tick(5000); // nobody here asks for it: another thread could be waiting
+  assert.equal(fs.existsSync(back), false);
+  const again = away();
+  L.acquire(again, L.prepare(again))(); // and whoever asks here gets it at once
+  assert.equal(fs.existsSync(again), false);
+  const other = change(L.token(), { host: F, profile: F }), taken = away((dir, holder) => fs.renameSync(path.join(dir, holder), path.join(dir, other)));
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(fs.readdirSync(taken), [other], 'another computer has it');
+  assert.throws(() => L.prepare(taken), { code: 'EBUSY' });
+});
+
+test('A lock on a drive that never comes back is looked for about every five seconds, and holds up no exit', t => {
+  const { setTimeout: real } = globalThis, timers = [];
+  t.mock.method(globalThis, 'setTimeout', (run, ms) => { const timer = real(run, 1e6); timers.push({ run, ms, timer }); return timer; });
+  const root = folder(), release = L.acquire(path.join(root, 'lock'));
+  fs.rmSync(root, { recursive: true });
+  release();
+  for (let n = 0; n < 20; n += 1) {
+    assert.equal(timers.length, n + 1, 'one try at a time');
+    assert.equal(timers[n].timer.hasRef(), false);
+    timers[n].run();
+  }
+  assert.deepEqual(timers.slice(0, 10).map(({ ms }) => ms), [20, 40, 80, 160, 320, 640, 1280, 2560, 5000, 5000]);
+  assert.ok(timers.slice(9).every(({ ms }) => ms === 5000));
+});
+
 test('Our own pid from an older launch is dead', () => {
   assert.equal(L.abandoned(change(L.token(), { run: F })), true);
   assert.equal(L.abandoned(L.token()), false);

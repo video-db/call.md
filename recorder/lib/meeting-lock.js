@@ -164,12 +164,20 @@ const pending = new Set();
 /**
  * Removes a holder and its lock folder. The holder's name is used once, so the folder needs no other
  * proof: a successor's has another name in it and is never empty.
+ * held: a lock this thread had. Its holder is gone once it was removed here, or the lock is there without it: somebody else has
+ * it by now, and keeps it. A lock that can't be found at all is away, with its folder or its drive, and would come back with it.
  */
-function clean({ dir, child }) {
+function clean(record) {
+  const { dir, child, held } = record;
   try {
-    if (child) {
-      try { fs.unlinkSync(path.join(dir, child)); }
-      catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (child && !record.removed) {
+      try {
+        fs.unlinkSync(path.join(dir, child));
+        record.removed = true;
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+        if (held) fs.readdirSync(dir);
+      }
     }
     try { fs.rmdirSync(dir); }
     catch (e) {
@@ -181,11 +189,12 @@ function clean({ dir, child }) {
   } catch { return false; }
 }
 
+const AGAIN_MS = isMainThread ? 5000 : 1000; // at the latest. A drive that doesn't answer would hold up the main thread each time
 function finish(record, delay = 20) {
   pending.add(record);
   if (clean(record)) return pending.delete(record);
   setTimeout(() => {
-    if (pending.has(record)) finish(record, Math.min(5000, delay * 2));
+    if (pending.has(record)) finish(record, Math.min(AGAIN_MS, delay * 2));
   }, delay).unref();
 }
 
@@ -215,7 +224,7 @@ function acquire(dir) {
     // Some drives report an error for a move they have made. Then this is our lock all the same.
     try { fs.renameSync(temp, dir); }
     catch (error) { if (!stat(path.join(dir, child))) throw error; }
-    record.dir = dir;
+    Object.assign(record, { dir, held: true });
     return () => finish(record);
   } catch {
     finish(record);
@@ -228,6 +237,8 @@ function acquire(dir) {
 function threadEnded(id) {
   ended.add(id);
 }
+/** For another thread, which can't see that: every one so far. */
+const threadsEnded = () => [...ended];
 
 module.exports = { stat, stamp, fingerprint, fail, token, parse, judge, abandoned, investigate, investigateLocks, holderOf,
-  heldElsewhere, prepare, acquire, learn, holder, useProfile, threadEnded, DEAD, ALIVE, UNKNOWN };
+  heldElsewhere, prepare, acquire, learn, holder, useProfile, threadEnded, threadsEnded, DEAD, ALIVE, UNKNOWN };

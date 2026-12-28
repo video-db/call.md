@@ -8,6 +8,8 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { spawn, spawnSync } = require('node:child_process');
 const { CallWrites } = require('../lib/call-writes');
+const { LiveSaves } = require('../lib/live-saves');
+const L = require('../lib/meeting-lock');
 const F = require('../lib/call-files');
 const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
@@ -287,6 +289,37 @@ test('Without a thread a test gets its answers at once, and a held file still wa
   const call = record(A);
   assert.equal(writes.run('finish', finishing(call)).info.status, 'processing');
   assert.equal(writes.run('row', call.job), true);
+});
+
+test('The calls folder goes away in the middle of a save, and comes back: the call is saved in this launch', async t => {
+  const { writes, flags, wake, root } = await app(t, { fakes: { block: 'info.json' }, timing: {} });
+  const a = record(A), finish = writes.run('finish', finishing(a));
+  await until(() => Atomics.load(flags, 0) === 1);
+  fs.renameSync(root, root + '-away');
+  wake();
+  await soon(300);
+  fs.renameSync(root + '-away', root);
+  assert.equal((await finish).info.status, 'processing');
+  await until(() => !left(root).some(name => name.startsWith('.callmd-lock-')));
+  assert.equal(Gate.withMutation(A, () => true, a.job), true, 'for the main thread too');
+});
+
+test('A live thread that was told to end, and is still inside a disk operation, keeps its lock until it has really ended', async t => {
+  const { data, flags, wake } = await app(t), a = record(A), info = a.read();
+  const saves = new LiveSaves({ dataDir: data, test: { file: path.join(__dirname, 'thread-fakes.cjs'), block: 'info.json', flags, wake: path.join(data, 'wake') } }).open();
+  t.after(() => { wake(); return saves.over; });
+  await until(() => saves.ready);
+  const { threadId } = saves.worker;
+  saves.run(a.log, { info: { ...info, title: 'Mine' }, lines: [], save: { base: Info.base(info), source: a.job.source } }, () => {});
+  await until(() => Atomics.load(flags, 0) === 1);
+  const over = saves.close();
+  await soon(300);
+  assert.ok(!L.threadsEnded().includes(threadId));
+  assert.throws(() => Gate.withMutation(A, () => {}, a.job), { code: 'EBUSY' });
+  wake();
+  await over;
+  assert.ok(L.threadsEnded().includes(threadId));
+  assert.equal(Gate.withMutation(A, () => true, a.job), true);
 });
 
 test('Closing: a stuck thread is not waited for longer than asked, and says so', async t => {

@@ -83,6 +83,7 @@ class LiveSaves {
   gone(id) {
     this.worker = null;
     this.ready = false;
+    lock.threadEnded(id); // what it couldn't remove any more holds up nobody
     this.exited();
     if (this.closed) return;
     this.log('error', 'the live thread ended, the main thread does its work');

@@ -6,7 +6,7 @@
  * stand still in its next operation there until it is 0 again. flags[2] counts its operations there, and flags[3] ends the
  * thread at that one, or with flags[4] the whole process, at once. flags[5]: 1 refuses every write there, as a full disk does,
  * 2 every opening of the log, as another program that holds it, and 3 every move to info.json, as one that holds that. 4 is 1
- * from the second write into an open file on: the first leaves 12 bytes there.
+ * from the second write into an open file on: the first leaves 12 bytes there. 5 refuses to remove what says whose a call's lock is.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -41,6 +41,7 @@ function refuse(how, name, args) {
   if (how === 4 && name === 'writeFileSync' && typeof args[0] === 'number' && !pieces++) real.writeSync(args[0], String(args[1]).slice(0, 12));
   if ((how === 1 || how === 4) && ['writeFileSync', 'writeSync'].includes(name)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' });
   if (how === 2 && name === 'openSync' && path.basename(String(args[0])) === 'events.jsonl') throw Object.assign(new Error('EBUSY: resource busy, open'), { code: 'EBUSY', syscall: 'open' });
+  if (how === 5 && name === 'unlinkSync' && path.basename(path.dirname(String(args[0]))).startsWith('.callmd-lock-')) throw Object.assign(new Error('EBUSY: resource busy, unlink'), { code: 'EBUSY', syscall: 'unlink' });
   if (how === 3 && name === 'renameSync' && path.basename(String(args[1])) === 'info.json') throw Object.assign(new Error('EBUSY: resource busy, rename'), { code: 'EBUSY', syscall: 'rename' });
 }
 

@@ -216,7 +216,7 @@ class CallWrites {
     }
     const { thread } = this;
     thread.task = task;
-    try { thread.worker.postMessage({ n, name, job, verdict: drive.handOver() }); }
+    try { thread.worker.postMessage({ n, name, job, verdict: drive.handOver(), ended: lock.threadsEnded() }); }
     catch (error) { return this.done(task, { error }); }
     thread.worker.ref();
     this.watch(thread);

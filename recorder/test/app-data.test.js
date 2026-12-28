@@ -107,7 +107,7 @@ test('a tick never erases the others while another program holds the file', asyn
   const before = read(file, 'utf8');
   hold = holdReads(t, file, { code: 'UNKNOWN' }); // as Windows says at times
   assert.deepEqual(await setTick('', id, 'three', false), { ok: false });
-  assert.equal(hold.refused(), 1, 'an error that repeating rarely mends: said at once');
+  assert.ok(hold.refused() > 1, 'tried again for as long as a tick may take');
   hold.release();
   hold = holdReads(t, file);
   assert.deepEqual(await setTick('', id, 'three', false), { ok: false });

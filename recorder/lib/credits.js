@@ -68,8 +68,9 @@ function asPlanLimit(error) {
 
 /** The Free plan's limit in one or two sentences, the number always VideoDB's own. */
 function planLimitText({ action, limit } = {}) {
-  if (action !== 'capture_session') return 'This needs a paid account. Upgrade to use it.';
-  return `${limit ? `Free accounts include ${limit} recording${limit === 1 ? '' : 's'}.` : 'Free recordings used.'} Upgrade to record more.`;
+  const [what, more] = { capture_session: ['recording', 'record more'], clip_edit: ['clip edit', 'make more'] }[action] || [];
+  if (!what) return 'This needs a paid account. Upgrade to use it.';
+  return `${limit ? `Free accounts include ${limit} ${what}${limit === 1 ? '' : 's'}.` : `Free ${what}s used.`} Upgrade to ${more}.`;
 }
 
 function planLimited(plan, billingUrl = BILLING_URL) {

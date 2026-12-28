@@ -241,6 +241,11 @@ test('the free plan is told apart from missing credit, with the number VideoDB n
   assert.equal(plan(2), 'Free accounts include 2 recordings. Upgrade to record more.');
   assert.equal(plan(1), 'Free accounts include 1 recording. Upgrade to record more.');
   assert.equal(plan(null), 'Free recordings used. Upgrade to record more.');
+  const clips = (limit) => credits.planLimitText({ action: 'clip_edit', limit });
+  assert.equal(clips(5), 'Free accounts include 5 clip edits. Upgrade to make more.');
+  assert.equal(clips(1), 'Free accounts include 1 clip edit. Upgrade to make more.');
+  assert.equal(clips(null), 'Free clip edits used. Upgrade to make more.');
+  assert.equal(credits.planLimitText({ action: null, limit: null }), 'This needs a paid account. Upgrade to use it.');
   assert.equal(credits.asPlanLimit(new Error('Insufficient credit balance')), null);
   assert.equal(credits.asPlanLimit(answer('429', {}, 'Too many requests')), null, 'a rate limit');
 });

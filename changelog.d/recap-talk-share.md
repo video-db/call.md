@@ -1,0 +1,1 @@
+- Recaps count words that arrive after you stop when they give your talk share

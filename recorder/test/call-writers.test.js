@@ -272,7 +272,6 @@ const TRIES = {
     save('.page-reply-x.json', { a: 1 }, { writer, info, reply: true }), failed(() => store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'page_created' }, { writer, info, reply: true }))`,
   clip: "save('info.json', { ...info, clips: [{ id: 1 }] }, { writer, base: info })",
   media: "save('info.json', { ...info, media_pending: 'x' }, { writer, base: info, intent: true })",
-  actions: "save('actions.json', { done: [] }, { writer, info })",
 };
 test('No writer on the list brings back a call or changes it, wherever its Delete stands', () => {
   assert.deepEqual(new Set(Object.keys(TRIES)), store.WRITERS, 'every writer has a case');

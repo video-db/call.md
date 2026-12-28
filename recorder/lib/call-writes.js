@@ -14,6 +14,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { AddonGate, shared, OPERATION, RECORDING } = require('./addon-gate');
 const F = require('./call-files');
+const { LiveSaves } = require('./live-saves');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
 const drive = require('./drive');
@@ -52,7 +53,8 @@ class CallWrites {
     this.thread = null;
     this.left = new Set(); // stuck threads that haven't ended
     this.stuck = new Map(); // call -> the thread that may still write it
-    this.unfinished = new Set();
+    this.unfinished = new Set(); // for stuckCalls
+    this.live = new Set(); // the threads of calls being recorded (forLive) that haven't ended
     this.addon = new AddonGate(shared());
     this.closed = false;
     this.number = 0;
@@ -129,9 +131,10 @@ class CallWrites {
    * Runs a step of call-files.js. job is plain data and names the call: { id, source, session, started, ... }.
    * waitMs: how long a held file is waited for. cancelled: asked before every try; the answer is then undefined.
    * first: it comes before what waits for this call, also while the call is held back. past: it doesn't
-   * wait behind earlier steps of the call that meet a held file. onHeld: told of every failed try.
+   * wait behind earlier steps of the call that meet a held file. fromNow: waitMs counts from now, not from the first
+   * try, and the answer is undefined when its turn hasn't come by then. onHeld: told of every failed try.
    */
-  run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false, past = false, onHeld } = {}) {
+  run(name, job, { waitMs = this.timing.waitMs, cancelled, first = false, past = false, fromNow = false, onHeld } = {}) {
     const refusal = this.refusal(name, job.id);
     if (refusal === WAITS) return Promise.resolve(WAITS);
     if (refusal) return Promise.reject(refusal);
@@ -150,6 +153,10 @@ class CallWrites {
       const task = { n: ++this.number, name, job, waitMs, cancelled, first, past, held, onHeld, resolve, reject, at: 0, delay: this.timing.retryMs };
       const at = first ? this.queue.findIndex(other => other !== this.current && other.job.id === job.id) : -1;
       this.queue.splice(at < 0 ? this.queue.length : at, 0, task);
+      if (fromNow) {
+        task.until = performance.now() + waitMs;
+        setTimeout(() => { if (task !== this.current) this.settle(task, 'resolve', undefined); }, waitMs).unref();
+      }
       this.next();
     });
   }
@@ -242,7 +249,8 @@ class CallWrites {
       task.onHeld?.(error);
       this.answer();
     } else {
-      if (FINISHING.has(task.name)) this.unfinished.add(task.job.id);
+      // One that an earlier launch left and that can't be finished now may never be: it doesn't hold an update back.
+      if (task.name === 'finish') this.unfinished.add(task.job.id);
       if (LISTING.has(task.name) && !this.toldList && Gate.listHeldElsewhere()) {
         this.toldList = true; // once per launch: the row waits, and the log is part of the diagnostics
         this.log('warn', "index lock held by a process that hasn't exited");
@@ -310,6 +318,7 @@ class CallWrites {
       Gate.refuse(id);
       this.stuck.set(id, thread);
       this.current = null;
+      if (FINISHING.has(task.name)) this.unfinished.add(id);
       this.drop(other => other.job.id === id);
       if (LISTING.has(task.name)) this.drop(other => LISTING.has(other.name), WAITS);
     }
@@ -335,7 +344,7 @@ class CallWrites {
   /** Settles commands that nobody will run in this launch. */
   drop(match, answer) {
     for (const task of this.queue.filter(match)) {
-      if (FINISHING.has(task.name)) this.unfinished.add(task.job.id);
+      if (task.name === 'finish' || (task.name === 'recover' && !task.held)) this.unfinished.add(task.job.id);
       if (answer === undefined) this.settle(task, 'reject', failed('The call waits for the next launch', 'ESTUCK'));
       else this.settle(task, 'resolve', answer);
     }
@@ -364,13 +373,21 @@ class CallWrites {
     this.stuck.delete(id);
   }
 
-  /** Calls that couldn't be saved in this launch. They are finished at the next one, so an update waits for them. */
+  /** This launch's calls that couldn't be saved, and those a thread got stuck in. The next launch finishes them, so an update waits. */
   stuckCalls() { return [...this.unfinished]; }
 
   // ---------------------------------------------------------------- recording and Quit
 
+  /** The writer of the call that is about to be recorded. Record was pressed. */
+  forLive() {
+    const saves = new LiveSaves({ dataDir: this.dataDir, log: this.log, test: this.test?.live, ended: one => this.live.delete(one) });
+    if (this.mode === 'inline') return saves;
+    this.live.add(saves);
+    return saves.open();
+  }
+
   /** Whether every thread of this launch has ended. While one hasn't, the process can't exit normally. */
-  get ended() { return !this.left.size && (!this.thread || this.thread.ended); }
+  get ended() { return !this.live.size && !this.left.size && (!this.thread || this.thread.ended); }
 
   /** The moment Record is pressed. No operation of the disk module starts after this. */
   recordingStarts() {
@@ -420,10 +437,11 @@ class CallWrites {
       thread.worker.terminate();
     }
     const until = performance.now() + ms;
+    await within(Promise.all([...this.live].map(saves => saves.close())), ms);
     while (this.left.size && performance.now() < until) {
       await within(new Promise(resolve => (this.exits ??= []).push(resolve)), until - performance.now());
     }
-    return this.left.size === 0;
+    return this.ended;
   }
 }
 

@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * events.jsonl of the call being recorded. It has one writer: the main thread, from Start until
- * "ended" is in it. Lines are added without a lock, which the recording claim makes safe, and never
+ * events.jsonl of the call being recorded. It has one writer, from Start until "ended" is in it: a thread of its own
+ * (live-saves.js), or the main thread, which makes the file and takes over where there is no thread. Lines are added without a lock, which the recording claim makes safe, and never
  * make the call's folder. A line that can't be written is thrown back, and the caller keeps it.
  *
  * Whose folder it is has three answers. This call's: write. Another call's, by its own record, or gone: the recorder
@@ -15,6 +15,9 @@ const path = require('node:path');
 const Gate = require('./meeting-guard');
 const Claim = require('./recording-owner');
 const drive = require('./drive');
+const Info = require('./meeting-info');
+const T = require('./transcript');
+const store = require('./store');
 const { stat, identify, absent, missingFor } = require('./file-id');
 const { fail } = require('./meeting-lock');
 
@@ -29,11 +32,41 @@ class CallLog {
     // Without a list of calls yet, only the calls folder itself says that a call is gone.
     this.call = { id, root, dir, key, tombstone, marker, claim, listed: !absent(path.join(root, 'index.md')), who: { source: c.source, ...Gate.whoIs(record()) } };
     this.file = path.join(dir, 'events.jsonl');
-    this.ended = false; // nothing new after "ended"
     this.lines = [...lines]; // everything written, for as long as the call lasts: the file can be lost meanwhile
     const text = this.text();
     this.size = BigInt(Buffer.byteLength(text));
     fs.writeFileSync(this.file, text, { mode: MODE, flag: O_APPEND | O_WRONLY | O_CREAT | O_EXCL, flush: Boolean(text) });
+  }
+
+  /** For the thread that writes from now on, which makes the same log of it (over). */
+  state() { return { call: this.call, file: this.file, lines: this.lines, size: this.size }; }
+  static over(state) { return Object.assign(Object.create(CallLog.prototype), state); }
+
+  /** Lines that the thread has written. size: the log's by then. */
+  took(lines, size = this.size) {
+    this.lines.push(...lines);
+    this.size = size;
+  }
+
+  /**
+   * A thread ended while it wrote these lines. The ones that are in the file count as written. The rest of the file, if
+   * there is any, is a part of the next one. Answers how many, and whether there is a part.
+   */
+  catchUp(lines) {
+    if (absent(this.file)) return { written: 0, part: false }; // restore() makes it again
+    const text = fs.readFileSync(this.file).subarray(Number(this.size)).toString('utf8');
+    const there = text.split('\n'), rest = there.pop(), whole = there.filter(Boolean);
+    let written = 0;
+    while (written < whole.length && whole[written] === lines[written]) written += 1;
+    this.took(lines.slice(0, written), this.size + BigInt(Buffer.byteLength(text)));
+    return { written, part: Boolean(rest) };
+  }
+
+  /** After Stop: whether the folder still holds this call, not finished. Throws while nobody can tell. */
+  unfinished(record) {
+    const info = store.readInfo(path.join(this.call.dir, 'info.json'));
+    if (info === store.READ_BUSY || (!info && !Gate.gone(this.call.id))) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
+    return info?.status === 'recording' && info.capture_session_id === record.capture_session_id && info.started_at === record.started_at;
   }
 
   /** The guard's check, with the claim as second proof. If one of claim and record was lost, it is written again first. */
@@ -127,4 +160,62 @@ class CallLog {
   }
 }
 
-module.exports = { CallLog };
+const plain = (error) => ({ message: String(error?.message || error), name: error?.name, code: error?.code, syscall: error?.syscall });
+
+/**
+ * One turn of writing for the call being recorded, wherever its writer is: first the lines that wait, in their order, then
+ * its record, then transcript.md with the lines that are in the log. Plain data in and out, and it never throws.
+ *
+ * job: info, the record as it is in memory; lines; afterPart; save: { base, source } when the record is to be saved; page:
+ * { title, startedAt, durationSec } for transcript.md; late: "ended" came too late for Stop, so the call may be finished
+ * already; last: the call is ending; again: a thread ended in the middle of these lines.
+ *
+ * Answers written, how many lines are in the file; part, whether a piece of the next one is; record, what info.json says
+ * now; page, true once written; error, recordError and pageError; over, when the call was finished already; and lost, why
+ * the call can't stay in its folder.
+ */
+function turn(log, { info, lines, afterPart = false, save, page, late, last, again }) {
+  const out = { written: 0, part: afterPart, again };
+  const at = performance.now();
+  const attempt = (key, run) => {
+    try { run(); } catch (error) { out[key] = plain(error); }
+  };
+  log.record = () => info;
+  attempt('error', () => {
+    if (late) {
+      out.lost = log.lost();
+      if (out.lost) fail();
+      if (!log.unfinished(info)) return void (out.over = true);
+    }
+    if (again && lines.length) Object.assign(out, log.catchUp(lines));
+    out.again = false;
+    while (out.written < lines.length) {
+      try { log.append(lines[out.written], { afterPart: out.part }); }
+      catch (error) {
+        if (error.syscall === 'write') out.part = true; // a full disk can leave part of a line: the next try starts a new one
+        throw error;
+      }
+      out.part = false;
+      out.written += 1;
+    }
+  });
+  if (save && !out.over) attempt('recordError', () => {
+    const next = Info.restore(save.base, save.source);
+    for (const key of Object.keys(next)) if (!Object.hasOwn(info, key)) delete next[key];
+    Info.commit(path.join(log.call.dir, 'info.json'), Object.assign(next, info), { claim: log.call.claim });
+    out.record = Info.base(next);
+    out.recordMs = Math.round(performance.now() - at);
+  });
+  // Never ahead of the log: a line that is still to be written isn't shown.
+  if (page && !out.over) attempt('pageError', () => {
+    const { title, startedAt, durationSec } = page;
+    log.put(path.join(log.call.dir, 'transcript.md'),
+      T.renderTranscriptMarkdown({ title, startedAt, durationSec, live: true }, T.linesFrom(log.lines.map((line) => JSON.parse(line)), startedAt)));
+    out.page = true;
+  });
+  if (last || out.error || out.recordError || out.pageError) out.lost ??= log.lost();
+  out.size = log.size;
+  return out;
+}
+
+module.exports = { CallLog, turn };

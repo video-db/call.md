@@ -323,8 +323,8 @@ function sweepStages(id) {
   return whole;
 }
 
-// Where numbers mean nothing: a temporary file beside the real one, as up to 2.2.0. Its name has the
-// call's key, so whoever holds the call's gate next may remove one a crash left.
+// A temporary file beside the real one, as up to 2.2.0: where numbers mean nothing, and for the small saves on the main
+// thread. Its name has the call's key, so whoever holds the call's gate next may remove one a crash left.
 const plainName = c => '.callmd-save-' + c.key + '-';
 const tempName = (c, dir) => path.join(dir, plainName(c) + randomUUID());
 /**
@@ -341,15 +341,20 @@ function replacePlainly(c, file, data, before, intent, soon) {
   try {
     // Nothing of the call is written before the folder is checked once more with the file open in it.
     const fd = fs.openSync(temp, 'wx', 0o600);
+    let saved = null; // which file it is, where numbers say so
     try {
+      if (c.steady) saved = stamp(fs.fstatSync(fd, { bigint: true }));
       standing(c);
       fs.writeFileSync(fd, data, { flush: !soon });
     } finally { fs.closeSync(fd); }
     before();
     standing(c);
-    if (stat(temp)?.size !== BigInt(Buffer.byteLength(data))) throw store.notOurs(file); // numbers say nothing here
+    if (saved) own(temp, saved);
+    else if (stat(temp)?.size !== BigInt(Buffer.byteLength(data))) throw store.notOurs(file);
+    const whole = () => fs.readFileSync(file).equals(Buffer.from(data));
     try { fs.renameSync(temp, file); }
-    catch (error) { landed(error, intent, !stat(temp) && fs.readFileSync(file).equals(Buffer.from(data))); }
+    catch (error) { landed(error, intent, !stat(temp) && whole()); }
+    if (saved && (privateStat(file, false) !== saved || !whole())) fail();
   } catch (error) {
     try { fs.unlinkSync(temp); } catch { /* Swept under the same gate. */ }
     throw error;
@@ -374,14 +379,14 @@ function standing(c) {
 // Never admit an unbound directory to the sweep. No private payload bytes
 // exist until both the record and the directory move have been verified.
 // before: what else has to hold right before the move.
-// soon: it doesn't wait until the drive has the save, about 5 ms each of five times. Only for a record saved on the main
-// thread, where Mute, Pause and Stop would wait too: a power cut can lose the last one, as up to 2.2.0.
+// soon: a small save on the main thread, where Mute, Pause and Stop would wait too. It doesn't wait until the drive has it,
+// so a power cut can lose the last one, as up to 2.2.0, and it goes without the folder of its own: half the file calls.
 function replace(c, ...save) {
   if (active.get(c.key) !== c) fail();
   store.freshFiles(() => replaceOnce(c, ...save));
 }
 function replaceOnce(c, file, data, before = () => {}, intent = false, soon = false) {
-  if (!c.steady) return replacePlainly(c, file, data, before, intent, soon);
+  if (!c.steady || (soon && !c.who?.reply)) return replacePlainly(c, file, data, before, intent, soon);
   // Skip only byte-identical private Markdown. On Windows, rewrite to
   // establish the owner-only ACL through the private staging directory.
   const view = !intent && markdownViews.has(path.basename(file)) && fingerprint(path.dirname(file)) === c.source;

@@ -290,7 +290,7 @@ test('a delivered recording is done at once while its event and summary link wai
   c.fileReady({ durationSeconds: 61 });
   await until(() => taken(c).length === 1);
   let on = true;
-  const targets = ['events.jsonl', 'summary.md'].map((name) => path.join(m.dir, name));
+  const targets = ['events.jsonl', 'summary.md'].flatMap((name) => [m.dir, fs.realpathSync(m.dir)].map((dir) => path.join(dir, name))); // the temp folder is a link on a Mac
   for (const [name, at] of [['openSync', 0], ['appendFileSync', 0], ['renameSync', 1]]) {
     const real = fs[name];
     t.mock.method(fs, name, (...args) => {
@@ -322,7 +322,8 @@ test('a second recording starts at once while the first call\'s files are held a
   c.fileReady({ durationSeconds: 300 });
   await until(() => !ctx.rec.delivery.finishing());
   // Another program keeps everything in the first call's folder.
-  const held = (file) => typeof file === 'string' && file.startsWith(m.dir + path.sep);
+  const folders = [m.dir, fs.realpathSync(m.dir)]; // the temp folder is a link on a Mac
+  const held = (file) => typeof file === 'string' && folders.some((dir) => file.startsWith(dir + path.sep));
   let on = true;
   for (const name of ['readFileSync', 'renameSync', 'unlinkSync']) {
     const real = fs[name];

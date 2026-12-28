@@ -70,6 +70,11 @@ const STEPS = {
   rename: { before: finished, job: () => ({ title: 'Mine', titleRevision: 'r', pageEdit: 'p' }) },
   autoTitle: { before: finished, job: () => ({ title: 'Price talk', was: 'alpha', wasSource: 'time', titleRevision: 'r' }) },
   state: { before: finished, job: () => ({ name: 'delivery-tokens.json', value: { a: 1 } }) },
+  tick: { before: async (writes, call) => {
+    await finished(writes, call);
+    fs.writeFileSync(call.file('summary.json'), JSON.stringify({ status: 'ready', summary: { actionItems: [{ text: 'Send the deck' }, { text: 'Book the room' }] } }));
+    fs.writeFileSync(call.file('actions.json'), '{"done":["Book the room"]}');
+  }, job: () => ({ item: 'Send the deck', done: true }) },
   link: { before: finished, job: () => ({ url: 'https://example.com/v' }) },
   summary: { before: finished, job: () => ({ summary: { overview: [{ text: 'We talked about the price.', at: 10 }], keyPoints: [], decisions: [], actionItems: [] } }) },
   recap: { before: finished, job: () => ({ text: '## Overview\n\nWe talked about the price.' }) },

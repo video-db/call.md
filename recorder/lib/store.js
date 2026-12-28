@@ -236,7 +236,7 @@ function beforeUnnamed(file) {
 
 // Who writes into the folder of a call that has ended, on the main thread. Each is tried against a Delete at
 // each of its steps (test/call-writers.test.js), so a new one can't be added without that.
-const WRITERS = new Set(['export', 'delivery', 'label', 'page', 'clip', 'media', 'actions']);
+const WRITERS = new Set(['export', 'delivery', 'label', 'page', 'clip', 'media']);
 
 /**
  * Saves info.json of a call, or a small file beside it, inside the call's guard: never into another call, one that is

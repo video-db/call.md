@@ -23,7 +23,7 @@ const { identity, pinWriting, sameWriting } = require('./writing-origin');
 const Gate = require('./meeting-guard');
 const Info = require('./meeting-info');
 const Claim = require('./recording-owner');
-const { CallLog } = require('./call-log');
+const { CallLog, turn } = require('./call-log');
 const { CallWrites } = require('./call-writes');
 const { unfinished } = require('./call-files');
 const { absent, readText } = require('./file-id');
@@ -220,6 +220,7 @@ const TIMING = Object.freeze({
   windowAnswerMs: 30_000, // "The window closed" unanswered this long: it goes, as Keep audio only (the slashed screen button says so)
   windowPickMs: 2 * 60_000, // the window picker unanswered this long: a start goes ahead with audio only, any other pick is left as it was
   labelRetryMs: [5000, 15000, 45000],
+  quietLineMs: 10_000, // nothing happened for this long: a line says so (noteQuiet)
   eventRetryMs: 1000, // events.jsonl held by another program, or a full disk: the events kept in memory are tried again this often
   eventStopMs: [100, 200, 400, 800], // and after these waits at Stop, before the call is finished
   finishWaitMs: 5000, // Stop waits this long for the call's files; after that they are finished in the background
@@ -230,6 +231,7 @@ const TIMING = Object.freeze({
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Waits are timed on a clock that never jumps, so a wall clock set back cannot stretch them.
 const mono = () => performance.now();
+const tickOver = () => new Promise((resolve) => setImmediate(resolve));
 /** Lets a capture command just given go out before anything is written to a file. */
 const commandOut = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -827,6 +829,11 @@ class Recorder {
     return this.callWrites?.stuckCalls() ?? [];
   }
 
+  /** Those, and the ones whose last lines still wait to be written. */
+  notSavedCalls() {
+    return [...new Set([...this.stuckCalls(), ...[...(this.unfinished || [])].map((m) => m.id)])];
+  }
+
   notReady(options) {
     const stuck = this.stuckCalls(); // waiting can't finish these
     return [...this.pendingWork(options).keys()].filter(id => !stuck.includes(id));
@@ -857,7 +864,7 @@ class Recorder {
   holdsUpdate(mode) {
     const held = this.busyWith().filter((what) => what !== 'export' && what !== 'delivery');
     if (this.delivery.holdsUpdate(mode)) held.push('delivery');
-    if (this.stuckCalls().length) held.push('unfinished');
+    if (this.notSavedCalls().length) held.push('unfinished');
     if (mode === 'restart' && !held.includes('saving') && [...(this.outcomeWaits || [])].some(({ until }) => performance.now() < until)) held.push('saving');
     return held;
   }
@@ -998,6 +1005,8 @@ class Recorder {
     this.pending = pending;
     this.d.recordingStarted?.();
     this.diskQuiet = this.writes.recordingStarts();
+    this.liveSaves = this.writes.forLive();
+    const { liveSaves } = this;
     this.startPromise = this.runStart(opts, pending)
       .catch((error) => {
         if (pending.cancelled && pending.reason !== 'failed') return this.cancelledStart(pending);
@@ -1012,6 +1021,7 @@ class Recorder {
       .finally(() => {
         if (this.pending === pending) this.pending = null;
         this.startPromise = null;
+        if (this.m?.saves !== liveSaves) liveSaves.close();
         this.recordingOver(); // when it didn't start
       });
     return { ok: true, status: 'starting' };
@@ -2286,7 +2296,7 @@ class Recorder {
       const had = m.info.screen && typeof m.info.screen === 'object' ? m.info.screen : null;
       const apps = had && Array.isArray(had.apps) ? had.apps : [];
       m.info.screen = { app: had && had.recorded ? had.app : w.app, recorded: true, apps: apps.includes(w.app) ? apps : [...apps, w.app] };
-      this.trySaveInfo(m, 'switched');
+      this.saveInfo(m, 'switched');
     }
     this.append(m, { t: 'window_switched', app: w.app });
     if (suspended) this.append(m, { t: 'window', state: 'suspended', reason: 'away' });
@@ -2337,7 +2347,7 @@ class Recorder {
     this.keepEvent(m, gray ? { t: 'window', state: 'off' } : { t: 'window', state: 'off', frozen: true });
     this.d.ui.flash({ kind: 'hint', tag: 'Screen', text: windowText(null, 'off'), ms: 6000 });
     await commandOut();
-    this.writeEvents(m);
+    this.save(m);
     this.log('info', 'the screen was turned off', { gray });
     this.publish();
     this.renderAsk(m);
@@ -2366,7 +2376,7 @@ class Recorder {
     // One slot: a second click's notice takes the first one's place at once, rather than waiting behind it.
     this.d.ui.flash({ kind: 'hint', tag: 'Screen', slot: 'display-pause', text: paused ? Picker.TEXT.displayPausedSaid : Picker.TEXT.displayAgainSaid, ms: 6000 });
     await commandOut();
-    this.writeEvents(m);
+    this.save(m);
     this.log('info', paused ? 'the display was paused' : 'the display records again');
     this.publish();
     await synced;
@@ -2571,12 +2581,24 @@ class Recorder {
       captureOn: { me: true, them: true }, // what the capture is doing, which can lag the user's choice
       absent: { me: false, them: false }, // a side not recorded at all: its macOS permission is off (shown as muted)
       sidePrompt: false, // the question that says which side is missing, until dismissed
-      unwritten: [], // events not in events.jsonl yet, as lines, oldest first
+      unwritten: [], // events not known to be in events.jsonl yet, oldest first: { line, at }
       eventTimer: null, // the next try to write them
-      eventsHeld: false,
+      slowTimer: null, // says in the log that a turn takes long
+      eventsHeld: 0, // since when they can't be written (mono), or 0
       eventPart: false, // a failed write may have left part of a line
-      finished: false, // Stop is done with the call's files
+      lastLineAt: 0, // when the last event came (mono), for a quiet line
+      eventError: null, // what stopped the last turn
+      finished: false, // "ended" is in the log: nothing of the recording is written any more
       commits: { causes: {}, longest: 0 }, // of its record while it is live, and the longest in ms
+      waits: [], // how long each line waited until it was in the file, in ms
+      saves: null, // who writes the call while it is recorded (live-saves.js); the main thread until the call has begun
+      saving: null, // the turn under way: { infoAt, info }
+      savers: [], // who waits until nothing waits to be written (allSaved)
+      infoAt: 0, // counts the changes to the record that are to be saved
+      infoSavedAt: 0, // the change up to which it is
+      infoSavers: [], // who waits for one of them: { at, resolve }
+      infoHeld: false,
+      pageDue: false, // transcript.md is written with the next turn
       log: null, // events.jsonl, from Start until "ended" is in it
       claim: null, // says that this process records the call
       job: null, // which call its later steps are for
@@ -2720,7 +2742,7 @@ class Recorder {
     const { id: was } = m, { id, taken } = this.newName(m);
     // Its first line names the folder. In what somebody said, these quotes would be escaped.
     const renamed = line => line.includes('"t":"started"') ? JSON.stringify({ ...JSON.parse(line), meeting_id: id }) : line;
-    const next = { id, title: m.title, info: { ...m.info, meeting_id: id }, unwritten: m.unwritten.map(renamed) };
+    const next = { id, title: m.title, info: { ...m.info, meeting_id: id }, unwritten: m.unwritten.map(({ line, at }) => ({ line: renamed(line), at })) };
     try {
       this.claimFolder(next, taken, m.log.lines.map(renamed));
     } catch (error) {
@@ -2729,6 +2751,7 @@ class Recorder {
     }
     next.log.record = () => m.info;
     Object.assign(m, next, { eventPart: false, transcriptDirty: true });
+    this.infoSaved(m, m.infoAt, null); // the new folder began with it
     this.writes.moved(was, m.job);
     if (m.captureSessionId) this.sessions.set(m.captureSessionId, id);
     if (was !== id && this.toldSaved.has(was)) { // what was said of it is taken back under its new name
@@ -2747,23 +2770,6 @@ class Recorder {
     } catch (error) {
       this.log('warn', 'current.json write failed', { error: String(error) });
     }
-  }
-
-  /** Writes into the live call's folder, wherever that is by now. */
-  intoCall(m, write) {
-    try {
-      return write();
-    } catch (error) {
-      const why = this.lost(m);
-      if (!why) throw error;
-      this.moveCall(m, why);
-      return write();
-    }
-  }
-
-  /** Why the live call needs another folder, or null. A call that Call.md itself deletes gets none. */
-  lost(m) {
-    return !m.log || this.deletes.state(m.id) ? null : m.log.lost();
   }
 
   /** The capture runs: the meeting folder and its first files. Throws if they cannot be written. */
@@ -2815,6 +2821,7 @@ class Recorder {
     this.noteCurrent(m);
     this.bindFollowers(m.id);
     this.writeTranscript(m);
+    m.saves = this.liveSaves; // from here on a slow disk holds up nothing
     for (const side of SIDES) m.lastMessageAt[side] = m.startedAt;
     m.live = true;
   }
@@ -3134,12 +3141,6 @@ class Recorder {
     await this.lastFileLook(m);
     for (const side of SIDES) this.endAway(m, side, endedAt);
 
-    // What was muted or paused is written before the call is finished.
-    for (const wait of this.t.eventStopMs) {
-      if (!this.writeEvents(m)) break;
-      await sleep(wait);
-    }
-    this.log('info', 'saves of the call record while recording', m.commits); // a count and causes
     // Also what a late finish uses, when the last events can't be written now.
     // With what the call learned about itself: a save during the recording may have met a held file.
     const { screen, capture_local, capture_unsure, rtstreams, stored_lines } = m.info;
@@ -3153,27 +3154,13 @@ class Recorder {
     // The disk says no, and not because a file is held. The save is tried on, but the person hears it now.
     const refused = new Promise((resolve) => { m.onRefused = () => { m.refused = true; resolve(null); }; });
     try {
-      this.append(m, { t: 'ended', reason, duration_sec: durationSec }, { must: true });
       // Until info.json says "processing", the next launch finishes this meeting from its events.
-      finishing = this.finishCall(m);
+      finishing = this.endCall(m, { reason, duration_sec: durationSec });
       let timer;
       saved = await Promise.race([finishing.then(() => true), refused, new Promise((resolve) => { timer = setTimeout(resolve, this.t.finishWaitMs, null); })]).finally(() => clearTimeout(timer));
     } catch (error) {
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: String(error) });
-      // Their retries go on. Once they are written the call is finished from its events, as a launch would.
-      m.finishLate = m.unwritten.length > 0;
-      if (m.finishLate) {
-        this.unfinished.add(m);
-        // How many and of which kinds. Never what they say.
-        const kinds = {};
-        for (const line of m.unwritten) {
-          const { t } = JSON.parse(line);
-          kinds[t] = (kinds[t] || 0) + 1;
-        }
-        this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length, kinds });
-      }
     } finally {
-      m.finished = !m.finishLate;
       try {
         store.writeJson(this.paths.current, {});
       } catch (error) {
@@ -3189,8 +3176,8 @@ class Recorder {
       }
     }
     this.log('info', 'recording stopped', { meeting: m.id, reason, durationSec, saved });
-    if (saved === null) finishing.then(() => this.recordingOver(), () => this.recordingOver());
-    else this.recordingOver();
+    if (saved === null) finishing.catch(() => {}).then(() => { if (!m.finishLate) this.recordingOver(); });
+    else if (!m.finishLate) this.recordingOver(); // or once they are written (turnOver)
 
     let review = null;
     const card = !auto && reason !== 'quit';
@@ -3955,109 +3942,207 @@ class Recorder {
   }
 
   /**
-   * Adds an event to events.jsonl. One that cannot be written waits in memory with its own time, in order, and is
-   * tried again, so a file held by another program never gets in the way of what the person asked for.
-   * must: throws when it cannot be written now (the first and the last event of a recording).
+   * Adds an event to events.jsonl. It waits in memory with its own time, in order, until it is known to be in the file, so
+   * neither a slow disk nor a file held by another program gets in the way of what the person asked for.
+   * must: throws when it cannot be written now (the first event of a recording, which the main thread writes).
    */
   append(m, event, { must = false } = {}) {
     this.keepEvent(m, event);
-    const error = this.writeEvents(m);
-    if (error && must) throw error;
+    this.save(m);
+    if (must && m.eventError) throw m.eventError;
   }
 
-  /** The event with its time, in memory only until writeEvents. */
+  /** The event with its time, in memory only until save. The order here is the order in the file. */
   keepEvent(m, event) {
     const e = { ts: Date.now(), ...event };
     if (['muted', 'paused', 'resumed'].includes(e.t)) m.halts.push(e);
-    if (m.dir) m.unwritten.push(JSON.stringify(e));
+    if (!m.dir || m.finished) return;
+    m.lastLineAt = mono();
+    m.unwritten.push({ line: JSON.stringify(e), at: m.lastLineAt });
   }
 
-  /** Writes the events in memory, oldest first. Returns the error that stopped it, or null. */
-  writeEvents(m) {
+  /**
+   * After some quiet a small line says that nothing happened: no mute or pause was lost before it. So a crash hides only
+   * the words since then (transcript.js unsureFrom), also while the live transcript is away.
+   */
+  noteQuiet(m) {
+    if (!m.paused && !m.stopping && !m.unwritten.length && mono() - m.lastLineAt >= this.t.quietLineMs) this.append(m, { t: 'quiet' });
+  }
+
+  /** Writes what waits for the live call, all of it in one turn (live-saves.js). What comes meanwhile goes with the next one. */
+  save(m) {
+    if (!m.dir) m.unwritten = []; // a start that failed: its folder is gone
+    if (!m.dir || m.saving) return;
     clearTimeout(m.eventTimer);
     m.eventTimer = null;
-    if (!m.dir) m.unwritten = []; // a start that failed: its folder is gone
-    try {
-      if (m.finishLate && !this.stillUnfinished(m)) {
-        m.finishLate = false;
-        m.finished = true;
-        m.unwritten = [];
-        this.unfinished.delete(m);
-        return null;
+    if (m.finishLate && this.closed) return;
+    const { infoAt, pageDue } = m;
+    const save = !m.finishLate && infoAt > m.infoSavedAt; // a late finish has it all
+    if (!m.unwritten.length && !save && !pageDue && !m.finishLate) return;
+    const info = JSON.parse(JSON.stringify(m.info));
+    const lines = m.unwritten.map(({ line }) => line);
+    m.saving = { infoAt: save ? infoAt : null, info };
+    m.pageDue = false;
+    if (pageDue) m.transcriptDirty = false;
+    m.slowTimer = setTimeout(() => this.eventsWait(m, 'the disk is slow'), this.t.finishWaitMs);
+    m.slowTimer.unref?.();
+    const job = { info, lines, afterPart: m.eventPart, late: m.finishLate, last: m.stopping,
+      ...(save ? { save: { base: Info.base(m.info), source: Info.witness(m.info) } } : {}),
+      ...(pageDue ? { page: { title: m.title, startedAt: m.startedAt, durationSec: m.clock.elapsedMs(Date.now()) / 1000 } } : {}) };
+    const done = (out) => this.turnOver(m, job, out);
+    if (m.saves) m.saves.run(m.log, job, done);
+    else done(turn(m.log, job));
+  }
+
+  /** Said once until they are written. */
+  eventsWait(m, error) {
+    if (!m.eventsHeld) this.log('warn', 'events of the recording wait to be written', { error });
+    m.eventsHeld ||= m.unwritten[0]?.at ?? mono();
+  }
+
+  /** What a turn has done. An error leaves the rest in memory, for the next try. */
+  turnOver(m, job, out) {
+    const { infoAt, info } = m.saving;
+    m.saving = null;
+    clearTimeout(m.slowTimer);
+    const now = mono();
+    for (const { at } of m.unwritten.splice(0, out.written)) m.waits.push(now - at);
+    m.eventPart = out.part;
+    m.eventError = out.error ? Object.assign(new Error(out.error.message), out.error) : null;
+    if (out.over) { // the call was finished without its last lines
+      m.unwritten = [];
+      m.finishLate = false;
+      this.lastSaved(m);
+      return this.recordingOver();
+    }
+    if (out.record) {
+      Info.adopt(m.info, info, out.record, job.save.source);
+      m.commits.longest = Math.max(m.commits.longest, out.recordMs);
+    }
+    // Another call is in the folder, or it is gone: on in a new one, with all that waits. Not for a call that Call.md deletes.
+    let error = out.error || out.recordError;
+    m.replaced = !error && out.lost === 'replaced';
+    if ((error || out.pageError) && out.lost && !m.moved && !this.deletes.state(m.id)) {
+      m.moved = true; // once for a turn: when that fails too, it is tried again later
+      try {
+        this.moveCall(m, out.lost);
+        m.pageDue = true;
+        this.save(m);
+        if (!m.saving) m.moved = false;
+        return;
+      } catch (failed) {
+        error = m.eventError = failed;
       }
-      while (m.unwritten.length) {
-        this.intoCall(m, () => m.log.append(m.unwritten[0], { afterPart: m.eventPart }));
-        m.eventPart = false;
-        m.unwritten.shift();
-      }
-    } catch (error) {
-      // A full disk can leave part of a line: the next try starts a new one.
-      if (error.syscall === 'write') m.eventPart = true;
-      if (!m.eventsHeld) this.log('warn', 'events of the recording wait to be written', { error: error.code || error.name });
-      m.eventsHeld = true;
+    }
+    m.moved = false;
+    if (infoAt !== null && infoAt > m.infoSavedAt) this.infoSaved(m, infoAt, out.recordError || (error && !out.record ? error : null));
+    if (job.page && !out.page) {
+      m.transcriptDirty = true; // written with the next tick
+      if (!store.TRANSIENT_IO.has(out.pageError?.code)) this.log('warn', 'the live transcript could not be written', { error: out.pageError?.code || out.pageError?.name });
+    }
+    if (m.eventError) {
+      this.eventsWait(m, m.eventError.code || m.eventError.name);
       if (m.finished) m.unwritten = [];
-      else {
-        m.eventTimer = setTimeout(() => this.writeEvents(m), this.t.eventRetryMs);
+    } else if (m.eventsHeld) {
+      this.log('info', 'the waiting events of the recording were written', { seconds: Math.round((now - m.eventsHeld) / 1000) });
+      m.eventsHeld = 0;
+    }
+    if (error) {
+      for (const resolve of m.savers.splice(0)) resolve(m.eventError);
+      if (!m.finished) {
+        m.eventTimer = setTimeout(() => this.save(m), this.t.eventRetryMs);
         m.eventTimer.unref?.();
       }
-      return error;
+      return;
     }
-    if (m.eventsHeld) this.log('info', 'the waiting events of the recording were written');
-    m.eventsHeld = false;
+    if (m.unwritten.length || (!m.finishLate && (m.infoAt > m.infoSavedAt || m.pageDue))) return this.save(m);
     if (m.finishLate) {
       m.finishLate = false;
-      m.finished = true;
-      this.unfinished.delete(m);
+      this.lastSaved(m);
       // At Quit the next launch does it, from the whole log.
       if (!this.quitting) {
         this.finishCall(m).then(() => this.callRecovered(m.id, m.info, m.speech), error => this.notSaved(m, error))
-          .catch(error => this.log('warn', 'after-meeting work failed', { error: String(error) }));
+          .catch(error => this.log('warn', 'after-meeting work failed', { error: String(error) }))
+          .finally(() => this.recordingOver());
       }
+      return;
     }
-    return null;
+    for (const resolve of m.savers.splice(0)) resolve(null);
   }
 
-  /** After Stop: whether the folder still holds this call, not finished. Throws while nobody can tell. */
-  stillUnfinished(m) {
-    if (this.closed) return false;
-    const why = this.lost(m);
-    if (why) this.moveCall(m, why);
-    const info = store.readInfo(this.pages.file(m.id));
-    if (info === store.READ_BUSY || (!info && !Gate.gone(m.id))) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
-    return info?.status === 'recording' && info.capture_session_id === m.info.capture_session_id && info.started_at === m.info.started_at;
+  /** Nothing of the recording is written any more: "ended" is in the log, or the call was finished without it. */
+  lastSaved(m) {
+    m.finished = true;
+    clearTimeout(m.eventTimer);
+    this.unfinished.delete(m);
+    m.saves?.close();
+    if (m.infoSavers.length) this.infoSaved(m, m.infoAt, { code: 'EBUSY' }); // a name given while the disk stood still
+    for (const resolve of m.savers.splice(0)) resolve(null);
   }
 
-  /** The record of the call being recorded, changed on the main thread. cause: only counted, for one line in the log at Stop. */
+  /** Tries to write what waits, now. Null once nothing does, else what stopped it: at once where the main thread writes. */
+  allSaved(m) {
+    this.save(m);
+    return m.saving ? new Promise((resolve) => m.savers.push(resolve)) : m.eventError;
+  }
+
+  /**
+   * The record of the call being recorded is saved with the next turn, and again until it is. cause: only counted, for one
+   * line in the log at Stop. Answers null once this change is saved, or what stopped the first try.
+   */
   saveInfo(m, cause) {
-    if (!m.dir) return;
-    const at = performance.now();
-    try { this.intoCall(m, () => Info.commit(path.join(m.dir, 'info.json'), m.info, { claim: m.claim })); }
-    finally {
-      m.commits.causes[cause] = (m.commits.causes[cause] || 0) + 1;
-      m.commits.longest = Math.max(m.commits.longest, Math.round(performance.now() - at));
-    }
+    if (!m.dir || m.finished) return null;
+    m.commits.causes[cause] = (m.commits.causes[cause] || 0) + 1;
+    const at = m.infoAt += 1;
+    let answer;
+    const saved = new Promise((resolve) => m.infoSavers.push({ at, resolve: (error) => resolve(answer = error) }));
+    this.save(m);
+    return answer === undefined ? saved : answer;
   }
 
-  /** saveInfo where a capture command follows: a file that cannot be written must not stop it. Stop saves the same record again. */
-  trySaveInfo(m, cause) {
-    try {
-      this.saveInfo(m, cause);
-    } catch (error) {
-      this.log('warn', 'the call record waits to be written', { error: error.code || error.name });
-    }
+  /** The record is saved up to a change, or its save failed and is tried again. */
+  infoSaved(m, at, error) {
+    if (!error) m.infoSavedAt = at;
+    else if (!m.infoHeld) this.log('warn', 'the call record waits to be written', { error: error.code || error.name });
+    m.infoHeld = Boolean(error);
+    const told = m.infoSavers.filter((saver) => saver.at <= at);
+    m.infoSavers = m.infoSavers.filter((saver) => saver.at > at);
+    for (const { resolve } of told) resolve(error);
   }
 
-  /** The live transcript, from this call's own lines. One that can't be written now is written at the next tick. */
+  /** transcript.md, from the lines that are in the log. One that can't be written now is written at the next tick. */
   writeTranscript(m) {
-    try {
-      const segments = T.linesFrom(m.log.lines.map(line => JSON.parse(line)), m.startedAt);
-      const durationSec = m.clock.elapsedMs(Date.now()) / 1000;
-      const page = T.renderTranscriptMarkdown({ title: m.title, startedAt: m.startedAt, durationSec, live: true }, segments);
-      this.intoCall(m, () => m.log.put(path.join(m.dir, 'transcript.md'), page));
-      m.transcriptDirty = false;
-    } catch (error) {
-      if (!store.TRANSIENT_IO.has(error.code)) throw error;
+    m.pageDue = true;
+    this.save(m);
+  }
+
+  /** The last lines of a recording and "ended" after all of them. Then its files are made. */
+  async endCall(m, ended) {
+    this.unfinished.add(m);
+    // What was muted or paused is written before the call is finished.
+    for (const wait of this.t.eventStopMs) {
+      if (!await this.allSaved(m)) break;
+      await sleep(wait);
     }
+    const waits = m.waits.sort((a, b) => a - b), at = (part) => Math.round(waits[Math.floor((waits.length - 1) * part)] ?? 0);
+    // A count, causes and times.
+    this.log('info', 'saves of the call record while recording', { ...m.commits, lines: waits.length, waited_ms: { median: at(0.5), p99: at(0.99), longest: at(1) } });
+    this.keepEvent(m, { t: 'ended', ...ended });
+    const error = await this.allSaved(m);
+    if (error) {
+      // Their retries go on. Once they are written the call is finished from its events, as a launch would.
+      m.finishLate = true;
+      // How many and of which kinds. Never what they say.
+      const kinds = {};
+      for (const { line } of m.unwritten) {
+        const { t } = JSON.parse(line);
+        kinds[t] = (kinds[t] || 0) + 1;
+      }
+      this.log('warn', 'events of the recording could not be written', { count: m.unwritten.length, kinds });
+      throw error;
+    }
+    this.lastSaved(m);
+    return this.finishCall(m);
   }
 
   /** Every event is written: the call thread makes the files, and last the record that says the call has ended. */
@@ -4069,7 +4154,7 @@ class Recorder {
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: code });
       m.onRefused?.();
     };
-    let done, another = this.lost(m) === 'replaced';
+    let done, another = m.replaced; // as the last turn has seen it
     do {
       while (another) {
         try {
@@ -4114,13 +4199,15 @@ class Recorder {
     this.status = 'paused';
     const failures = m.captureFailures;
     const synced = this.syncCapture(m); // first: nothing below, and no file, can keep the capture running
+    // In the same step as the command, with no wait between them: no later line may come before the mark. What is left out
+    // after a crash rests on that (transcript.js unsureFrom).
     this.keepEvent(m, { t: 'paused' });
     if (m.limit.asking) this.renderAsk(m);
     this.updateMutedSpans(m);
     this.noteListening(m);
     for (const side of SIDES) this.syncTranscript(m, side);
     await commandOut();
-    this.writeEvents(m);
+    this.save(m);
     this.publish();
     await synced;
     if (m.captureFailures > failures && !m.paused) return { ok: false, status: this.status, message: 'Could not pause the recording. Try again.' };
@@ -4183,6 +4270,7 @@ class Recorder {
     m.lastCaptureSide = side;
     const failures = m.captureFailures;
     const synced = this.syncCapture(m); // first, as in pause()
+    // As in pause(): never a wait between the two.
     this.keepEvent(m, { t: 'muted', src: side, muted: want });
     this.updateMutedSpans(m);
     this.noteListening(m);
@@ -4190,7 +4278,7 @@ class Recorder {
     else this.liveWanted(m, [side]);
     if (want && m.muted.me && m.muted.them && !m.paused) this.flashBothMuted();
     await commandOut();
-    this.writeEvents(m);
+    this.save(m);
     this.publish();
     await synced;
     this.syncTranscript(m, side);
@@ -4478,7 +4566,7 @@ class Recorder {
       this.syncCapture(m); // before any file is written; the screen follows below
       await commandOut();
       if (gone() || m.captureDown) return; // ended again already: that has its own restart
-      this.writeEvents(m);
+      this.save(m);
       if (outcome) this.fileAnswer(m, outcome.local);
       m.video = outcome && outcome.window ? 'window' : outcome && outcome.placeholder ? 'placeholder' : null;
       let text = 'The audio capture stopped for a moment and is running again. A few seconds may be missing.';
@@ -4710,6 +4798,7 @@ class Recorder {
     this.watchConnections(m, now);
     this.expireWindowPrompt(m, now);
     if (m.transcriptDirty) this.writeTranscript(m);
+    this.noteQuiet(m);
     this.publish();
   }
 
@@ -6115,7 +6204,7 @@ class Recorder {
     m.localFile = m.info.capture_local = true;
     if (local) delete m.info.capture_unsure;
     else m.info.capture_unsure = true;
-    this.trySaveInfo(m, 'capture');
+    this.saveInfo(m, 'capture');
   }
 
   fileFailed(meetingId) {
@@ -8528,23 +8617,26 @@ class Recorder {
     if (!m && !info.ended_at && info.status !== 'recording') return { ok: false };
     const titleRevision = randomUUID();
     if (m && !m.ending) {
-      // The recording's own record, on the main thread: one commit, as for its other details.
+      // The recording's own record, saved as its other details are.
       const was = { title: m.info.title, title_source: m.info.title_source, title_revision: m.info.title_revision };
       Object.assign(m.info, { title, title_source: 'given', title_revision: titleRevision });
-      try {
-        this.saveInfo(m, 'renamed');
-      } catch (error) {
-        for (const [key, old] of Object.entries(was)) if (old === undefined) delete m.info[key]; else m.info[key] = old;
-        this.log('warn', 'could not rename the call', { error: error.code || error.name });
-        return { ok: false };
-      }
-      m.title = title;
-      m.titleSource = 'given';
-      m.renamed = true;
-      const current = store.readJson(this.paths.current);
-      if (current?.meeting_id === id) store.writeJson(this.paths.current, { ...current, title });
-      this.publish();
-      return { ok: true };
+      const done = (error) => {
+        if (error) {
+          if (m.info.title_revision === titleRevision) for (const [key, old] of Object.entries(was)) if (old === undefined) delete m.info[key]; else m.info[key] = old;
+          this.log('warn', 'could not rename the call', { error: error.code || error.name });
+          return { ok: false };
+        }
+        if (m.info.title_revision !== titleRevision) return { ok: true }; // named again meanwhile
+        m.title = title;
+        m.titleSource = 'given';
+        m.renamed = true;
+        const current = store.readJson(this.paths.current);
+        if (current?.meeting_id === m.id) store.writeJson(this.paths.current, { ...current, title });
+        this.publish();
+        return { ok: true };
+      };
+      const saved = this.saveInfo(m, 'renamed');
+      return saved instanceof Promise ? saved.then(done) : done(saved);
     }
     // Once Stop finishes the call, or later: the call thread, after what waits for this call already.
     const deleting = Boolean(this.deletes.state(id));
@@ -9247,14 +9339,12 @@ class Recorder {
     else if (this.stopPromise) await this.stopPromise.catch(() => {});
     // A recording file that is being closed gets a moment; what is not sent yet goes out at the next launch.
     await this.delivery.shutdown({ waitMs: QUIT_FILE_WAIT_MS }).catch((e) => this.log('warn', 'ending the capture kept for a recording file failed', { error: String(e) }));
-    // Events still waiting after Stop get one last try, without a wait.
-    for (const m of [...this.unfinished]) {
-      this.writeEvents(m);
-      clearTimeout(m.eventTimer);
-    }
     // What the call thread still has to do for other calls. One that is stuck is given up within this time.
     const until = deadline === undefined ? mediaDeadline : deadline - QUIT_LAST_MS;
-    await Promise.resolve(); // a row is asked for in the turn after its call is saved
+    // Events still waiting after Stop get one last try, and one that is under way gets its time.
+    await withTimeout(Promise.all([...this.unfinished].map((m) => this.allSaved(m))), Math.max(0, until - mono()), 'Saving the last events').catch(() => {});
+    for (const m of this.unfinished) clearTimeout(m.eventTimer);
+    await tickOver(); // what comes after a call's last line, and after its save, is asked for in the turns after it
     await this.writes.settled(Math.max(0, until - mono()), { quit: true });
     await this.flushLogs();
     this.closed = true;
@@ -9280,12 +9370,12 @@ class Recorder {
 
   /** The words of a call that isn't saved survive a power cut too: the next launch finishes it from its log. */
   async flushLogs() {
-    const ids = new Set([...this.stuckCalls(), ...[...this.unfinished].map(m => m.id)]);
+    const ids = this.notSavedCalls();
     const flush = async id => {
       const log = await fs.promises.open(path.join(P.meetingDir(this.d.dataDir, id), 'events.jsonl'), 'r+');
       try { await log.sync(); } finally { await log.close(); }
     };
-    if (ids.size) await Promise.race([Promise.allSettled([...ids].map(flush)), sleep(QUIT_LOG_FLUSH_MS)]);
+    if (ids.length) await Promise.race([Promise.allSettled(ids.map(flush)), sleep(QUIT_LOG_FLUSH_MS)]);
   }
 }
 

@@ -22,6 +22,7 @@ const lock = require('./meeting-lock');
 const { realPath, readText, missingFor } = require('./file-id');
 const P = require('./paths');
 const store = require('./store');
+const { CallLog, turn } = require('./call-log');
 const T = require('./transcript');
 const md = require('./export-md');
 const { computeMetrics, mutedSpansFrom } = require('./coach');
@@ -106,6 +107,12 @@ function commit(c, base, next, options) {
 
 function textOf(c, name) {
   return readText(path.join(c.dir, name));
+}
+
+/** A small file's value. null when it is missing or damaged, never because it is held. */
+function jsonOf(c, name) {
+  const text = textOf(c, name);
+  try { return JSON.parse(text ?? 'null'); } catch { return null; }
 }
 
 /** The log. text is null when it is missing: that is never the same as a call without events. */
@@ -291,7 +298,7 @@ function recover(job) {
     const { text, events } = log;
     const startedAt = Date.parse(info.started_at);
     // The end an earlier try wrote for a crash has that try's time, not the recording's.
-    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' ? Math.max(t, e.ts) : t),
+    const lastTs = events.reduce((t, e) => (Number.isFinite(e?.ts) && e.reason !== 'interrupted' && e.t !== 'quiet' ? Math.max(t, e.ts) : t),
       // A log that lost lines ends too early: the call lasted at least until the last line its transcript has.
       startedAt + spokenIn(textOf(c, 'transcript.md')).lastSec * 1000);
     // A stop that wrote its "ended" line before it was cut off keeps it: one "ended" per meeting.
@@ -331,8 +338,9 @@ function fill(job) {
     const startedAt = Date.parse(info.started_at);
     const { text, events } = wholeLog(c, info);
     const gaps = T.missedLines(events, info, startedAt);
-    const missed = gaps ? T.gapLines(job.words, events, startedAt) : { lines: [] };
-    const lines = [...T.headLines(job.words, events, startedAt), ...missed.lines];
+    const words = T.certainWords(job.words, events, startedAt);
+    const missed = gaps ? T.gapLines(words, events, startedAt) : { lines: [] };
+    const lines = [...T.headLines(words, events, startedAt), ...missed.lines];
     const keyOf = e => `${e.start}|${e.end}|${e.text}`;
     const had = new Set(events.filter(e => e?.filled).map(keyOf));
     const add = lines.filter(line => !had.has(keyOf(line)));
@@ -370,14 +378,14 @@ function stored(job) {
       const ended = Date.parse(info.ended_at);
       const known = new T.LineSet();
       for (const line of segments) known.add(line.src, line.text, line.start);
-      const muted = T.saidWhileMuted(events, side, job.edgeMs);
+      const out = T.mustStayOut(events, side, job.edgeMs);
       for (const line of job.lines) {
         const start = Math.max(0, (line.start - startedAt) / 1000);
         if (known.has(side, line.text, start)) {
           if (events.some(e => e?.backfill && e.src === side && e.start === line.start && e.text === line.text && e.ts >= ended)) had += 1;
           continue;
         }
-        if (muted(line)) {
+        if (out(line)) {
           leftOut += 1;
           continue;
         }
@@ -453,13 +461,12 @@ function unfinished(state) {
 
 /** The state that a new one must not take the place of. keep: 'ready' for a finished one, 'repair' (a launch's own work) for any that isn't unfinished. */
 function keptState(c, name, keep) {
-  let now = null;
-  try { now = keep && JSON.parse(textOf(c, name) ?? 'null'); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  const now = keep && jsonOf(c, name);
   return now && (now.status === 'ready' || (keep === 'repair' && !unfinished(now))) ? now : null;
 }
 
-/** One of the call's small state files: summary.json, coach.json, actions.json, delivery-tokens.json. { kept } when the one there stays. */
-const STATES = new Set(['summary.json', 'coach.json', 'actions.json', 'delivery-tokens.json']);
+/** One of the call's small state files: summary.json, coach.json, delivery-tokens.json. { kept } when the one there stays. */
+const STATES = new Set(['summary.json', 'coach.json', 'delivery-tokens.json']);
 function state(job) {
   if (!STATES.has(job.name)) refuse('Not a state file: ' + job.name);
   return onCall(job, c => {
@@ -469,6 +476,16 @@ function state(job) {
     if (kept) return { kept };
     put(c, job.name, text);
     return true;
+  });
+}
+
+/** An action item ticked, or not any more, on the call's page. */
+function tick(job) {
+  return onCall(job, c => {
+    const D = require('./app-data');
+    const { ticks, ...answer } = D.ticksWith(jsonOf(c, 'summary.json'), jsonOf(c, D.ACTIONS_JSON), job.item, job.done);
+    if (ticks) put(c, D.ACTIONS_JSON, JSON.stringify(ticks, null, 2) + '\n');
+    return answer;
   });
 }
 
@@ -551,7 +568,14 @@ function sweep(job) {
   });
 }
 
-const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, link, summary, recap, review, sweep };
+let writing = null; // the log of the call being recorded, in the one thread that writes it
+/** A turn of the live thread (live-saves.js). log: comes with the first one, and when the call goes on in another folder. */
+function live({ log, ...job }) {
+  if (log) writing = CallLog.over(log);
+  return turn(writing, job);
+}
+
+const STEPS = { finish, recover, row, waitingRow, event, fill, stored, change, rename, autoTitle, state, tick, link, summary, recap, review, sweep };
 
 /** Asks what only the system can say, before a step and outside every lock. What can't be asked now stays unknown. */
 async function prepare(job) {
@@ -582,4 +606,4 @@ function takeNotes() {
   return taken;
 }
 
-module.exports = { unfinished, note, takeNotes, step, prepare, useData, waiting: hinted, STEPS: Object.keys(STEPS) };
+module.exports = { live, unfinished, note, takeNotes, step, prepare, useData, waiting: hinted, STEPS: Object.keys(STEPS) };

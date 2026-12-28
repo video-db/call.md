@@ -11,6 +11,7 @@ const { CallWrites } = require('../lib/call-writes');
 const F = require('../lib/call-files');
 const Gate = require('../lib/meeting-guard');
 const Info = require('../lib/meeting-info');
+const D = require('../lib/app-data');
 const { folders, record, jobOf, finishing } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha', B = '2026-01-01-1012-beta', C = '2026-01-01-1014-gamma';
@@ -26,7 +27,7 @@ async function until(ok, ms = 5000) {
 /** The app's side with a real thread. fakes: what thread-fakes.cjs replaces in it. */
 async function app(t, { fakes, timing = FAST, ...options } = {}) {
   const at = folders();
-  const flags = new Int32Array(new SharedArrayBuffer(4)), wakeFile = path.join(at.data, 'wake');
+  const flags = new Int32Array(new SharedArrayBuffer(12)), wakeFile = path.join(at.data, 'wake');
   const logs = [];
   const writes = new CallWrites({ dataDir: at.data, log: (level, text) => logs.push(text), timing,
     test: fakes ? { file: path.join(__dirname, 'thread-fakes.cjs'), flags, wake: wakeFile, ...fakes } : null, ...options });
@@ -376,4 +377,102 @@ test("An addon crash in the second after Record leaves the recording's files int
   assert.match(events, /The last words before the crash/);
   assert.ok(events.endsWith('\n'));
   assert.equal(Info.read(path.join(at.root, B, 'info.json')).status, 'recording');
+});
+
+/** The recording app of this call is gone. */
+function abandon(call) {
+  const file = call.file(Gate.RECORDING), claim = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const died = spawnSync(process.execPath, ['-e', "require('../lib/meeting-lock').learn().then(() => process.stdout.write(require('../lib/meeting-lock').token()))"], { cwd: __dirname, encoding: 'utf8' });
+  fs.writeFileSync(file, JSON.stringify({ ...claim, owner: died.stdout }));
+}
+
+test('Action items ticked while the thread works on their call are all saved, in the order of the clicks', async t => {
+  const { writes, data } = await app(t, { fakes: { slow: 5 } });
+  const call = record(A);
+  await writes.run('finish', finishing(call));
+  fs.writeFileSync(call.file('summary.json'), JSON.stringify({ status: 'ready', summary: { actionItems: ['one', 'two', 'three'].map(text => ({ text })) } }));
+  const opening = writes.run('review', { ...call.job, options: {} });
+  await until(() => writes.current?.name === 'review');
+  await soon(30); // it has the call's lock by now
+  const tick = (item, done) => D.setTick(data, A, item, done, (...step) => writes.run(...step));
+  const answers = await Promise.all([tick('one', true), tick('two', true), tick('three', true), tick('one', false)]);
+  assert.deepEqual(answers, answers.map(() => ({ ok: true })));
+  await opening;
+  assert.deepEqual(JSON.parse(fs.readFileSync(call.file('actions.json'), 'utf8')), { done: ['two', 'three'] });
+  assert.deepEqual(await tick('four', true), { ok: false, message: 'This action item is no longer in the summary.' });
+});
+
+test('A tick behind a step that waits for a held file is refused in its own time, and never saved after that', async t => {
+  const { writes, data, flags } = await app(t, { fakes: { hold: ['events.jsonl'] } });
+  const call = record(A);
+  await writes.run('finish', finishing(call));
+  fs.writeFileSync(call.file('summary.json'), JSON.stringify({ status: 'ready', summary: { actionItems: [{ text: 'one' }, { text: 'two' }] } }));
+  const tick = (item, done, waitMs) => D.setTick(data, A, item, done, (name, job, options) => writes.run(name, job, { ...options, waitMs }));
+  Atomics.store(flags, 2, 1e6);
+  Atomics.store(flags, 1, 1);
+  const event = writes.run('event', { ...call.job, event: { t: 'exported', ts: 1 } });
+  await until(() => writes.queue[0]?.held);
+  const began = performance.now();
+  const second = tick('two', true, 5000);
+  assert.deepEqual(await tick('one', true, 150), { ok: false });
+  assert.ok(performance.now() - began < 1500, 'its turn never came');
+  Atomics.store(flags, 1, 0);
+  await event;
+  assert.deepEqual(await second, { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(call.file('actions.json'), 'utf8')), { done: ['two'] });
+});
+
+test('An update waits for this launch\'s own call that cannot be saved, not for an old one that the disk or its record refuses: that one stays as it is, and the next launch tries it again', async t => {
+  const { writes, flags, data } = await app(t, { fakes: { hold: ['info.json'] } });
+  const old = record(A), own = record(B), broken = record(C);
+  const refuse = () => { Atomics.store(flags, 2, 1e6); Atomics.store(flags, 1, 1); };
+  const page = { exported: { status: 'pending' }, page: true };
+  const onDisk = call => fs.readdirSync(call.dir).sort().map(name => [name, fs.readFileSync(call.file(name), 'utf8')]);
+  abandon(old);
+  abandon(broken);
+  const before = onDisk(old);
+  refuse();
+  await assert.rejects(writes.run('recover', { ...old.job, ...page }, { waitMs: 60 }), { code: 'EBUSY' });
+  assert.deepEqual(writes.stuckCalls(), []);
+  await assert.rejects(writes.run('finish', finishing(own), { waitMs: 60 }), { code: 'EBUSY' });
+  assert.deepEqual(writes.stuckCalls(), [B]);
+  Atomics.store(flags, 1, 0);
+  await writes.run('finish', finishing(own));
+  assert.deepEqual(writes.stuckCalls(), []);
+  const { capture_session_id, started_at, ...rest } = broken.read();
+  fs.writeFileSync(broken.file('info.json'), JSON.stringify(rest));
+  const damaged = { ...broken.job, session: null, started: null, ...page }, brokenBefore = onDisk(broken);
+  await assert.rejects(writes.run('recover', damaged), { code: 'EDAMAGED' });
+  assert.deepEqual(writes.stuckCalls(), []);
+  // Still trying when Call.md quits: also not held.
+  refuse();
+  const trying = assert.rejects(writes.run('recover', { ...old.job, ...page }), { code: 'ESTUCK' });
+  await until(() => writes.queue[0]?.held);
+  await writes.close();
+  await trying;
+  assert.deepEqual(writes.stuckCalls(), []);
+  assert.deepEqual(onDisk(old), before);
+
+  const next = new CallWrites({ dataDir: data, log() {}, timing: FAST });
+  t.after(() => next.close(5000));
+  await next.start();
+  assert.equal((await next.run('recover', { ...old.job, ...page })).info.status, 'processing');
+  await assert.rejects(next.run('recover', damaged), { code: 'EDAMAGED' });
+  assert.deepEqual(onDisk(broken), brokenBefore);
+  assert.deepEqual(next.stuckCalls(), []);
+});
+
+test('An update waits for an old call whose recovery a thread got stuck in, after a try that was refused too', async t => {
+  const { writes, flags, wake } = await app(t, { fakes: { block: 'info.json', hold: ['info.json'] } });
+  const call = record(A);
+  abandon(call);
+  Atomics.store(flags, 2, 1e6);
+  Atomics.store(flags, 1, 1);
+  const stuck = assert.rejects(writes.run('recover', { ...call.job, exported: { status: 'pending' }, page: true }), { code: 'ESTUCK' });
+  await until(() => writes.queue[0]?.held);
+  assert.deepEqual(writes.stuckCalls(), []);
+  Atomics.store(flags, 1, 0);
+  await stuck;
+  assert.deepEqual(writes.stuckCalls(), [A]);
+  wake();
 });

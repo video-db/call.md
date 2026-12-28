@@ -11,6 +11,8 @@
  *   started    meeting_id, title, started_at
  *   transcript src ("me" | "them"), text, start, end (epoch ms)
  *   paused / resumed
+ *   muted      src, muted
+ *   quiet      nothing happened for a while: it proves that no mute or pause before it was lost (unsureFrom). Shown nowhere
  *   nudge      kind, message
  *   alert      label, text, src
  *   notice     level, message
@@ -338,6 +340,12 @@ function recordingOffset(events, startedAtMs, wallSeconds) {
  * end within edgeMs of the mute may have been said before it, and is kept. A sleep doesn't count: times are not sure around it.
  */
 function saidWhileMuted(events, side, edgeMs) {
+  const spans = offSpans(events, side);
+  return (line) => spans.some(([a, b]) => line.start >= a && line.end > a + edgeMs && line.end <= b);
+}
+
+/** When a side was muted or the call paused, by the marks in the log: [[from, to]] in epoch ms, an open one to Infinity. */
+function offSpans(events, side) {
   const spans = [];
   let muted = false;
   let paused = false;
@@ -354,7 +362,49 @@ function saidWhileMuted(events, side, edgeMs) {
     }
   }
   if (from !== null) spans.push([from, Infinity]);
-  return (line) => spans.some(([a, b]) => line.start >= a && line.end > a + edgeMs && line.end <= b);
+  return spans;
+}
+
+/**
+ * From when on nobody can say whether a side was muted or the call paused (epoch ms), for a call that has ended. Infinity
+ * when its log is whole: the recorder writes every line in the order it happened and "ended" last.
+ *
+ * A crash can lose the last lines, and a mute can be one of them. What is certain ends with the last line in the log, by its
+ * place there: with a clock that was set back, an earlier line can have a later time. Whatever was said after it counts as
+ * muted for both sides, without any tolerance, and is never added. Lines added after the call prove nothing.
+ *
+ * Words have VideoDB's times and the log has this computer's. No line comes before it was said, so the shortest way a live
+ * line took says how far this clock can be ahead at most. The cut is earlier by that much.
+ *
+ * Only for words that would be added. The call's length, its recording's clock and its muted stretches stay as they are.
+ */
+function unsureFrom(events) {
+  if (events.some((e) => e?.t === 'ended' && e.reason !== 'interrupted')) return Infinity;
+  const end = events.findIndex((e) => e?.t === 'ended');
+  const written = end < 0 ? events.filter((e) => !e?.backfill && !e?.filled) : events.slice(0, end);
+  const last = written.at(-1)?.ts;
+  if (!Number.isFinite(last)) return -Infinity;
+  const ahead = written.reduce((least, e) => (e?.t === 'transcript' && !e.backfill && Number.isFinite(e.ts - e.end) ? Math.min(least, e.ts - e.end) : least), Infinity);
+  return last - (ahead < Infinity ? Math.max(0, ahead) : 0);
+}
+
+/**
+ * For a call that has ended: whether a line VideoDB stored of a side must not come into it, as a test for { start, end } in
+ * epoch ms. As saidWhileMuted, unless the call was cut off: then no line is added that reaches into a muted or paused time, or
+ * past unsureFrom.
+ */
+function mustStayOut(events, side, edgeMs) {
+  const until = unsureFrom(events);
+  if (until === Infinity) return saidWhileMuted(events, side, edgeMs);
+  const off = offSpans(events, side);
+  return (line) => !(line.end <= until) || off.some(([a, b]) => line.end > a && line.start < b);
+}
+
+/** The words that may be filled in. They carry no side, so in a call that was cut off the marks of both sides count for each. */
+function certainWords(words, events, startedAtMs) {
+  if (unsureFrom(events) === Infinity || !Array.isArray(words)) return words;
+  const out = ['me', 'them'].map((side) => mustStayOut(events, side));
+  return words.filter((w) => !out.some((stays) => stays({ start: startedAtMs + Number(w?.start) * 1000, end: startedAtMs + Number(w?.end) * 1000 })));
 }
 
 // ---------------------------------------------------------- the call's first seconds
@@ -861,6 +911,9 @@ module.exports = {
   missedLines,
   noted,
   saidWhileMuted,
+  unsureFrom,
+  mustStayOut,
+  certainWords,
   gapLines,
   gapSteps,
   headGap,

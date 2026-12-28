@@ -360,9 +360,12 @@ function claudeAppHere() {
 /**
  * What to say when the capture program reports missing_audio_sources: a side it was to record has no sound in the file.
  * It reports a side that was muted all the way through too, and that is no fault: null. On Windows only the microphone
- * can be meant; elsewhere it doesn't say which side, so one muted side is enough to explain it.
+ * can be meant; elsewhere it doesn't say which side, so one muted side is enough to explain it. A side left out at the
+ * start (its permission off, no microphone) is marked as muted too, but it was never to be recorded: it explains
+ * nothing, and with the other side missing there is no sound at all.
  */
-function missingSound(stretches, spanSec, platform) {
+function missingSound(events, stretches, spanSec, platform) {
+  const leftOut = (side) => events.some((e) => e && e.t === 'muted' && e.src === side && e.muted === true && (e.reason === 'permission' || e.reason === 'device'));
   const mutedThroughout = (side) => {
     let on = 0;
     let at = 0;
@@ -374,7 +377,10 @@ function missingSound(stretches, spanSec, platform) {
     on += Math.max(0, spanSec - at);
     return on <= MUTE_SLACK_SEC && on < spanSec / 2; // a call of a second or two was not muted just for being short
   };
-  if ((platform === 'win32' ? ['me'] : ['me', 'them']).some(mutedThroughout)) return null;
+  const recorded = ['me', 'them'].filter((side) => !leftOut(side));
+  const meant = platform === 'win32' ? recorded.filter((side) => side === 'me') : recorded;
+  if (!meant.length || meant.some(mutedThroughout)) return null;
+  if (recorded.length === 1) return 'This recording has no sound.';
   return platform === 'win32' ? "Your microphone isn't in this recording." : "One side's sound isn't in this recording.";
 }
 
@@ -458,7 +464,7 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(endsAt !== null ? { endsAt } : {}) };
   }
   if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) {
-    const missing = exp.partial === 'missing_audio_sources' ? missingSound(stretches, Math.max(0, (endedAt - startedAt) / 1000), platform) : undefined;
+    const missing = exp.partial === 'missing_audio_sources' ? missingSound(events, stretches, Math.max(0, (endedAt - startedAt) / 1000), platform) : undefined;
     if (missing !== null) {
       recording.partial = true;
       recording.partialReason = exp.partial;

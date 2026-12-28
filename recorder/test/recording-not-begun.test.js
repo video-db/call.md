@@ -14,7 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { Recorder } = require('../lib/recorder');
+const { Recorder, TIMING } = require('../lib/recorder');
 const { recordingBegan, recordingsRoot } = require('../lib/recording-file');
 const store = require('../lib/store');
 const { loadSettings, patchSettings } = require('../lib/settings');
@@ -96,6 +96,13 @@ async function start(ctx, title = 'Weekly sync') {
   return ctx.rec.m;
 }
 const missing = (m) => until(() => m.fileMissing, 2000, 'the message');
+/** Counts the looks at the recorder's folder. Its answer waits for so many more of them, however late they come. */
+function countLooks(ctx) {
+  const root = ctx.rec.recordingsRoot;
+  let seen = 0;
+  Object.defineProperty(ctx.rec, 'recordingsRoot', { get: () => { seen++; return root; } });
+  return (more) => { const to = seen + more; return until(() => seen >= to, 5000, 'the looks'); };
+}
 
 test('the sign: a recording has begun once its folder holds a recording file; anything unreadable is unknown', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-not-begun-rooms-'));
@@ -354,18 +361,76 @@ test('a folder that can\'t be found is unknown: nothing is said', async (t) => {
 
 test('paused or asleep, nothing has to begin: the time starts again after it', async (t) => {
   for (const what of ['pause', 'sleep']) {
-    const ctx = setup(t, { timing: { fileBeginMs: 200 } });
+    const ctx = setup(t, { timing: { fileBeginMs: Infinity } });
+    const looks = countLooks(ctx);
     const m = await start(ctx);
-    await tick(60);
+    await looks(3); // the time runs
     if (what === 'pause') await ctx.rec.pause();
     else ctx.rec.onSleep();
+    await looks(2); // the first may have begun before it
+    ctx.rec.t.fileBeginMs = 200;
     await tick(400);
+    await looks(2);
     assert.equal(m.fileMissing, false, what);
+    for (const end = Date.now() + 40; Date.now() < end;); // the next look comes late, and most of the time before it was paused
     const again = Date.now();
     if (what === 'pause') await ctx.rec.resume();
     else await ctx.rec.onWake();
     await missing(m);
-    assert.ok(Date.now() - again >= 190, what);
+    assert.ok(Date.now() - again >= 200, what);
+  }
+});
+
+test('a resume or a wake looks for the file at once, not only at the next look', async (t) => {
+  for (const what of ['pause', 'sleep']) {
+    const ctx = setup(t, { timing: { fileLookMs: 600_000, fileBeginMs: Infinity } }); // no other look comes by itself, however slow the first is
+    const { pauseFor } = ctx.rec;
+    let looked = 0; // the wait after a look has begun
+    ctx.rec.pauseFor = function (m, ms, hold) { if (ms === 600_000) looked++; return pauseFor.call(this, m, ms, hold); };
+    await start(ctx);
+    await until(() => looked === 1, 5000, 'the first look');
+    if (what === 'pause') await ctx.rec.pause();
+    else ctx.rec.onSleep();
+    if (what === 'pause') await ctx.rec.resume();
+    else await ctx.rec.onWake();
+    await until(() => looked === 2, 5000, `a look after the ${what}`);
+  }
+});
+
+test('after a long pause or sleep the message comes as soon after it as after the start, and never sooner', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-not-begun-rooms-'));
+  fs.mkdirSync(path.join(root, '0123456789ab', 'live-1'), { recursive: true });
+  fs.writeFileSync(path.join(root, '0123456789ab', 'live-1', 'relay.json'), '{}');
+  let now = Date.now(); // the clock moves only while followFile waits, and the looks are far apart by the end of the pause
+  t.mock.method(Date, 'now', () => now);
+  for (const what of ['pause', 'sleep']) {
+    const from = now;
+    let resumed = 0;
+    let said = 0;
+    const m = { live: true, video: 'display', segments: [], capture: { recordingId: 'live-1' }, paused: false, sleptAt: null };
+    const rest = (on) => { if (what === 'pause') m.paused = on; else m.sleptAt = on ? now : null; };
+    await Recorder.prototype.followFile.call({
+      m, recordingsRoot: root, t: TIMING,
+      d: { platform: 'win32', notify() {} }, log() {}, publish() {},
+      notice: () => { said = now; m.stopping = true; },
+      pauseFor: async (_, ms, hold = () => {}) => {
+        let woken = false;
+        hold(() => { woken = true; });
+        assert.ok(now - from < 300_000, 'the message comes');
+        if (now - from >= 1000 && !m.paused && !m.sleptAt && !resumed) rest(true);
+        if (now - from > 90_000 && !resumed) {
+          assert.equal(ms, TIMING.fileRestMs, 'the looks are far apart by now');
+          now += 3000;
+          resumed = now;
+          rest(false);
+          m.fileAgain?.();
+          if (woken) return;
+          ms -= 3000;
+        }
+        now += ms;
+      },
+    }, m);
+    assert.ok(said - resumed >= TIMING.fileBeginMs && said - resumed <= TIMING.fileBeginMs + TIMING.fileLookMs, `${what}: said ${said - resumed} ms after it`);
   }
 });
 

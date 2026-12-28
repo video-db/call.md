@@ -1,0 +1,1 @@
+- Ticked action items and your sign-in stay when another program briefly uses their files

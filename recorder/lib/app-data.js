@@ -108,17 +108,23 @@ async function listCalls(dataDir, pages, delivery) {
 const ACTIONS_JSON = 'actions.json';
 const actionItemsOf = (summaryData) => (summaryData && summaryData.status === 'ready' && summaryData.summary && Array.isArray(summaryData.summary.actionItems) ? summaryData.summary.actionItems : [])
   .map((row) => row && row.text).filter((t) => typeof t === 'string' && t);
-function ticked(dir, items) {
-  const saved = store.readJson(path.join(dir, ACTIONS_JSON), null);
+/** The items ticked, or READ_BUSY while another program holds the file: never taken for "none ticked". */
+function ticked(dir, items, { tries } = {}) {
+  const saved = store.readJsonHeld(path.join(dir, ACTIONS_JSON), { tries });
+  if (saved === store.READ_BUSY) return saved;
   return saved && Array.isArray(saved.done) ? [...new Set(saved.done.filter((t) => items.includes(t)))] : [];
 }
 /** A tick box clicked on the call's page: the item, as its words, is ticked (done true) or not. */
 function setTick(dataDir, id, item, done) {
   const dir = callDir(dataDir, id);
   if (!dir || typeof item !== 'string' || typeof done !== 'boolean') return { ok: false };
-  const items = actionItemsOf(store.readJson(path.join(dir, 'summary.json'), null));
+  const summary = store.readJsonHeld(path.join(dir, 'summary.json'));
+  if (summary === store.READ_BUSY) return { ok: false };
+  const items = actionItemsOf(summary);
   if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
-  const kept = ticked(dir, items).filter((t) => t !== item);
+  const saved = ticked(dir, items);
+  if (saved === store.READ_BUSY) return { ok: false }; // nothing is written: the other ticks would be lost
+  const kept = saved.filter((t) => t !== item);
   store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept });
   return { ok: true };
 }
@@ -146,7 +152,13 @@ function callDetail(dataDir, id, options = {}, delivery) {
   if (model.summaryData?.status === 'ready' && model.summaryData.markdown_hash !== summaryBodyHash(store.readText(path.join(found.dir, 'summary.md')))) {
     model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
   }
-  model.ticks = ticked(found.dir, actionItemsOf(model.summaryData));
+  const ticks = ticked(found.dir, actionItemsOf(model.summaryData), { tries: 1 });
+  if (ticks === store.READ_BUSY) {
+    // Held just now: the ticks last seen, and nothing kept, so the next look reads the file again.
+    model.ticks = cached?.model.ticks || [];
+    return overlay(model);
+  }
+  model.ticks = ticks;
   if (detailCache.size >= 20) detailCache.delete(detailCache.keys().next().value);
   const waits = Object.values(model.waitUntil || {}).filter(v => Number.isFinite(v) && v > now);
   detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });

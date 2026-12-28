@@ -24,6 +24,40 @@ test('summary refs use the real source, ignoring model-supplied times and quotes
   assert.equal(S.parseSummary('not json', sources), null);
 });
 
+test('line numbers a model repeats at the end of an item go, and every other bracket stays', () => {
+  const lines = Array.from({ length: 420 }, (_, id) => ({ id, at: id * 8, quote: `Line ${id}.`, speaker: 'You' }));
+  const text = (words, source) => S.parseSummary({ overview: [{ text: 'All of it.', source: 0 }], keyPoints: [{ text: words, source }] }, lines).keyPoints[0]?.text;
+  // As the smaller model wrote them for an hour-long call.
+  for (const [words, source, kept] of [
+    ['Book the removal company. [33,34]', 33, 'Book the removal company.'],
+    ['Order five hundred boxes from Norvik on Monday. [253,254]', 254, 'Order five hundred boxes from Norvik on Monday.'],
+    ['Have the online returns form ready for review on the fifteenth. [307]', 307, 'Have the online returns form ready for review on the fifteenth.'],
+    ['The team emphasized using the email version of the loading plan. [22,24,18,53,55]', 22, 'The team emphasized using the email version of the loading plan.'],
+    ['Book the van [ 33, 34 ].', 33, 'Book the van.'],
+    ['Book the van. [33].', 33, 'Book the van.'],
+    ['Book the van[33]', 33, 'Book the van'],
+    ['Is the van booked? [33].', 33, 'Is the van booked?'],
+  ]) assert.equal(text(words, source), kept, words);
+  for (const [words, source] of [
+    ['Agreed the plan for [2024]', 33], // no such line
+    ['Rename the page to [draft]', 33],
+    ['Order the parts [33,34]', 35], // not its own line
+    ['Order the parts [33,2024]', 33],
+    ['Order the parts [33, 34 and 35]', 33],
+    ['Order the parts []', 33],
+    ['Room [33] is booked', 33],
+    ['Order the parts (33)', 33],
+    ['The range is [-33]', 33],
+  ]) assert.equal(text(words, source), words);
+  assert.equal(text('[33,34]', 33), undefined, 'nothing else in it: no item');
+  assert.equal(text('[33].', 33), undefined);
+  assert.equal(text(`${'word '.repeat(119)}end. [33,34]`, 33), `${'word '.repeat(119)}end.`, 'found before a long text is cut');
+  assert.equal(S.parseSummary({ overview: [{ text: '[0]', source: 0 }] }, lines), null, 'an overview of nothing is no summary');
+  // Empty items take no place from the ones after them.
+  const points = [...Array(8).fill({ text: '[1]', source: 1 }), { text: 'The one that says something. [2]', source: 2 }];
+  assert.deepEqual(S.parseSummary({ overview: [{ text: 'All.', source: 0 }], keyPoints: points }, lines).keyPoints.map((p) => p.text), ['The one that says something.']);
+});
+
 test('summary sources bound long transcripts but keep opening and closing references', () => {
   const many = Array.from({ length: 100 }, (_, i) => ({ start: i, src: 'me', text: `Line ${i} ` + 'word '.repeat(25) }));
   const kept = S.summarySources(many, 1100);

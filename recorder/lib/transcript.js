@@ -305,6 +305,7 @@ function recordingOffset(events, startedAtMs, wallSeconds) {
 
 const HEAD_MIN_SEC = 2; // a live transcript that began this soon after the start leaves nothing worth filling
 const HEAD_CUT_SEC = 0.5; // the filled lines stop this far before the first live line (the two clocks differ by a moment)
+const WORD_MAX_SEC = 3; // a longer "word" of the index is several it could not tell apart
 const HEAD_GAP_SEC = 1.2; // a silence this long ends a filled line
 const HEAD_LINE_WORDS = 30;
 const HEAD_MATCH_WORDS = 60; // how many opening words of the live transcript the boundary is compared with
@@ -366,17 +367,22 @@ function headLines(words, events, startedAtMs) {
       break;
     }
   }
+  return filledLines(head, 'them', startedAtMs);
+}
+
+/** Words of one side as filled-in transcript events: a new line after a sentence, a silence or a long run. */
+function filledLines(words, src, startedAtMs) {
   const lines = [];
   let line = [];
   const close = () => {
     if (!line.length) return;
     const startMs = Math.round(startedAtMs + line[0].start * 1000);
     const endMs = Math.max(startMs, Math.round(startedAtMs + line[line.length - 1].end * 1000));
-    lines.push({ t: 'transcript', ts: endMs, src: 'them', text: line.map((w) => w.word).join(' '), start: startMs, end: endMs, filled: true });
+    lines.push({ t: 'transcript', ts: endMs, src, text: line.map((w) => w.word).join(' '), start: startMs, end: endMs, filled: true });
     line = [];
   };
-  for (const w of head) {
-    // A new line after a silence, a long run, or when the index says another voice speaks (the words stay "the other side's").
+  for (const w of words) {
+    // A new line after a silence, a long run, or when the index says another voice speaks (the side stays the same).
     const last = line[line.length - 1];
     if (last && (w.start - last.end >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS || (w.speaker && last.speaker && w.speaker !== last.speaker))) close();
     line.push(w);
@@ -386,7 +392,197 @@ function headLines(words, events, startedAtMs) {
   return lines;
 }
 
+// ------------------------------------------------- lines the live transcript missed
+
+const GAP_TURN_SEC = 20; // the turn a side was in when live was lost is missing too: back to its last line, at most this far
+const GAP_FREE_SEC = 2; // a stretch the other side's live lines fill but for this much has no room for a missed line
+const GAP_PAD_SEC = 0.6; // a live line can begin this much after its first word in the index, or end before its last
+const ANCHOR_WORDS = 3; // a live line is found again in the index by its first and its last words, this many of each
+const ANCHOR_SLACK = 2; // and by as many words in all, give or take these
+const ANCHOR_LINES = 3; // so many live lines before and after a gap are looked for
+const ANCHOR_SEC = 15; // this far around their time
+const ANCHOR_AGREE_SEC = 1; // the lines before and after a gap must give the same clock
+const VOICE_WORDS = 8; // a voice of the index is known to be a side by this many words
+const VOICE_SHARE = 0.95; // this share of them on that side: a voice mixed up more often would put lines under the wrong name
+
+const inside = (spans, t, pad = 0) => spans.some(([a, b]) => t >= a - pad && t <= b + pad);
+
+/** [[from, to]] without the stretches in cuts. */
+function without(spans, cuts) {
+  let left = spans;
+  for (const [c, d] of cuts) left = left.flatMap(([a, b]) => (d <= a || c >= b ? [[a, b]] : [[a, c], [d, b]].filter(([x, y]) => y > x)));
+  return left;
+}
+
+/**
+ * The seconds of the call each side's live transcript missed: { me: [[from, to]], them: [[from, to]] }. From the
+ * recorder's own notes (live_gap) only, without what its live lines cover after all, and without the time it was muted or
+ * nothing was recorded. Nor where both sides were missing: the recording does not say who spoke, and a mistake of the
+ * index about the voices there could not be seen. What comes before the first live line is the head's (headLines).
+ */
+function missedSpans(events, startedAtMs) {
+  const spans = { me: [], them: [] };
+  const gaps = events.filter((e) => e && e.t === 'live_gap' && spans[e.src] && Number.isFinite(e.from) && Number.isFinite(e.to) && e.to > e.from);
+  if (!gaps.length) return spans;
+  const sec = (ms) => (ms - startedAtMs) / 1000;
+  const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
+  if (!live.length) return spans;
+  const first = Math.min(...live.map((x) => x.start));
+  const silent = silentSpans(events).map((x) => [sec(x.from), sec(x.to)]);
+  for (const side of ['me', 'them']) {
+    const own = live.filter((x) => x.src === side).map((x) => [x.start, x.end]);
+    const muted = [];
+    let since = null;
+    for (const e of events) {
+      if (!e || e.t !== 'muted' || e.src !== side || !Number.isFinite(e.ts)) continue;
+      if (e.muted && since === null) since = sec(e.ts);
+      if (!e.muted && since !== null) {
+        muted.push([since, sec(e.ts)]);
+        since = null;
+      }
+    }
+    if (since !== null) muted.push([since, Infinity]);
+    const wanted = gaps.filter((g) => g.src === side).map((g) => {
+      const from = sec(g.from);
+      const before = own.filter(([a]) => a < from).reduce((t, [, b]) => Math.max(t, b), -Infinity);
+      return [Math.max(first, before < from && from - before <= GAP_TURN_SEC ? before : from), sec(g.to)];
+    }).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const [a, b] of wanted) {
+      const last = merged[merged.length - 1];
+      if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+      else merged.push([a, b]);
+    }
+    spans[side] = without(without(without(merged, own), muted), silent);
+  }
+  const length = (list) => list.reduce((n, [a, b]) => n + b - a, 0);
+  const alone = (side, other) => {
+    const said = live.filter((x) => x.src === other).map((x) => [x.start, x.end]);
+    return without(spans[side], spans[other]).filter((span) => length(without([span], said)) >= GAP_FREE_SEC);
+  };
+  return { me: alone('me', 'them'), them: alone('them', 'me') };
+}
+
+/**
+ * How far the index's clock is from the call's at a live line, or null when the line is not found there exactly once.
+ * It is found by its first and last words with about as many words between them as it has. Compared at its middle:
+ * a live line begins and ends up to a second outside its words, on both sides alike.
+ */
+function lineOffset(line, words) {
+  const said = String(line.text).split(/\s+/).map(plainWord).filter(Boolean);
+  if (said.length < ANCHOR_WORDS) return null;
+  const near = words.filter((w) => w.end >= line.start - ANCHOR_SEC && w.start <= line.end + ANCHOR_SEC);
+  const find = (part) => near.flatMap((_, i) => (part.every((w, k) => near[i + k]?.plain === w) ? [i] : []));
+  const tails = find(said.slice(-ANCHOR_WORDS)).map((i) => i + ANCHOR_WORDS - 1);
+  const found = find(said.slice(0, ANCHOR_WORDS)).flatMap((a) => tails.filter((b) => Math.abs(b - a + 1 - said.length) <= ANCHOR_SLACK).map((b) => [a, b]));
+  if (found.length !== 1) return null;
+  const [a, b] = found[0];
+  return (near[a].start + near[b].end) / 2 - (line.start + line.end) / 2;
+}
+
+/**
+ * The index's clock against the call's in one missed stretch, or null when it can't be told. The live lines before and
+ * after it are looked up in the index; when they give different clocks nothing is guessed. With lines found on one
+ * side only, or on none, the clock counts as steady as long as nothing on the way (a pause, sleep) can have moved it.
+ */
+function clockAt([from, to], live, words, silent) {
+  const middle = (list) => (list.length ? [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] : null);
+  const offsets = (lines) => middle(lines.map((x) => lineOffset(x, words)).filter((x) => x !== null));
+  const beforeLines = live.filter((x) => x.end <= from + 1).slice(-ANCHOR_LINES);
+  const afterLines = live.filter((x) => x.start >= to - 1).slice(0, ANCHOR_LINES);
+  const before = offsets(beforeLines);
+  const after = offsets(afterLines);
+  if (before !== null && after !== null) return Math.abs(before - after) <= ANCHOR_AGREE_SEC ? (before + after) / 2 : null;
+  const steady = (a, b) => !silent.some(([c, d]) => c < b && d > a);
+  if (before !== null) return steady(beforeLines[0].start, to) ? before : null;
+  if (after !== null) return steady(from, afterLines[afterLines.length - 1].end) ? after : null;
+  return steady(0, to) ? 0 : null;
+}
+
+/** Which side each voice of the index is, from the words only one side's live line covers: { A: 'me' }. An unclear one is left out. */
+function voiceSides(words, live, spans) {
+  const lines = { me: [], them: [] };
+  for (const x of live) lines[x.src].push([x.start, x.end]);
+  const count = {};
+  for (const w of words) {
+    const t = (w.start + w.end) / 2;
+    if (!w.speaker || inside(spans.me, t, 1) || inside(spans.them, t, 1)) continue;
+    const [me, them] = [inside(lines.me, t), inside(lines.them, t)];
+    if (me === them) continue;
+    count[w.speaker] ??= { me: 0, them: 0 };
+    count[w.speaker][me ? 'me' : 'them'] += 1;
+  }
+  const sides = {};
+  for (const [voice, n] of Object.entries(count)) {
+    const side = n.me > n.them ? 'me' : 'them';
+    if (n.me + n.them >= VOICE_WORDS && n[side] / (n.me + n.them) >= VOICE_SHARE) sides[voice] = side;
+  }
+  return sides;
+}
+
+/** How many words at the end of a are the beginning of b. */
+function overlap(a, b) {
+  for (let k = Math.min(a.length, b.length); k > 0; k -= 1) if (a.slice(-k).every((w, i) => w === b[i])) return k;
+  return 0;
+}
+
+/**
+ * Transcript events for what the live transcript missed (missedSpans), from the words VideoDB indexed from the finished
+ * recording: { lines, unplaced }. The recording is one mix of both sides, so a word belongs to the side that is missing
+ * there, unless the other side's live line has it already or its voice is known as the other side's. unplaced:
+ * stretches left as they are because the clocks don't agree.
+ */
+function gapLines(words, events, startedAtMs) {
+  const result = { lines: [], unplaced: 0 };
+  const spans = missedSpans(events, startedAtMs);
+  if ((!spans.me.length && !spans.them.length) || !Array.isArray(words)) return result;
+  const said = words
+    .filter((w) => w && typeof w.word === 'string')
+    .map((w) => ({ word: w.word.trim(), plain: plainWord(w.word), start: Number(w.start), end: Number(w.end), ...(typeof w.speaker === 'string' && w.speaker ? { speaker: w.speaker } : {}) }))
+    .filter((w) => w.plain && w.end >= w.start && w.end - w.start <= WORD_MAX_SEC)
+    .sort((a, b) => a.start - b.start);
+  const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
+  const silent = silentSpans(events).map((x) => [(x.from - startedAtMs) / 1000, (x.to - startedAtMs) / 1000]);
+  const voices = voiceSides(said, live, spans);
+  const covered = { me: [], them: [] };
+  for (const x of live) covered[x.src].push([x.start, x.end]);
+  for (const side of ['me', 'them']) {
+    const other = side === 'me' ? 'them' : 'me';
+    const own = live.filter((x) => x.src === side);
+    for (const span of spans[side]) {
+      const offset = clockAt(span, live, said, silent);
+      if (offset === null) {
+        result.unplaced += 1;
+        continue;
+      }
+      let run = [];
+      for (const w of said) {
+        const at = { ...w, start: w.start - offset, end: w.end - offset };
+        const t = (at.start + at.end) / 2;
+        const voice = voices[w.speaker];
+        if (t < span[0] || t > span[1] || voice === other || inside(covered[other], t, voice ? 0 : GAP_PAD_SEC)) continue;
+        run.push(at);
+      }
+      // Words at the edges that this side's live lines have too.
+      const plain = (x) => (x ? String(x.text).split(/\s+/).map(plainWord).filter(Boolean) : []);
+      const next = own.find((x) => x.start >= span[1] - 1);
+      const last = [...own].reverse().find((x) => x.end <= span[0] + 1);
+      run = run.slice(overlap(plain(last), run.map((w) => w.plain)));
+      run = run.slice(0, run.length - overlap(run.map((w) => w.plain), plain(next)));
+      result.lines.push(...filledLines(run, side, startedAtMs));
+    }
+  }
+  result.lines.sort((a, b) => a.start - b.start);
+  return result;
+}
+
 const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begun after it
+
+/** Whether the call's recording may be more than one file, or its events may not be whole. */
+const restarted = (events) => events.some((e) => e && (
+  (e.t === 'notice' && e.message === CAPTURE_DOWN_NOTICE) || // the capture ended by itself, and was started again
+  e.t === 'unrecorded' || // a stretch of the call its file does not have
+  (e.t === 'ended' && e.reason === 'interrupted'))); // Call.md was cut off: the last events can be missing
 
 /**
  * Whether the recording begins with the call, as far as what is saved can say. A capture that began again during the
@@ -397,11 +593,7 @@ const LATE_FILE_SEC = 2; // a file this much shorter than its call may have begu
 function beginsWithCall(events, info) {
   const exp = (info && info.export) || {};
   if (exp.source === 'mix') return true; // placed on the call's own clock (mix.js)
-  const again = events.some((e) => e && (
-    (e.t === 'notice' && e.message === CAPTURE_DOWN_NOTICE) || // the capture ended by itself, and was started again
-    e.t === 'unrecorded' || // a stretch of the call its file does not have
-    (e.t === 'ended' && e.reason === 'interrupted'))); // Call.md was cut off: the last events can be missing
-  if (again) return false;
+  if (restarted(events)) return false;
   // Pauses stay in the file as silence, so a whole one is never shorter than the call.
   const [file, call] = [exp.length_sec, info && info.duration_sec];
   if (!Number.isFinite(file) || !Number.isFinite(call)) return exp.source !== 'file'; // a file's are always saved
@@ -410,6 +602,9 @@ function beginsWithCall(events, info) {
 
 module.exports = {
   beginsWithCall,
+  restarted,
+  missedSpans,
+  gapLines,
   headGap,
   headLines,
   captionFromMessage,

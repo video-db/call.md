@@ -1,0 +1,497 @@
+'use strict';
+
+// The live transcript stops coming during a call (the internet drops, VideoDB's live streams are lost): what is noted
+// about it, what the controls say, and how the missed lines are filled in from the finished recording.
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { Recorder } = require('../lib/recorder');
+const T = require('../lib/transcript');
+const store = require('../lib/store');
+const { loadSettings, patchSettings } = require('../lib/settings');
+const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+
+const PAUSED = 'Live transcript paused, reconnecting…';
+const BACK = 'The live transcript is back.';
+const NEVER = /not available for this call/;
+
+const FAST = {
+  transcriptSettleMs: 5, finalLinesMs: 60, finalMinMs: 5, socketCloseMs: 50, wsConnectMs: 200, requestMs: 150, captureStartMs: 200,
+  reconnectMs: [10, 20], reconnectEveryMs: 30, downNoticeMs: 20_000, pingEveryMs: 20, pingDeadMs: 80, captureCommandMs: 100,
+  captureStopWaitMs: 30, captureStopCapMs: 200, streamSettleMs: 40, streamPollMs: 10, streamWaitMs: 200, lateStreamPollMs: 10,
+  lateStreamWaitMs: 100, exportFastMs: 50, exportSlowMs: 50, eventStopMs: [5],
+};
+
+async function call(t, { sdkOverrides, timing } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-gap-'));
+  useMeetingsDir(path.join(dataDir, 'Call.md'));
+  const { sdk, state } = fakeSdk(sdkOverrides);
+  const settings = path.join(dataDir, 'settings.json');
+  const flashes = [];
+  const logs = [];
+  FakeCaptureClient.reset();
+  const rec = new Recorder({
+    dataDir, sdk, CaptureClient: FakeCaptureClient, platform: 'linux', arch: 'x64',
+    auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null },
+    getSettings: () => loadSettings(settings), patchSettings: (p) => patchSettings(settings, p),
+    log: (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) }),
+    ui: { state() {}, pill() {}, flash: (f) => flashes.push(f), caption() {}, tipNice() {} },
+    notify() {}, openExternal() {}, openReview() {},
+    fetch: async (url, init) => {
+      const tr = /\/rtstream\/([^/]+)\/transcription$/.exec(String(url));
+      const body = init && init.body ? JSON.parse(init.body) : {};
+      if (tr && body.action === 'start') await state.startTranscriptOn(decodeURIComponent(tr[1]), body);
+      return { ok: true, status: 200, json: async () => ({ success: true, data: { status: 'running' } }) };
+    },
+    timing: { ...FAST, ...timing },
+  });
+  t.after(async () => {
+    await rec.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await rec.start({ title: 'Weekly sync' });
+  await rec.startPromise;
+  const m = rec.m;
+  await until(() => m.transcribing.me && m.transcribing.them, 2000, 'both live transcripts');
+  const id = { me: 'rts-mic', them: 'rts-sys' };
+  return {
+    rec, m, state, logs, id,
+    said: () => flashes.map((f) => f && f.text).filter((x) => [PAUSED, BACK].includes(x) || NEVER.test(x || '')),
+    events: () => store.readJsonLines(path.join(m.dir, 'events.jsonl')),
+    gaps: () => store.readJsonLines(path.join(m.dir, 'events.jsonl')).filter((e) => e.t === 'live_gap'),
+    // A line spoken `ago` ms before now.
+    say: (src, text, ago = 0) => m.sockets[src].push({ channel: 'transcript', data: { text, is_final: true, start: Date.now() - ago - 5, end: Date.now() - ago } }),
+    lost: (active) => m.capture.client.emit('recording-notice', { code: 'LIVE_UNAVAILABLE', severity: 'warning', active, recordingId: 'r1' }),
+    // Moves what is known about a lost side into the past, so no test has to wait for real seconds.
+    age: (ms) => { for (const side of ['me', 'them']) if (m.away[side]) { m.away[side].noticed -= ms; m.away[side].from = Math.max(0, m.away[side].from - ms); } },
+  };
+}
+
+test('live lost during a call: silence for 20 s, then one message for both sides, and "back" only when both are heard again', async (t) => {
+  const c = await call(t);
+  c.lost(true);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [], 'nothing in the first 20 s, and never that the call has no live transcript');
+  c.age(21_000);
+  await c.rec.tick();
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [PAUSED], 'once, for both sides');
+  c.lost(false);
+  await tick(20);
+  assert.deepEqual(c.said(), [PAUSED], 'the streams being up is not a line');
+  c.say('me', 'Can you hear me?');
+  await tick(20);
+  assert.deepEqual(c.said(), [PAUSED], 'the other side is still missing');
+  c.say('them', 'Yes, again.');
+  await until(() => c.said().length === 2, 500, 'the second message');
+  assert.deepEqual(c.said(), [PAUSED, BACK]);
+  // A second cut runs the same cycle again.
+  c.lost(true);
+  c.age(21_000);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [PAUSED, BACK, PAUSED]);
+});
+
+test('a short loss says nothing at all, and is noted', async (t) => {
+  const c = await call(t);
+  c.lost(true);
+  c.age(5000);
+  c.lost(false);
+  c.say('me', 'Hello.');
+  c.say('them', 'Hello to you.');
+  await until(() => c.gaps().length === 2, 500, 'the gaps');
+  assert.deepEqual(c.said(), []);
+  assert.deepEqual(c.gaps().map((g) => g.src).sort(), ['me', 'them']);
+  assert.ok(c.gaps().every((g) => g.to - g.from >= 5000 && g.to <= Date.now()));
+});
+
+test('a late line from before the loss does not end it while the live streams are still lost', async (t) => {
+  const c = await call(t);
+  c.lost(true);
+  c.age(-0);
+  c.say('me', 'Said before the internet went.', 15_000);
+  await tick(20);
+  assert.ok(c.m.away.me, 'still away');
+  c.say('me', 'Said just now.', -50);
+  await until(() => !c.m.away.me, 500, 'heard again');
+  assert.ok(c.m.away.them);
+});
+
+test('a dead connection: the gap counts from its last sign of life, and lasts until the transcript really started', async (t) => {
+  // Long enough that a busy computer does not take the own side's connection for dead too.
+  const pingDeadMs = 500;
+  const c = await call(t, { sdkOverrides: { pingable: true }, timing: { pingDeadMs } });
+  const ws = c.m.sockets.them;
+  await until(() => c.m.heartbeats.them && c.m.heartbeats.them.pongs > 0, 1000, 'a pong');
+  c.state.silentStarts = true; // VideoDB says the transcript runs, and it never starts
+  ws._connection.answerPings = false;
+  await until(() => c.m.sockets.them !== ws && !c.m.socketDown.them && c.m.transcribing.them, 2000, 'the new connection');
+  assert.ok(c.m.away.them, 'a connection is not a line');
+  const { from, noticed } = c.m.away.them;
+  assert.ok(noticed - from >= pingDeadMs, 'from the last pong, not from when it was noticed');
+  assert.equal(c.m.gaps[0].from, from);
+  await until(() => c.state.transcriptQueries.length, 1000, 'the question for the missed words');
+  assert.ok(c.state.transcriptQueries.at(-1).start <= (from - 5000) / 1000 + 1, 'and VideoDB is asked for the words from there on');
+  c.age(21_000);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [PAUSED]);
+  c.m.sockets.them.push({ channel: 'rtstream', data: { type: 'transcript_started' } });
+  await until(() => c.gaps().length === 1, 500, 'the gap');
+  assert.deepEqual(c.said(), [PAUSED, BACK]);
+  assert.equal(c.gaps()[0].src, 'them');
+  assert.equal(c.m.away.me, null);
+});
+
+test('a muted side starts no message; unmuted while live is still lost, it counts from then', async (t) => {
+  const c = await call(t);
+  await c.rec.setMuted('me', true);
+  await until(() => !c.m.transcribing.me, 500, 'the mic transcript off');
+  c.lost(true);
+  assert.equal(c.m.away.me, null);
+  await c.rec.setMuted('them', true);
+  c.age(21_000);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [], 'both muted');
+  const at = Date.now();
+  await c.rec.setMuted('me', false);
+  assert.ok(c.m.away.me.from >= at);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [], 'its own 20 s begin now');
+});
+
+test('a paused recording starts no message, and its 20 s begin again when it goes on', async (t) => {
+  const c = await call(t);
+  c.lost(true);
+  await c.rec.pause();
+  c.age(21_000);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), []);
+  await c.rec.resume();
+  await c.rec.tick();
+  assert.deepEqual(c.said(), []);
+  c.age(21_000);
+  await c.rec.tick();
+  assert.deepEqual(c.said(), [PAUSED]);
+});
+
+test('Stop while a side is away notes the gap up to Stop, before the call ends', async (t) => {
+  const c = await call(t);
+  c.lost(true);
+  c.age(30_000);
+  await c.rec.stop();
+  const events = c.events();
+  assert.equal(c.gaps().length, 2);
+  assert.ok(events.findIndex((e) => e.t === 'live_gap') < events.findIndex((e) => e.t === 'ended'));
+  assert.ok(!c.said().includes(BACK));
+});
+
+test('a call without a loss has no gap, and says nothing', async (t) => {
+  const c = await call(t);
+  c.say('me', 'Hello.');
+  c.say('them', 'Hi.');
+  await tick(20);
+  await c.rec.tick();
+  await c.rec.pause();
+  await c.rec.resume();
+  await c.rec.setMuted('me', true);
+  await c.rec.setMuted('me', false);
+  await tick(30);
+  await c.rec.stop();
+  assert.deepEqual(c.gaps(), []);
+  assert.deepEqual(c.said(), []);
+  assert.equal(c.state.transcriptQueries.length, 0);
+});
+
+// ------------------------------------------------- where the missed lines go, and whose they are
+
+const START = Date.parse('2026-12-20T19:00:00Z');
+const at = (sec) => START + sec * 1000;
+const line = (src, from, to, text) => ({ t: 'transcript', ts: at(to), src, text, start: at(from), end: at(to) });
+const gap = (src, from, to) => ({ t: 'live_gap', ts: at(to), src, from: at(from), to: at(to) });
+/** The words of a sentence as the index gives them: evenly over its time, in seconds of the recording. */
+const spoken = (from, to, text, speaker) => text.split(' ').map((word, i, all) => {
+  const step = (to - from) / all.length;
+  return { word, start: from + i * step, end: from + (i + 0.9) * step, ...(speaker ? { speaker } : {}) };
+});
+const placed = (r) => r.lines.map((l) => [l.src, Math.round((l.start - START) / 1000), l.text]);
+
+// An ordinary call in turns: the other side's live transcript is away from 20 to 50 s.
+const TURNS = [
+  ['me', 1, 5, 'Shall we begin with the budget for next year'],
+  ['them', 6, 11, 'Yes I sent the numbers around on Monday morning'],
+  ['me', 12, 17, 'I read them and have two questions about travel'],
+  ['them', 24, 29, 'Travel went up because of the Berlin office'],
+  ['me', 31, 35, 'That makes sense to me thank you'],
+  ['them', 37, 43, 'The second question was about the new laptops'],
+  ['me', 52, 56, 'Exactly how many do we need this time'],
+  ['them', 58, 63, 'Twelve of them before the end of March'],
+];
+const VOICE = { me: 'A', them: 'B' };
+const indexOf = (turns, { voices = true, shift = () => 0 } = {}) => turns.flatMap(([src, a, b, text]) => spoken(a + shift(a), b + shift(a), text, voices ? VOICE[src] : undefined));
+const liveOf = (turns, missing) => turns.filter(([src, a]) => !missing.some(([s, from, to]) => s === src && a >= from && a < to)).map((x) => line(...x));
+const missing = (...gaps) => [...liveOf(TURNS, gaps), ...gaps.map((g) => gap(...g))];
+
+test('one side away: its lines are filled in at their place, and the other side\'s are not said twice', () => {
+  const r = T.gapLines(indexOf(TURNS, { voices: false }), missing(['them', 20, 50]), START);
+  assert.deepEqual(placed(r), [['them', 24, TURNS[3][3]], ['them', 37, TURNS[5][3]]]);
+  assert.ok(r.lines.every((l) => l.filled === true && l.t === 'transcript'));
+  assert.equal(r.unplaced, 0);
+  // In the transcript everything is in the order it was said, once.
+  const events = missing(['them', 20, 50]);
+  assert.deepEqual(T.segmentsFrom([...events, ...r.lines], START).map((s) => s.text), TURNS.map((x) => x[3]));
+});
+
+test('both sides away at once: nothing is added there, however clear the voices look; where only one was away its lines are', () => {
+  const both = missing(['me', 20, 36], ['them', 20, 50]);
+  assert.deepEqual(T.missedSpans(both, START), { me: [], them: [[36, 50]] });
+  assert.deepEqual(placed(T.gapLines(indexOf(TURNS), both, START)), [['them', 37, TURNS[5][3]]]);
+  assert.deepEqual(T.gapLines(indexOf(TURNS), missing(['me', 20, 50], ['them', 20, 50]), START), { lines: [], unplaced: 0 });
+});
+
+test('a line cut by the loss is not said twice at the edges', () => {
+  const turns = [...TURNS.slice(0, 3), ['them', 24, 33, 'Travel went up because of the Berlin office and the summer fair']];
+  const events = [...liveOf(TURNS.slice(0, 3), []), line('them', 24, 27, 'Travel went up because'), gap('them', 26, 50), line('them', 58, 63, TURNS[7][3])];
+  const r = T.gapLines([...indexOf(turns), ...indexOf(TURNS.slice(7))], events, START);
+  assert.deepEqual(placed(r).map((x) => x[2]), ['of the Berlin office and the summer fair']);
+});
+
+test('several words the index could not tell apart are left out', () => {
+  const words = [...indexOf(TURNS.filter((_, i) => i !== 3)), { word: '104105106', start: 22, end: 30, speaker: 'B' }];
+  assert.deepEqual(placed(T.gapLines(words, missing(['them', 20, 50]), START)).map((x) => x[2]), [TURNS[5][3]]);
+});
+
+test('lines before and after that give different clocks: nothing is guessed', () => {
+  const words = indexOf(TURNS, { shift: (a) => (a > 50 ? 6 : 0) });
+  const r = T.gapLines(words, missing(['them', 20, 50]), START);
+  assert.deepEqual([r.lines.length, r.unplaced], [0, 1]);
+});
+
+test('a recording whose clock runs behind the call\'s is lined up by the lines around the gap', () => {
+  const r = T.gapLines(indexOf(TURNS, { shift: () => -3 }), missing(['them', 20, 50]), START);
+  assert.deepEqual(placed(r), [['them', 24, TURNS[3][3]], ['them', 37, TURNS[5][3]]]);
+});
+
+test('live lines that begin and end outside their words, and turns that open alike, still give the clock', () => {
+  const turns = TURNS.map(([src, a, b, text], i) => [src, a, b, i % 2 ? `As far as I know ${text}` : `Just to confirm ${text}`]);
+  const live = liveOf(turns, [['them', 20, 50]]).map((e) => ({ ...e, start: e.start - 600, end: e.end + 600 }));
+  const r = T.gapLines(indexOf(turns), [...live, gap('them', 20, 50)], START);
+  assert.equal(r.unplaced, 0);
+  assert.deepEqual(placed(r).map((x) => x[2]), [turns[3][3], turns[5][3]]);
+});
+
+test('one side away, voices unclear: the first word of the other side\'s turn, just before its live line, is not taken for the missing side\'s', () => {
+  const live = liveOf(TURNS, [['them', 20, 50]]).map((e) => (e.src === 'me' && e.start === at(31) ? { ...e, start: e.start + 800 } : e));
+  const r = T.gapLines(indexOf(TURNS, { voices: false }), [...live, gap('them', 20, 50)], START);
+  assert.deepEqual(placed(r).map((x) => x[2]), [TURNS[3][3], TURNS[5][3]]);
+});
+
+test('a voice of the index known as the other side\'s is not given to the missing side', () => {
+  const extra = ['me', 44, 48, 'one more thing about the travel'];
+  const words = [...indexOf(TURNS), ...spoken(44, 48, extra[3], 'A')];
+  assert.deepEqual(placed(T.gapLines(words, missing(['them', 20, 50]), START)).map((x) => x[2]), [TURNS[3][3], TURNS[5][3]]);
+  // A voice heard on both sides now and then says nothing, so what no live line of the other side has is the missing side's.
+  const muddled = words.map((w, i) => (i % 9 ? w : { ...w, speaker: w.speaker === 'A' ? 'B' : 'A' }));
+  assert.ok(placed(T.gapLines(muddled, missing(['them', 20, 50]), START)).some((x) => x[2].includes('one more thing')));
+});
+
+test('a pause: before the gap the lines are still placed; inside it nothing is put into the pause', () => {
+  const pause = (a, b) => [{ t: 'paused', ts: at(a) }, { t: 'resumed', ts: at(b) }];
+  const before = T.gapLines(indexOf(TURNS), [...missing(['them', 20, 50]), ...pause(17.5, 19)].sort((a, b) => a.ts - b.ts), START);
+  assert.deepEqual(placed(before).map((x) => x[2]), [TURNS[3][3], TURNS[5][3]]);
+  const spans = T.missedSpans([...missing(['them', 20, 50]), ...pause(30, 36)].sort((a, b) => a.ts - b.ts), START);
+  assert.deepEqual(spans.them, [[11, 30], [36, 50]]);
+  const within = T.gapLines(indexOf([...TURNS, ['them', 31, 35, 'words heard in the pause']]), [...missing(['them', 20, 50]), ...pause(30, 36)].sort((a, b) => a.ts - b.ts), START);
+  assert.deepEqual(placed(within).map((x) => x[2]), [TURNS[3][3], TURNS[5][3]]);
+  // After a pause with no line to check the clock by, nothing is guessed.
+  const alone = [line('me', 1, 2, 'Hello'), ...pause(5, 15), gap('them', 20, 50)];
+  assert.deepEqual(T.gapLines(indexOf(TURNS.slice(3, 6)), alone, START), { lines: [], unplaced: 1 });
+});
+
+test('a muted side missed nothing while it was muted', () => {
+  const events = [...missing(['me', 20, 50]), { t: 'muted', ts: at(19.5), src: 'me', muted: true }, { t: 'muted', ts: at(40), src: 'me', muted: false }].sort((a, b) => a.ts - b.ts);
+  assert.deepEqual(T.missedSpans(events, START).me, [[17, 19.5], [40, 50]]);
+});
+
+test('two gaps are both filled in', () => {
+  const r = T.gapLines(indexOf(TURNS), missing(['them', 5.5, 11.5], ['them', 36, 50]), START);
+  assert.deepEqual(placed(r).map((x) => x[2]), [TURNS[1][3], TURNS[5][3]]);
+});
+
+test('without a noted gap nothing is missed, however long nobody spoke', () => {
+  const events = liveOf(TURNS, [['them', 20, 50]]);
+  assert.deepEqual(T.missedSpans(events, START), { me: [], them: [] });
+  assert.deepEqual(T.gapLines(indexOf(TURNS), events, START), { lines: [], unplaced: 0 });
+});
+
+// ------------------------------------------------- after the call: one read, and a summary that waits for it
+
+const md = require('../lib/export-md');
+const REPLY = { overview: [{ text: 'They spoke about travel.', source: 0 }], decisions: [], actionItems: [] };
+
+function ended(t, { events = missing(['them', 20, 50]), endedAgo = 1000, info: patch = {}, wait = 400, words = indexOf(TURNS), settings = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-gap-'));
+  useMeetingsDir(root);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = '2026-12-20-1900-gap';
+  const dir = path.join(root, id);
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'info.json');
+  const info = {
+    meeting_id: id, title: 'Budget', started_at: new Date(START).toISOString(), ended_at: new Date(Date.now() - endedAgo).toISOString(), duration_sec: 65,
+    status: 'complete', collection_id: 'c-1', capture_local: true, export: { status: 'ready', source: 'file', length_sec: 65 }, media_owner: 'owner-1', ...patch,
+  };
+  store.writeJson(file, info);
+  for (const e of events) store.appendJsonLine(path.join(dir, 'events.jsonl'), e);
+  const meta = { title: 'Budget', startedAt: START, durationSec: 65 };
+  store.writeFileAtomic(path.join(dir, 'summary.md'), md.renderSummaryMarkdown(meta));
+  store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ ...meta, live: false }, T.segmentsFrom(events, START)));
+  const reads = [];
+  const prompts = [];
+  const rec = Object.create(Recorder.prototype);
+  Object.assign(rec, {
+    d: { dataDir: root, getSettings: () => ({ summary: true, review: false, ...settings }), auth: { status: () => ({ signedIn: true }) }, ui: { state() {} } },
+    headFills: new Map(), summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), pendingRecordings: new Map(),
+    t: { missedWaitMs: wait }, closed: false, quitting: false, m: null, balanceAccount: 0, pages: { owner: () => 'owner-1' },
+    delivery: { summary: () => null, finishing: () => false, startHeld: () => false, holdsUpdate: () => false },
+    paths: { state: path.join(root, 'state.json'), meetings: root },
+    log() {}, billingUrl: () => null, renderReview: () => null, rerenderReview() {},
+    client: async () => ({ apiKey: 'k', videoWords: async (c, v) => { reads.push([c, v]); return words; }, generateText: async (c, prompt) => { prompts.push(prompt); return REPLY; } }),
+  });
+  return {
+    rec, id, dir, reads, prompts,
+    info: () => store.readJson(file),
+    indexed: () => store.writeJson(file, { ...store.readJson(file), label: { video_id: 'v-1', indexed: true, named: true } }),
+    state: () => store.readJson(path.join(dir, 'summary.json'), null),
+    transcript: () => fs.readFileSync(path.join(dir, 'transcript.md'), 'utf8'),
+    filled: () => store.readJsonLines(path.join(dir, 'events.jsonl')).filter((e) => e.filled).map((e) => e.text),
+  };
+}
+
+test('the missed lines are added once, from the one read of the finished recording\'s words', async (t) => {
+  const c = ended(t);
+  assert.ok(!c.transcript().includes(TURNS[3][3]));
+  c.indexed();
+  assert.equal(await c.rec.fillTranscriptHead(c.id), 2);
+  assert.deepEqual(c.filled(), [TURNS[3][3], TURNS[5][3]]);
+  const text = c.transcript();
+  const order = TURNS.map((x) => text.indexOf(x[3]));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(order[0] >= 0);
+  assert.equal(await c.rec.fillTranscriptHead(c.id), null);
+  assert.deepEqual(c.reads, [['c-1', 'v-1']]);
+  assert.equal(c.filled().length, 2);
+});
+
+test('no gap, a recording made from the live streams, or a capture that began again: nothing is asked and nothing changes', async (t) => {
+  const { CAPTURE_DOWN_NOTICE } = require('../lib/mix');
+  for (const [label, options] of [
+    ['no gap', { events: liveOf(TURNS, [['them', 20, 50]]) }],
+    ['both sides at once', { events: missing(['me', 11, 50], ['them', 11, 50]) }],
+    ['from the live streams', { info: { export: { status: 'ready', source: 'mix' } } }],
+    ['the capture began again', { events: [...missing(['them', 20, 50]), { t: 'notice', ts: at(30), message: CAPTURE_DOWN_NOTICE }] }],
+  ]) {
+    const c = ended(t, options);
+    const before = c.transcript();
+    c.indexed();
+    assert.equal(await c.rec.fillTranscriptHead(c.id), 0, label);
+    assert.equal(c.reads.length, 0, label);
+    assert.equal(c.transcript(), before, label);
+  }
+});
+
+test('a summary waits for the missed lines and is written once, with them', async (t) => {
+  const c = ended(t, { wait: 5000 });
+  const job = c.rec.summarizeMeeting(c.id);
+  await until(() => c.state()?.status === 'pending', 1000, 'the summary on its way');
+  await tick(100);
+  assert.equal(c.prompts.length, 0, 'not before the lines are there');
+  c.indexed();
+  await c.rec.fillTranscriptHead(c.id);
+  await job;
+  assert.equal(c.state().status, 'ready');
+  assert.equal(c.prompts.length, 1);
+  assert.ok(c.prompts[0].includes(TURNS[3][3]) && c.prompts[0].includes(TURNS[5][3]));
+});
+
+test('after the longest wait the summary is written with what is there; lines that come later still go into the transcript, and it is not paid for twice', async (t) => {
+  const c = ended(t, { endedAgo: 0, wait: 300 });
+  await c.rec.summarizeMeeting(c.id);
+  assert.equal(c.state().status, 'ready');
+  assert.ok(Date.now() - Date.parse(c.info().ended_at) >= 290, 'it did wait');
+  assert.ok(!c.prompts[0].includes(TURNS[3][3]));
+  c.indexed();
+  await c.rec.fillTranscriptHead(c.id);
+  assert.ok(c.transcript().includes(TURNS[3][3]));
+  await c.rec.summarizeMeeting(c.id);
+  assert.equal(c.prompts.length, 1);
+});
+
+test('no wait: a call without a gap, a recording that failed, and a call that ended long ago', async (t) => {
+  for (const [label, options] of [
+    ['no gap', { events: liveOf(TURNS, []) }],
+    ['both sides at once: nothing will come', { events: missing(['me', 11, 50], ['them', 11, 50]) }],
+    ['failed', { info: { export: { status: 'failed', source: 'file' } } }],
+    ['long ago', { endedAgo: 3600_000 }],
+  ]) {
+    const c = ended(t, { wait: 60_000, ...options });
+    const job = c.rec.summarizeMeeting(c.id);
+    await until(() => c.state()?.status === 'ready', 2000, label);
+    await job;
+    assert.equal(c.prompts.length, 1, label);
+  }
+});
+
+test('Quit during the wait ends it at once; the next launch waits for the rest and writes the summary once', async (t) => {
+  const c = ended(t, { wait: 60_000 });
+  const job = c.rec.summarizeMeeting(c.id);
+  await until(() => c.state()?.status === 'pending', 1000, 'the wait');
+  c.rec.quitting = true;
+  const asked = Date.now();
+  await job;
+  assert.ok(Date.now() - asked < 1500, 'Quit is not held');
+  assert.equal(c.prompts.length, 0);
+  assert.equal(c.state().status, 'pending', 'so the next launch knows it was cut short');
+  // The next launch.
+  Object.assign(c.rec, { quitting: false, summaryJobs: new Map(), writing: new Map(), resumedWriting: new Set() });
+  c.rec.settleInterruptedSummary(c.id);
+  c.rec.resumeInterruptedWriting(c.id, c.info());
+  await until(() => c.state()?.status === 'pending', 1000, 'the summary is on its way again');
+  await tick(100);
+  assert.equal(c.prompts.length, 0, 'it waits for the missed lines again');
+  c.indexed();
+  await c.rec.fillTranscriptHead(c.id);
+  await c.rec.resumeQueue;
+  assert.equal(c.state().status, 'ready');
+  assert.equal(c.prompts.length, 1);
+  assert.ok(c.prompts[0].includes(TURNS[3][3]));
+});
+
+test('the coach waits for the missed lines too, with summaries off', async (t) => {
+  const c = ended(t, { wait: 5000, settings: { summary: false, review: true } });
+  const job = c.rec.coachReview(c.id);
+  await tick(150);
+  assert.equal(c.prompts.length, 0);
+  c.indexed();
+  await c.rec.fillTranscriptHead(c.id);
+  await job;
+  assert.equal(c.prompts.length, 1);
+  assert.ok(c.prompts[0].includes(TURNS[3][3]));
+});
+
+test('lines filled in while the call gets its name stay in transcript.md', async (t) => {
+  const c = ended(t, { info: { title_source: 'time' } });
+  Object.assign(c.rec, { recordingGuard: async () => () => c.info(), labelRetries: new Map(), publish() {} });
+  const { client } = c.rec;
+  c.rec.client = async () => ({ ...(await client()), generateText: async () => {
+    c.indexed();
+    await c.rec.fillTranscriptHead(c.id);
+    return { title: 'Travel and laptops' };
+  }, labelVideo: async () => ({ named: true }) });
+  await c.rec.nameFromTranscript(c.id);
+  assert.equal(c.info().title, 'Travel and laptops');
+  assert.ok(c.transcript().includes('Travel and laptops') && c.transcript().includes(TURNS[3][3]));
+});

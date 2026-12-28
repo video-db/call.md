@@ -72,7 +72,7 @@ async function closeSocket(ws, ms = WS_CLOSE_MS) {
 }
 
 /**
- * Pings a connection and calls onDead when it stops answering, so a socket
+ * Pings a connection and calls onDead (with its last sign of life) when it stops answering, so a socket
  * left half-open by a wifi or VPN switch is noticed. It only judges once a
  * pong has come back, so a server that never answers pings is never cut.
  * Returns null when the SDK gives no way to ping.
@@ -96,7 +96,7 @@ function watchSocket(ws, { everyMs = PING_EVERY_MS, deadAfterMs = SILENT_AFTER_M
     if (pongs > 0 && Date.now() - lastSeen > deadAfterMs) {
       watcher.stop();
       terminate(ws);
-      onDead();
+      onDead(lastSeen);
       return;
     }
     try {

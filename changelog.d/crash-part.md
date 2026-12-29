@@ -1,1 +1,1 @@
-- After a recorder crash, the call says when part of it isn't in the recording
+- After a recorder crash, the call says when part of it isn't in the recording.

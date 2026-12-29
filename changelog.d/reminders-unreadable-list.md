@@ -1,1 +1,1 @@
-- Meeting reminders keep showing when their saved list can't be read
+- Meeting reminders keep showing when their saved list can't be read.

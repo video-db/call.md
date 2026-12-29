@@ -1,6 +1,6 @@
 # Call.md contributor and agent guide
 
-Call.md 2.0 is a meeting recorder: a Claude Code plugin (`.claude-plugin/`, `skills/`, `hooks/`, `monitors/`, `scripts/`) and an Electron app (`recorder/`) built for macOS, Windows and Linux. Never commit credentials, recordings, build output (`dist/`) or local agent context.
+Call.md is a meeting workflow for Claude: a Claude Code plugin (`.claude-plugin/`, `skills/`, `hooks/`, `monitors/`, `scripts/`) and an Electron app (`recorder/`) built for macOS, Windows and Linux. Never commit credentials, recordings, build output (`dist/`) or local agent context.
 
 ## Before you change anything
 

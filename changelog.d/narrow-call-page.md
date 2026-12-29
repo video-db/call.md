@@ -1,1 +1,1 @@
-- The call page's text is no longer covered in narrow windows
+- The call page's text is no longer covered in narrow windows.

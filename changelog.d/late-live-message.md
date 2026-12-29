@@ -1,1 +1,1 @@
-- A late live transcript is no longer announced as unavailable for the whole call
+- A late live transcript is no longer announced as unavailable for the whole call.

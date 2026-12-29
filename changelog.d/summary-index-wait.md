@@ -1,1 +1,1 @@
-- The summary no longer waits when a recording's missing lines cannot come
+- The summary no longer waits when a recording's missing lines cannot come.

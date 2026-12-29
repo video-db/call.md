@@ -1,1 +1,1 @@
-- A shared call page now says when part of the recording is missing
+- A shared call page now says when part of the recording is missing.

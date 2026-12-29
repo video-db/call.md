@@ -1,1 +1,1 @@
-- Call.md no longer caps how long a summary or coach review can be.
+- Summaries and coach reviews no longer stop short at a length limit.

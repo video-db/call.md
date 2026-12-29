@@ -1,1 +1,1 @@
-- Your own first words in a call are no longer saved as the other side's
+- Your own first words in a call are no longer saved as the other side's.

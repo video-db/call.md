@@ -1,1 +1,1 @@
-- **Windows:** No false “not being recorded” message after the recording folder couldn’t be read
+- **Windows:** No false “not being recorded” message after the recording folder couldn’t be read.

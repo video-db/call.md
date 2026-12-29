@@ -1,10 +1,10 @@
 # Call.md contributor and agent guide
 
-Call.md 2.0 is a meeting recorder: a Claude Code plugin (`.claude-plugin/`, `skills/`, `hooks/`, `monitors/`, `scripts/`) and an Electron app (`recorder/`) built for macOS, Windows and Linux. Never commit credentials, recordings, build output (`dist/`) or local agent context.
+Call.md is a meeting workflow for Claude: a Claude Code plugin (`.claude-plugin/`, `skills/`, `hooks/`, `monitors/`, `scripts/`) and an Electron app (`recorder/`) built for macOS, Windows and Linux. Never commit credentials, recordings, build output (`dist/`) or local agent context.
 
 ## Before you change anything
 
-Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md). Target the active release branch for all changes, including tooling and documentation. Never merge Call.md into `main`. Apply one release type label and describe the user-visible change in the changelog.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md). Target the active release branch for all changes, including tooling and documentation. Never merge Call.md into `main`. The one exception is the documentation pull request after each published version, described in RELEASING.md. Apply one release type label and describe the user-visible change in the changelog.
 
 ## Rules that hold in this repository
 

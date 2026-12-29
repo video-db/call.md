@@ -1,1 +1,1 @@
-- Free accounts get call summaries and coach reviews
+- Free accounts get call summaries and coach reviews.

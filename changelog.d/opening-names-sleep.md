@@ -1,1 +1,1 @@
-- After a sleep, saved lines no longer get lost or a wrong name
+- After a sleep, saved lines no longer get lost or a wrong name.

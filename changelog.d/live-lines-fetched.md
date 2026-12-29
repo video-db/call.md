@@ -1,1 +1,1 @@
-- Lines that stop coming live during a call are fetched and shown seconds later
+- Lines that stop coming live during a call are fetched and shown seconds later.

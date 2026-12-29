@@ -260,7 +260,7 @@ test('the session hook returns quickly with a short note for the model', () => {
   const out = JSON.parse(r.stdout);
   const ctx = out.hookSpecificOutput.additionalContext;
   assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart');
-  assert.match(ctx, /^Call\.md, the meeting recorder by VideoDB, is installed \(plugin `call-md`\)\./);
+  assert.match(ctx, /^Call\.md, the meeting workflow by VideoDB, is installed \(plugin `call-md`\)\./);
   assert.ok(ctx.includes(`Meeting files are in ${meetingsOf(data)}.`), 'the meetings folder, so Claude can find the files');
   assert.match(ctx, /callmd\.mjs" <command>/);
   assert.ok(ctx.length < 2000);

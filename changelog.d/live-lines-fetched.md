@@ -1,1 +1,1 @@
-- Lines that stop coming live during a call are fetched and shown seconds later.
+- When lines stop coming live during a call, Call.md fetches them from VideoDB.

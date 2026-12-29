@@ -1,1 +1,1 @@
-- Words the live transcript missed when the internet dropped are added after the call.
+- After the call, Call.md looks for words missed when the internet dropped.

@@ -26,6 +26,7 @@ test('the person\'s own claude, read only: read tools allowed, anything that cha
   assert.ok(a.includes('--strict-mcp-config'));
   assert.equal(a[a.indexOf('--mcp-config') + 1], '{"mcpServers":{}}');
   assert.ok(a.includes('--no-session-persistence'));
+  assert.equal(a[a.indexOf('--setting-sources') + 1], 'user', 'nothing from the folders above its own');
   assert.ok(a.includes('--include-partial-messages'));
   // The four switches: on as shipped (2.0.10), each its own; a one-line change turns one off.
   assert.deepEqual([C.CLAUDE_MEETINGS, C.CLAUDE_MCP_CHECK, C.CLAUDE_ANSWERS, C.CLAUDE_SUMMARY], [true, true, true, true]);

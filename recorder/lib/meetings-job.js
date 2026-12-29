@@ -280,7 +280,7 @@ function command(id, file, { schemaFile, outFile, folder, now = Date.now() } = {
     return [file, [
       '-p', prompt(now, { jsonOnly: true, claude: true }), '--output-format', 'json', '--json-schema', JSON.stringify(schema),
       '--permission-mode', 'dontAsk', '--disallowedTools', ...require('./claude-direct').NO_TOOLS, 'Read', 'Glob', 'Grep', 'Agent', 'PowerShell',
-      '--allowedTools', ...CLAUDE_CALENDAR_READ, '--no-session-persistence',
+      '--allowedTools', ...CLAUDE_CALENDAR_READ, '--no-session-persistence', '--setting-sources', 'user',
     ]];
   }
   return null;
@@ -346,18 +346,20 @@ function runProgram(file, args, { cwd, env, platform = process.platform, maxByte
   return child;
 }
 
-const FOLDER_PREFIX = 'callmd-meetings-job-'; // a run's empty working folder, in the system's temporary folder
+const FOLDER_PREFIX = 'callmd-meetings-job-'; // a run's empty working folder (lib/paths.js workFolder)
+const EMPTY_PREFIXES = ['callmd-ask-', 'callmd-claude-']; // an answer's and a summary's (main.js inEmptyFolder, lib/claude-direct.js)
 const SWEEP_AFTER_MS = 60 * 60 * 1000;
 /**
  * Removes meetings run folders an earlier Call.md couldn't (Windows holds a folder a process still works in; a quit
  * during a run leaves one): every callmd-meetings-job-* folder, whatever its age (Call.md holds the single-instance
  * lock, so none belongs to a running copy), but `keep` (this Call.md's run under way); and 2.0.9's callmd-meetings-*
- * only when older than an hour and holding nothing but the job's two files. Returns how many went. Never throws.
+ * only when older than an hour and holding nothing but the job's two files. An answer's or a summary's folder goes when
+ * older than an hour and empty. Returns how many went. Never throws.
  */
 function sweepFolders({ tmp, keep = null, now = Date.now(), fs = require('fs'), path = require('path') }) {
   let names = [];
   try {
-    names = fs.readdirSync(tmp).filter((n) => n.startsWith('callmd-meetings-'));
+    names = fs.readdirSync(tmp).filter((n) => ['callmd-meetings-', ...EMPTY_PREFIXES].some((p) => n.startsWith(p)));
   } catch {
     return 0;
   }
@@ -367,6 +369,12 @@ function sweepFolders({ tmp, keep = null, now = Date.now(), fs = require('fs'), 
     try {
       const st = fs.lstatSync(dir);
       if (!st.isDirectory() || (keep && path.resolve(dir) === path.resolve(keep))) continue;
+      if (EMPTY_PREFIXES.some((p) => name.startsWith(p))) {
+        if (now - st.mtimeMs < SWEEP_AFTER_MS) continue;
+        fs.rmdirSync(userPath(dir)); // only an empty one goes
+        swept += 1;
+        continue;
+      }
       if (!name.startsWith(FOLDER_PREFIX)) {
         // 2.0.9's: old, and only the job's own files in it
         if (now - st.mtimeMs < SWEEP_AFTER_MS) continue;

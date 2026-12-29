@@ -10,7 +10,7 @@
  *   Claude  the same client, but only when CLAUDE_ALLOWED (Anthropic's confirmation that an app may run the person's
  *           own Claude Code on their plan) or in development with CALL_MD_CLAUDE_ACP naming an adapter.
  *
- * One session: Call.md offers no file or shell access of its own, the agent works in the call's folder in read-only
+ * One session: Call.md offers no file or shell access of its own, the agent reads the call's folder in read-only
  * mode when it has one, Codex's own connectors and MCP servers are off for it, every permission it asks for is
  * refused, the answer streams to onText, and a signal or a time limit cancels. Prompts and answers are never logged.
  */
@@ -88,7 +88,7 @@ function quietCodexConfig({ env = process.env, home = P.userHome(env), read = (f
   } catch {
     // no config: nothing of the person's to turn off
   }
-  return { features: { apps: false, plugins: false }, mcp_servers: Object.fromEntries(mcpServerNames(text).map((n) => [n, { enabled: false }])) };
+  return { features: { apps: false, plugins: false, memories: false }, mcp_servers: Object.fromEntries(mcpServerNames(text).map((n) => [n, { enabled: false }])) };
 }
 /** The MCP servers a config.toml defines: [mcp_servers.<name>] tables, and keys of an [mcp_servers] table. */
 function mcpServerNames(text) {
@@ -111,11 +111,26 @@ function mcpServerNames(text) {
   return [...names];
 }
 
+// Codex looks for a project in the folder it starts in only, never in the ones above.
+const THIS_FOLDER_ARG = 'project_root_markers=[]';
+// Read only from the start.
+const READ_ONLY_ARGS = Object.freeze(['sandbox_mode="read-only"', 'approval_policy="never"', 'approvals_reviewer="user"', THIS_FOLDER_ARG]);
+// Windows: cmd takes a program from the PATH only, as the other systems' shells do. Set for Codex's commands themselves, so
+// it's there too when the person's config has them inherit only the basic variables, or none.
+const PATH_ONLY_ARG = 'shell_environment_policy.set.NoDefaultCurrentDirectoryInExePath="1"';
+// Codex's commands use no git repository: a call's folder isn't one, and an answer needs none. Set like the one above. A path
+// below a file, so there can't be one; on Windows below the running program.
+const noGitArg = (platform) => `shell_environment_policy.set.GIT_DIR=${JSON.stringify(platform === 'win32' ? `${process.execPath}\\none` : '/dev/null/none')}`;
+// For a summary, whose prompt brings the transcript, and the meetings job, which reads a calendar: no command or image
+// tool, hooks or memories. In the session too (CODEX_CONFIG): its features replace the ones Codex starts with.
+const NO_COMMANDS = Object.freeze({ shell_tool: false, view_image: false, hooks: false, memories: false });
+const startArgs = (features, platform = process.platform) => JSON.stringify([...READ_ONLY_ARGS, noGitArg(platform), ...(platform === 'win32' ? [PATH_ONLY_ARG] : []), ...Object.entries(features).map(([name, on]) => `features.${name}=${on}`)].flatMap((setting) => ['-c', setting]));
+
 /**
  * How to start an agent's adapter: { id, name, module, env } (a Node module, run by lib/acp-host.js) or { id, reason }
- * when it can't be used here.
+ * when it can't be used here. noCommands: for a prompt that brings all it needs; chat reads the call's files with commands.
  */
-function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig } = {}) {
+function adapterFor(id, { ownTools = false, noCommands = ownTools, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig } = {}) {
   const a = AGENTS.find((x) => x.id === id);
   if (!a) return { id, reason: 'unknown' };
   if (id === 'claude') {
@@ -137,10 +152,10 @@ function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome
     if (!file || /\s/.test(file)) return { id, reason: 'path has a space' };
   }
   // ownTools: the person's own connectors stay on (the meetings job reads their calendar through one); an answer
-  // about a call has them off.
-  if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file } };
-  const config = quietCodexConfig({ env, home, ...(readConfig ? { read: readConfig } : {}) });
-  return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config) } };
+  // about a call has them off. CODEX_CONFIG is set for both, so one in the person's environment is never used.
+  const config = ownTools ? {} : quietCodexConfig({ env, home, ...(readConfig ? { read: readConfig } : {}) });
+  if (noCommands) config.features = { ...config.features, ...NO_COMMANDS };
+  return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config), CALL_MD_CODEX_ARGS: startArgs(noCommands ? NO_COMMANDS : { memories: false }, platform) } };
 }
 
 /**
@@ -278,7 +293,7 @@ function refusal(options) {
 /**
  * Asks the agent one question about a folder, read only.
  *   agent:  adapterFor(...)
- *   folder: the call's folder (absolute), the agent's working folder
+ *   folder: the agent's working folder (absolute): an empty one for Codex, whose prompt names the call's (main.js)
  *   onText: each piece of the answer as it streams
  *   onReset: what streamed so far wasn't the answer (the agent said what it would do, then used a tool): start again
  *   signal: an AbortSignal that cancels
@@ -496,6 +511,8 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
       if (!sessionId) return finish({ ok: false, reason: 'failed' });
       const modes = (session.modes && Array.isArray(session.modes.availableModes) ? session.modes.availableModes : []).map((m) => m && m.id);
       if (modes.includes('read-only')) await request('session/set_mode', { sessionId, modeId: 'read-only' });
+      // The session's name.
+      if (agent.namesMessages) await request('session/set_title', { sessionId, title: 'Call.md' }).catch(() => log('warn', 'the session could not be named', { agent: agent.id }));
       if (cancelledFor) return finish({ ok: false, reason: cancelledFor });
       stage = 'answering';
       const r = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: String(prompt) }] });
@@ -523,4 +540,4 @@ function agents(opts = {}) {
   });
 }
 
-module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, mcpServerNames, lookUpShortPath, onPathChecked, hostError };
+module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, READ_ONLY_ARGS, NO_COMMANDS, startArgs, mcpServerNames, lookUpShortPath, onPathChecked, hostError };

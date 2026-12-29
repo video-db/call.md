@@ -3,7 +3,7 @@
   "entries": [
     {
       "fragment": "mute-pause-held-files.md",
-      "text": "- Mute and Pause stop recording even when a call file is busy.",
+      "text": "- Mute and Pause now work even when a call file is busy.",
       "number": 288,
       "type": "fix"
     },
@@ -41,6 +41,12 @@
       "fragment": "index-rows.md",
       "text": "- Your meeting index keeps earlier calls when its file is briefly unavailable.",
       "number": 287,
+      "type": "fix"
+    },
+    {
+      "fragment": "chat-permission-text.md",
+      "text": "- The permission text for chat with the meeting is clearer.",
+      "number": 355,
       "type": "fix"
     },
     {

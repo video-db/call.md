@@ -4,13 +4,14 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.2.1
 
-- Mute and Pause stop recording even when a call file is busy.
+- Mute and Pause now work even when a call file is busy.
 - Calls no longer stay in processing when another call's recording file is damaged.
 - Updates install even when a call is stuck in processing.
 - Late summaries and coach insights stay with the call they came from.
 - Transcripts no longer start with words from the middle of the call.
 - Clicks and clips in a paused call land on the right moment.
 - Your meeting index keeps earlier calls when its file is briefly unavailable.
+- The permission text for chat with the meeting is clearer.
 - Automatic recording now catches calls that start right after another ends.
 - Shared call pages stay complete when another program has a call's file open.
 - **Windows:** The first screen recording after an install or update no longer fails to start.

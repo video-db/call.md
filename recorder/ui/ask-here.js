@@ -149,8 +149,8 @@
     if (!current(request)) return hideConsent();
     const name = r.agent === 'codex' ? 'Codex' : 'Claude Code';
     const text = $('ask-here-consent-text');
-    const where = r.agent === 'codex' ? 'OpenAI under your Codex account' : 'Anthropic under your Claude account';
-    if (text) text.textContent = String(r.text || `${name} works in this call’s folder on your computer and is asked to read only its transcript and notes. What it reads goes to ${where}. It can’t change anything.`);
+    const where = r.agent === 'codex' ? 'OpenAI under your Codex account and settings.' : 'Anthropic under your Claude account. It can’t change anything.';
+    if (text) text.textContent = String(r.text || `${name} reads this call’s folder on your computer and is asked to read only its transcript and notes. What it reads goes to ${where}`);
     const ok = $('ask-here-consent-ok');
     if (ok) ok.textContent = `Answer with ${name}`;
     box.hidden = false;

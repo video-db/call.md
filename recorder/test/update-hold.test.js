@@ -23,9 +23,10 @@ const { withCapturePin, captureEnded } = require('../lib/capture');
 const { captureLeft, SCRIPT } = require('../lib/capture-left');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const store = require('../lib/store');
+const CallFiles = require('../lib/call-files');
 const Q = require('../lib/prompts');
 const CC = require('../lib/callcard');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, fakeSdk, FakeCaptureClient, holdLog, tick, until, useMeetingsDir } = require('./helpers');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 const MIN = 60_000;
@@ -359,6 +360,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
     deliveryTiming: SEND,
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   const noop = () => {};
   const updater = {
     ready: true, unpack: null,
@@ -891,11 +893,7 @@ test('Stop\'s last events are still in memory: Quit and Restart both wait until 
   await a.rec.startPromise;
   await tick(30);
   const { dir } = a.rec.m;
-  const real = fs.appendFileSync;
-  const held = t.mock.method(fs, 'appendFileSync', (file, ...rest) => {
-    if (String(file).endsWith('events.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
-    return real(file, ...rest);
-  });
+  const held = holdLog(t, () => dir);
   await a.rec.stop('user');
   FakeCaptureClient.instances.at(-1).fileReady();
   await tick(60);
@@ -1168,32 +1166,70 @@ test('the button follows: Restart when done during the call, Restart once ten mi
   assert.deepEqual(a.seen.shown, [false]);
 });
 
-test('a recording that is ready while its files are held: Restart waits for the last lines, for no longer than they do', async () => {
+/** A recorder with one finished call, whose log another program holds until release(). */
+function heldCall(t, more) {
   const rec = Object.create(Recorder.prototype);
-  Object.assign(rec, { busyWith: () => [], delivery: { holdsUpdate: () => false }, t: { outcomeWaitMs: 150 }, d: {}, log() {}, owe() {}, closed: false });
-  let held = true;
-  const origin = { file: 'info.json', read: () => ({}) };
-  const written = rec.whenFree('m', origin, 'event', () => { if (held) throw Object.assign(new Error('held'), { code: 'EBUSY' }); });
+  const id = '2026-01-01-1010-held', dir = path.join(useMeetingsDir(), id), file = path.join(dir, 'info.json');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(file, JSON.stringify({ meeting_id: id, title: 'Held', status: 'complete', started_at: '2026-01-01T10:10:00.000Z', capture_session_id: 'cap-held' }));
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '{"t":"ended"}\n');
+  Object.assign(rec, { busyWith: () => [], delivery: { holdsUpdate: () => false }, d: { dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-held-')) }, log() {}, closed: false }, more);
+  const held = holdLog(t, () => dir);
+  return {
+    rec, release: () => held.mock.restore(), // fails when nothing was refused
+    write: () => rec.followUp('event', id, store.readInfo(file), { event: { ts: Date.now(), t: 'exported' } }),
+    lines: () => store.readJsonLines(path.join(dir, 'events.jsonl')).map((e) => e.t),
+  };
+}
+
+test('a recording that is ready while its files are held: Restart waits for the last lines, for no longer than they do', async (t) => {
+  const { rec, write, release, lines } = heldCall(t, { t: { outcomeWaitMs: 1000 }, owe() {} });
+  const written = write();
   assert.deepEqual([rec.holdsUpdate('quit'), rec.holdsUpdate('restart')], [[], ['saving']]);
-  held = false;
+  release();
   await written;
   assert.deepEqual(rec.holdsUpdate('restart'), []);
+  assert.deepEqual(lines(), ['ended', 'exported']);
 });
 
-test('a last line that waits for its file is noted as owed until it is written, and stays noted when Quit ends the wait', async () => {
+test('a last line that waits for its file is noted as owed until it is written, and stays noted when Quit ends the wait', async (t) => {
   for (const quit of [false, true]) {
-    const rec = Object.create(Recorder.prototype);
     const owed = new Set();
-    Object.assign(rec, { busyWith: () => [], delivery: { holdsUpdate: () => false }, d: {}, log() {}, closed: false });
-    rec.owe = (id, what, origin, info, still = true) => { if (still) owed.add(what); else owed.delete(what); };
-    let held = true;
-    const origin = { file: 'info.json', read: () => ({}) };
-    const written = rec.whenFree('m', origin, 'event', () => { if (held) throw Object.assign(new Error('held'), { code: 'EBUSY' }); });
+    const { rec, write, release, lines } = heldCall(t, { owe: (id, what, origin, info, still = true) => { if (still) owed.add(what); else owed.delete(what); } });
+    const written = write();
     assert.deepEqual([[...owed], rec.holdsUpdate('restart')], [['event'], ['saving']], 'noted, and Restart waits');
-    if (quit) rec.closed = true; else held = false;
+    await tick(5); // the try under way is over, the next one waits
+    if (quit) rec.closed = true;
+    release();
     await written;
     assert.deepEqual([[...owed], rec.holdsUpdate('restart')], [quit ? ['event'] : [], []]);
+    assert.deepEqual(lines(), quit ? ['ended'] : ['ended', 'exported']);
   }
+});
+
+test('a call that this launch could not save holds both: the next one finishes it', () => {
+  const rec = Object.create(Recorder.prototype);
+  const left = ['a call'];
+  Object.assign(rec, { busyWith: () => [], delivery: { holdsUpdate: () => false }, callWrites: { stuckCalls: () => left } });
+  assert.deepEqual([rec.holdsUpdate('quit'), rec.holdsUpdate('restart')], [['unfinished'], ['unfinished']]);
+  left.pop();
+  assert.deepEqual([rec.holdsUpdate('quit'), rec.holdsUpdate('restart')], [[], []]);
+});
+
+test('a call whose files stay held until Call.md closes keeps the update for the next time, and the log says why', async (t) => {
+  const a = app(t);
+  await stuck(a);
+  const { step } = CallFiles, shutdown = a.rec.shutdown.bind(a.rec);
+  t.mock.method(CallFiles, 'step', (name, job) => { if (name === 'finish') throw Object.assign(new Error('held'), { code: 'EBUSY' }); return step(name, job); });
+  a.rec.shutdown = async () => {
+    a.rec.writes.run('finish', { id: '2026-01-01-1010-held' }).catch(() => {});
+    a.rec.shutdown = shutdown;
+    await shutdown({ deadline: performance.now() + 1510 }); // Quit's last seconds
+  };
+  a.ctx.restartForUpdate();
+  await a.exited();
+  assert.deepEqual([a.did(), said(a, 'waits for the next quit').map((l) => l.held_by)], [['reopen'], [['unfinished']]]);
+  assert.equal(a.updater.hasUpdate(), true);
 });
 
 test('Quit calls off a recording that waits for the last one to be saved', async (t) => {

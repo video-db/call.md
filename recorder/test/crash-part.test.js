@@ -17,7 +17,7 @@ const MIX = require('../lib/mix');
 const R = require('../lib/review');
 const store = require('../lib/store');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, beganEarlier, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const TIMING = {
   transcriptSettleMs: 5, finalLinesMs: 50, finalMinMs: 20, socketCloseMs: 50, wsConnectMs: 200, reconnectMs: [10, 20, 40], reconnectEveryMs: 50,
@@ -44,6 +44,7 @@ function setup(t, { dataDir: reuse, sending = {} } = {}) {
     timing: TIMING, deliveryTiming: { ...SEND, ...sending },
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   t.after(() => rec.shutdown());
   return { rec, dataDir };
 }
@@ -57,8 +58,7 @@ const eventsOf = (dir) => store.readJsonLines(path.join(dir, 'events.jsonl'));
 function longAgo(m, ms) {
   const file = path.join(m.dir, 'events.jsonl');
   fs.writeFileSync(file, eventsOf(m.dir).map((e) => `${JSON.stringify({ ...e, ts: e.ts - ms })}\n`).join(''));
-  m.startedAt -= ms;
-  m.info.started_at = new Date(m.startedAt).toISOString();
+  beganEarlier(m, ms);
 }
 
 /** A call that records, stops recording as `quiet` says, and loses its recorder. Both runs last long enough to count. */
@@ -237,6 +237,17 @@ test('Call.md was closed during the call: its log may lack an unmute, so the lon
   const m = await crashed(ctx, MUTED);
   const file = path.join(m.dir, 'events.jsonl');
   fs.writeFileSync(file, eventsOf(m.dir).map((e) => `${JSON.stringify(e.t === 'ended' ? { ...e, reason: 'interrupted' } : e)}\n`).join(''));
+  assert.equal(ctx.rec.fileSound(m.captureSessionId), null);
+  close();
+  await until(() => sent().length === 1, 3000, 'the token');
+  assert.deepEqual(sent(), [files()[1].recordingId]);
+});
+
+test('"ended" came from outside the log after a drive that failed: a window can be missing there, so the longest goes', async (t) => {
+  const ctx = setup(t);
+  const m = await crashed(ctx, MUTED);
+  const file = path.join(m.dir, 'events.jsonl');
+  fs.writeFileSync(file, eventsOf(m.dir).map((e) => `${JSON.stringify(e.t === 'ended' ? { ...e, kept: true } : e)}\n`).join(''));
   assert.equal(ctx.rec.fileSound(m.captureSessionId), null);
   close();
   await until(() => sent().length === 1, 3000, 'the token');

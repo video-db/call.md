@@ -1,0 +1,1 @@
+- After a crash, words after the last saved moment are left out

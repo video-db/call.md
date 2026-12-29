@@ -12,7 +12,7 @@ const credits = require('../lib/credits');
 const md = require('../lib/export-md');
 const store = require('../lib/store');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir } = require('./helpers');
+const { atLaunch, useMeetingsDir } = require('./helpers');
 
 const reply = { overview: [{ text: 'The team agreed on Friday.', source: 0 }] };
 const review = { headline: 'Good call.', summary: 'Clear and short.' };
@@ -41,6 +41,7 @@ function fixture(t, answer) {
     paths: { state: path.join(root, 'state.json'), meetings: root },
     delivery: { summary: () => null, finishing: () => false, startHeld: () => false, holdsUpdate: () => false },
   });
+  atLaunch(rec);
   const call = (id) => {
     const dir = path.join(root, id);
     fs.mkdirSync(dir);
@@ -185,7 +186,7 @@ test('the usage event says what wrote the summary, whether Claude or Codex could
 test('the event for a ready recording says how long the recording is', t => {
   const { rec } = fixture(t, () => reply);
   const events = [];
-  Object.assign(rec, { indexRecording() {}, whenFreeLater() {}, showRecording: () => null, addEvent() {} });
+  Object.assign(rec, { indexRecording() {}, followUp: () => true, showRecording: () => null });
   rec.d.track = (name, props) => events.push([name, props]);
   const info = { ended_at: new Date(Date.now() - 120_000).toISOString(), duration_sec: 754 };
   rec.announceRecording('2026-12-10-0900-one', { source: 'file' }, info, true);

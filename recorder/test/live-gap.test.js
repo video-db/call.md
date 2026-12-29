@@ -13,7 +13,7 @@ const { Recorder } = require('../lib/recorder');
 const T = require('../lib/transcript');
 const store = require('../lib/store');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const PAUSED = 'Live transcript paused, reconnecting…';
 const BACK = 'The live transcript is back.';
@@ -770,6 +770,7 @@ function ended(t, { events = missing(['them', 20, 50]), endedAgo = 1000, info: p
     log() {}, billingUrl: () => null, renderReview: () => null, rerenderReview() {},
     client: async () => ({ apiKey: 'k', videoWords: async (c, v) => { reads.push([c, v]); return words; }, generateText: async (c, prompt) => { prompts.push(prompt); return REPLY; } }),
   });
+  atLaunch(rec);
   return {
     rec, id, dir, reads, prompts,
     info: () => store.readJson(file),

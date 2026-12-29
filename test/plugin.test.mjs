@@ -117,7 +117,7 @@ test('hooks and monitors use the documented shapes', () => {
 });
 
 const SKILLS = ['call-md', 'upcoming', 'record', 'stop', 'pause', 'live', 'coach', 'live-agent', 'recap', 'share', 'clip'];
-const COMMANDS = ['status', 'start', 'stop', 'pause', 'resume', 'mute', 'unmute', 'extend', 'live', 'coach', 'review', 'settings', 'watch', 'watchers', 'unwatch', 'share', 'unshare', 'clip', 'meetings', 'show', 'upcoming', 'invite-note', 'follow', 'unfollow', 'signin', 'signout', 'doctor', 'ensure', 'path', 'help'];
+const COMMANDS = ['status', 'start', 'stop', 'pause', 'resume', 'mute', 'unmute', 'extend', 'live', 'coach', 'review', 'settings', 'watch', 'watchers', 'unwatch', 'share', 'unshare', 'clip', 'recap', 'meetings', 'show', 'upcoming', 'invite-note', 'follow', 'unfollow', 'signin', 'signout', 'doctor', 'ensure', 'path', 'help'];
 
 test('every skill from the spec exists, is provider-neutral and only calls real commands', () => {
   for (const name of SKILLS) {

@@ -20,6 +20,7 @@
  *     recorder.json   how the CLI reaches the running recorder (port, token)
  *     state.json      live status snapshot, readable without the recorder
  *     current.json    the meeting being recorded, or {} when idle
+ *     call-marks/     when a call was muted, paused and stopped, while its log still has to get that (lib/call-marks.js)
  *     upcoming.json   meetings from the calendar, written by the model
  *     settings.json   hotkeys, language, reminder lead time, coaching
  *     auth.enc        sign-in tokens, encrypted (lib/credentials.js): on macOS and Linux with Call.md's own key

@@ -4,10 +4,12 @@
 
 const { assertFixturePaths } = require('./temp.cjs');
 const T = require('../lib/transcript');
+const P = require('../lib/paths');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
+const assert = require('node:assert/strict');
 
 /**
  * No test ever writes to the real ~/Call.md: every test file that loads this
@@ -973,4 +975,82 @@ async function until(check, ms = 2000, what = 'the condition') {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };
+/**
+ * Refuses what is written into one call's events.jsonl, through the very file Call.md has opened for it. No other file
+ * is touched. dir: gives the call's folder once it is known. match: only these lines. cut: how much of the first
+ * refused write still gets in ('line': its first line). restore() fails when nothing was ever refused, so a hold that misses can't pass.
+ */
+function holdLog(t, dir, { code = 'EBUSY', match = /./, cut = 0 } = {}) {
+  const { openSync, closeSync, writeFileSync } = fs;
+  const opened = new Set();
+  let folder = null, refused = 0;
+  const ours = (file) => typeof file === 'string' && path.basename(file) === 'events.jsonl' && Boolean(folder ??= dir()) &&
+    fs.realpathSync.native(path.dirname(file)) === fs.realpathSync.native(folder);
+  const mocks = [
+    t.mock.method(fs, 'openSync', (file, ...rest) => {
+      const fd = openSync(file, ...rest);
+      if (ours(file)) opened.add(fd);
+      return fd;
+    }),
+    t.mock.method(fs, 'closeSync', (fd) => {
+      opened.delete(fd);
+      return closeSync(fd);
+    }),
+    t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
+      if (!opened.has(file) || !match.test(String(data))) return writeFileSync(file, data, ...rest);
+      if (cut && !refused) writeFileSync(file, String(data).slice(0, cut === 'line' ? String(data).indexOf('\n') + 1 : cut), ...rest);
+      refused++;
+      throw Object.assign(new Error('held'), { code, syscall: 'write' });
+    }),
+  ];
+  return {
+    mock: {
+      callCount: () => refused,
+      restore() {
+        for (const { mock } of mocks) mock.restore();
+        assert.ok(refused > 0, 'a write into the log was refused');
+      },
+    },
+  };
+}
+
+/**
+ * Only the disk operation that a test holds (thread-fakes.cjs) is called stuck, and soon. Any other one can take long on a
+ * busy computer. writes: a CallWrites with a short checkMs.
+ */
+function onlyHeld(writes, flags) {
+  Object.defineProperty(writes.timing, 'stuckChecks', { get: () => (Atomics.load(flags, 0) && !writes.second ? 8 : Infinity) });
+}
+
+/** What main.js does at launch, before anything is written: it finds out how calls are saved on the drive they are on. */
+function atLaunch(rec) {
+  // The steps run on the main thread here, and nothing is lost to a power cut: hundreds of waits for the drive would only make the tests slow.
+  fs.fsyncSync = () => {};
+  fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true });
+  require('../lib/drive').take(null); // no answer from before
+  rec.writes.tryDrive();
+}
+
+/** As if the call being recorded had begun ms earlier, in its record and in its files. */
+function beganEarlier(m, ms) {
+  m.startedAt -= ms;
+  m.info.started_at = new Date(m.startedAt).toISOString();
+  m.job.started = m.log.call.who.started = m.info.started_at;
+  const file = path.join(m.dir, 'info.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), started_at: m.info.started_at }));
+}
+
+/** A call an earlier version was recording. Nothing has written into it for long, so a launch may finish it. */
+function restedLong(dir) {
+  const at = new Date(Date.now() - 24 * 3600_000);
+  for (const name of ['events.jsonl', 'info.json']) fs.utimesSync(path.join(dir, name), at, at);
+}
+
+/** The process that recorded this call has ended without finishing it. In one test process its recording mark would still count. */
+function recorderDied(dir) {
+  const file = path.join(dir, '.callmd-recording'), claim = JSON.parse(fs.readFileSync(file, 'utf8')), owner = claim.owner.split('.');
+  owner[4] = 'e'.repeat(12); // another run of our own process number
+  fs.writeFileSync(file, JSON.stringify({ ...claim, owner: owner.join('.') }));
+}
+
+module.exports = { atLaunch, onlyHeld, beganEarlier, recorderDied, restedLong, holdLog, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir, DRIVES, onDrive };

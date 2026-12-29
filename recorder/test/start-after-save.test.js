@@ -20,7 +20,7 @@ const Q = require('../lib/prompts');
 const { Auth } = require('../lib/auth');
 const { header, sendingLine } = require('../lib/menus');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { atLaunch, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const FAST = {
   transcriptSettleMs: 5, finalLinesMs: 150, finalMinMs: 20, socketCloseMs: 100, wsConnectMs: 200, captureRestartMs: 10,
@@ -105,6 +105,7 @@ async function app(t, settings = {}, { finishWaitMs = SEND_FAST.finishWaitMs, fr
     timing: FAST, deliveryTiming: { ...SEND_FAST, finishWaitMs },
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   const awake = setInterval(noop, 1000); // the app's own timers don't keep a test process alive
   t.after(async () => {
     clearInterval(awake);

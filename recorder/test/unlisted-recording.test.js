@@ -16,9 +16,10 @@ const path = require('path');
 const { Recorder } = require('../lib/recorder');
 const { AudioCapture } = require('../lib/capture');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
 const P = require('../lib/paths');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
+const { recorderDied, atLaunch, fakeSdk, FakeCaptureClient, tick, until, useMeetingsDir } = require('./helpers');
 
 const TIMING = {
   transcriptSettleMs: 5, finalLinesMs: 150, finalMinMs: 20, socketCloseMs: 100, wsConnectMs: 200, reconnectMs: [10, 20, 40], reconnectEveryMs: 50,
@@ -51,6 +52,7 @@ function setup(t, { dataDir: reuse, listFails = false, keepCapture = false, plat
     timing: { ...TIMING, ...timing }, deliveryTiming: { ...SEND, ...sending },
   });
   clearInterval(rec.ticker);
+  atLaunch(rec);
   t.after(() => rec.shutdown());
   return { rec, dataDir, state, logs, flashes, account };
 }
@@ -81,6 +83,7 @@ function stuck(ctx, { exp = {}, info = {}, file = {}, noFile = false } = {}) {
     export: { status: 'pending', stage: 'exporting', since: at, tracks: [{ rtstream_id: 'rts-mic', side: 'me', created_at: 1, state: 'pending' }, { rtstream_id: 'rts-sys', side: 'them', created_at: 1, state: 'pending' }], ...exp },
     ...info,
   });
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '{"t":"ended"}\n');
   if (!noFile) FakeCaptureClient.files.push({ recordingId: 'live-old', sessionId: 'cap-old', stage: 'awaiting_token', durationSeconds: 10.2, partial: false, partialReason: null, ...file });
   return { id, dir };
 }
@@ -116,6 +119,23 @@ test('the list fails at the start and ever after, and the file is ready before S
   assert.deepEqual([info.export.source, info.export.video_id, info.capture_unsure], ['file', 'm-file-1', undefined]);
   assert.deepEqual([relays().length, exported(m.dir).length], [1, 1]);
   assert.deepEqual([ctx.state.exportCalls.length, ctx.state.renders.length, ctx.state.uploads.length], [0, 0, 0], 'nothing is made from the streams');
+});
+
+test('what the call learned about its file while info.json was held is saved by Stop', async (t) => {
+  const ctx = setup(t, { listFails: true });
+  const { m } = await record(ctx);
+  assert.equal(infoOf(m.dir).capture_unsure, true);
+  const save = Gate.replace;
+  const held = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+    if (path.basename(file) === 'info.json') throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    return save(c, file, ...rest);
+  });
+  ctx.rec.fileAnswer(m, true);
+  assert.ok(held.mock.callCount() > 0);
+  held.mock.restore();
+  assert.equal(infoOf(m.dir).capture_unsure, true, 'not saved yet');
+  await ctx.rec.stop('user');
+  assert.deepEqual([infoOf(m.dir).capture_local, infoOf(m.dir).capture_unsure], [true, undefined]);
 });
 
 test('an answer without a list, also after Stop, says nothing: the call keeps waiting for its file', async (t) => {
@@ -291,6 +311,7 @@ test('a call saved without knowing reads as a call with a file to every version,
     if (!listFails) continue;
     // Call.md ends here. The next launch finishes the call and waits for its file.
     FakeCaptureClient.listFails = false;
+    recorderDied(m.dir);
     const again = setup(t, { dataDir: ctx.dataDir, keepCapture: true });
     again.rec.resumeExportPolls();
     assert.equal(infoOf(m.dir).export.stage, 'delivering');
@@ -407,6 +428,36 @@ for (const where of ['in memory', 'on disk']) {
     });
   }
 }
+
+test('a saved answer goes only once the drive has the record that took it over', async (t) => {
+  const ctx = setup(t), { id, dir } = stuck(ctx), order = [], record = path.join(dir, 'info.json');
+  const { open } = fs.promises, { rmSync } = fs;
+  let broken = true;
+  t.mock.method(fs.promises, 'open', async (file, ...rest) => {
+    const handle = await open(file, ...rest), sync = handle.sync.bind(handle);
+    handle.sync = async () => {
+      if ([record, dir].includes(String(file))) order.push(path.basename(String(file)));
+      if (broken) throw Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'fsync' });
+      return sync();
+    };
+    return handle;
+  });
+  t.mock.method(fs, 'rmSync', (file, ...rest) => { if (path.dirname(String(file)).endsWith('media')) order.push('the answer goes'); return rmSync(file, ...rest); });
+  const saved = async () => {
+    const job = begun(ctx, id, dir), receipt = new MediaReceipt(ctx.rec, job.expected);
+    const next = { ...infoOf(dir).export, tracks: [{ rtstream_id: 'rts-mic', side: 'me', state: 'pending', job_url: JOB }] };
+    receipt.write(next);
+    order.length = 0;
+    await job.commit(next);
+    assert.equal(infoOf(dir).export.tracks[0].job_url, JOB);
+    return fs.existsSync(receipt.file);
+  };
+  assert.equal(await saved(), true, 'a drive that fails: both copies stay');
+  assert.deepEqual(order, ['info.json']);
+  broken = false;
+  assert.equal(await saved(), false);
+  assert.deepEqual(order, ['info.json', ...(process.platform === 'win32' ? [] : [path.basename(dir)]), 'the answer goes']);
+});
 
 test('a saved answer that cannot be read: the file is not taken, and the asking ends', async (t) => {
   const ctx = setup(t, { sending: { finishWaitMs: 100 } });
@@ -899,3 +950,46 @@ test('a failed call opened while its file is found gets one recording', async (t
   await tick(100);
   assert.deepEqual([infoOf(dir).export.video_id, infoOf(dir).export.source, exported(dir).length, ctx.state.renders.length], ['m-old', 'file', 1, 0]);
 });
+
+for (const [name, exp, take] of [
+  ['the file is taken up', {}, (rec) => rec.claimFile('cap-old')],
+  ['the recording is made from the streams', { status: 'failed', reason: 'timeout', stage: undefined, tracks: undefined }, (rec, id) => rec.retryStreams(id)],
+]) {
+  test(`another call takes the folder just before ${name}: nothing of it is written there`, async (t) => {
+    const ctx = setup(t);
+    const { id, dir } = stuck(ctx, { exp });
+    const other = `${JSON.stringify({ meeting_id: id, title: 'Another call', status: 'complete', started_at: '2026-01-01T10:10:00.000Z', capture_session_id: 'cap-of-another', export: { status: 'failed', reason: 'no_audio' } })}\n`;
+    const locked = Gate.withMutation;
+    let swapped = false;
+    t.mock.method(Gate, 'withMutation', (at, ...rest) => {
+      if (at === id && !swapped) {
+        swapped = true;
+        fs.renameSync(dir, path.join(ctx.dataDir, 'moved-away'));
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'info.json'), other);
+      }
+      return locked(at, ...rest);
+    });
+    assert.ok(!take(ctx.rec, id));
+    assert.ok(swapped);
+    assert.equal(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'), other);
+    assert.deepEqual(fs.readdirSync(dir), ['info.json']);
+  });
+
+  test(`info.json is held when ${name}: the call stays as it was, and the next try does it`, async (t) => {
+    const ctx = setup(t);
+    const { id, dir } = stuck(ctx, { exp });
+    const before = fs.readFileSync(path.join(dir, 'info.json'), 'utf8');
+    const save = Gate.replace;
+    const held = t.mock.method(Gate, 'replace', (c, file, ...rest) => {
+      if (path.basename(file) === 'info.json') throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return save(c, file, ...rest);
+    });
+    assert.ok(!take(ctx.rec, id));
+    assert.ok(held.mock.callCount() > 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'), before);
+    held.mock.restore();
+    assert.equal(take(ctx.rec, id), true);
+    assert.equal(infoOf(dir).export.status, 'pending');
+  });
+}

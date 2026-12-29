@@ -8,9 +8,12 @@ const path = require('node:path');
 const S = require('../lib/summary-ai');
 const md = require('../lib/export-md');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
+const drive = require('../lib/drive');
 const { sanitizePatch, DEFAULT_SETTINGS } = require('../lib/settings');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const { atLaunch, useMeetingsDir, DRIVES, onDrive } = require('./helpers');
+const isTemp = file => path.basename(String(file)).startsWith('.callmd-save-'); // the file beside the real one that gets the words first
 const sources = S.summarySources([
   { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
   { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
@@ -122,7 +125,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const dir = path.join(root, id);
   fs.mkdirSync(dir);
   const startedAt = Date.parse('2026-12-10T09:00:00Z');
-  const info = { title: 'Release', started_at: new Date(startedAt).toISOString(), ended_at: new Date(startedAt + 60000).toISOString(), duration_sec: 60, status: 'complete', collection_id: 'collection', export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' }, ...meeting };
+  const info = { meeting_id: id, capture_session_id: 'session-one', title: 'Release', started_at: new Date(startedAt).toISOString(), ended_at: new Date(startedAt + 60000).toISOString(), duration_sec: 60, status: 'complete', collection_id: 'collection', export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' }, ...meeting };
   store.writeJson(path.join(dir, 'info.json'), info);
   if (speech) for (const row of sources) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: startedAt + row.at * 1000, src: row.id ? 'them' : 'me', start: row.at, end: row.at + 5, text: row.quote });
   store.writeFileAtomic(path.join(dir, 'summary.md'), md.renderSummaryMarkdown({ title: info.title, startedAt, durationSec: 60 }));
@@ -131,6 +134,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { d: { dataDir: root, getSettings: () => settings, auth: { status: () => ({ signedIn: true }) } }, summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
   rec.paths = { state: path.join(root, 'state.json'), meetings: root };
+  atLaunch(rec);
   rec.delivery = { summary: () => null, finishing: () => false, startHeld: () => false, holdsUpdate: () => false };
   rec.pendingRecordings = new Map();
   rec.d.ui = { state() {} };
@@ -763,74 +767,65 @@ test('review pins the call before the export wait, including the timeout repair 
   assert.deepEqual(snapshot(dir), before);
 });
 
-for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.md']) {
-  test('a swap just before exclusive open leaves no private bytes in ' + output + ' or its temp', async t => {
+for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.md']) for (const numbers of [true, false]) {
+  test('a swap just before exclusive open leaves no private bytes in ' + output + ' or its temp' + (numbers ? '' : ', on a drive without file numbers'), async t => {
     const { rec, id, dir } = fixture(t, { meeting: { capture_session_id: 'first' } });
-    const open = fs.openSync, write = fs.writeFileSync, close = fs.closeSync;
-    const effects = [];
-    let fd, temp, closed = false;
+    const root = path.dirname(dir), effects = [];
+    if (!numbers) onDrive(t, DRIVES[0]);
+    await drive.ask(fs.realpathSync.native(root));
+    assert.equal(drive.verdict(fs.realpathSync.native(root)).steady, numbers);
     // Select the exact write, including the second JSON write after generation.
-    let target = false;
-    const atomic = output.endsWith('.json') ? 'writeJson' : 'writeFileAtomic';
-    const save = store[atomic];
-    t.mock.method(store, atomic, (file, data, ...args) => {
-      if (file === path.join(dir, output) && data.status !== 'pending') target = true;
-      return save(file, data, ...args);
+    let target = false, second, fd;
+    const save = Gate.replace, open = fs.openSync, write = fs.writeFileSync, close = fs.closeSync;
+    t.mock.method(Gate, 'replace', (c, file, data, ...args) => {
+      if (path.basename(file) === output && !String(data).includes('"status": "pending"')) target = true;
+      return save(c, file, data, ...args);
     });
     t.mock.method(fs, 'openSync', (file, flags, ...args) => {
-      if (!target || flags !== 'wx' || temp) return open(file, flags, ...args);
-      temp = file;
+      if (!target || second || flags !== 'wx' || !isTemp(file)) return open(file, flags, ...args);
       replaceCall(dir, { capture_session_id: 'second' });
-      fd = open(file, flags, ...args);
-      return fd;
+      second = snapshot(dir);
+      return fd = open(file, flags, ...args);
     });
+    // Bytes that are written and removed again count too.
     t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-      // Exercise the former pathname write too, before it can put bytes in the replacement.
-      if (target && !temp && typeof file === 'string' && file.startsWith(path.join(dir, output) + '.') && file.endsWith('.tmp')) {
-        temp = file;
-        replaceCall(dir, { capture_session_id: 'second' });
-        const result = write(file, ...args);
-        if (fs.statSync(file).size) effects.push('private write');
-        return result;
-      }
-      if (file === fd && !closed) effects.push('private write');
+      if (fd !== undefined && file === fd) effects.push('private write');
       return write(file, ...args);
     });
-    t.mock.method(fs, 'closeSync', file => {
-      if (file === fd) closed = true;
-      return close(file);
-    });
+    t.mock.method(fs, 'closeSync', file => { if (file === fd) fd = undefined; return close(file); });
     rec.pages = { update: () => effects.push('page') };
     if (output.startsWith('summary')) await rec.summarizeMeeting(id);
     else await rec.coachReview(id);
-    assert.ok(temp);
+    assert.ok(second, 'the write was reached');
+    assert.equal(fd, undefined, 'its file was closed');
     assert.deepEqual(effects, []);
-    assert.ok(closed);
-    assert.equal(fs.statSync(temp).size, 0);
-    assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(temp), 'info.json'].sort());
+    assert.deepEqual(Object.keys(second), ['info.json']);
+    assert.deepEqual(snapshot(dir), second);
+    assert.deepEqual(fs.readdirSync(root, { recursive: true }).filter(isTemp), []);
   });
 }
 
-test('a substituted temp is never published or removed, and a fresh one is written instead', async t => {
+test('a substituted temp is never published, and a fresh one is written instead', async t => {
   const { rec, id, dir } = fixture(t);
   const open = fs.openSync, close = fs.closeSync;
   let fd, temp, swapped = false;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
     const handle = open(file, flags, ...args);
-    if (flags === 'wx' && !temp) { temp = file; fd = handle; }
+    if (flags === 'wx' && !temp && isTemp(file)) { temp = file; fd = handle; }
     return handle;
   });
   t.mock.method(fs, 'closeSync', file => {
     close(file);
     if (file !== fd || swapped) return;
     swapped = true;
-    fs.renameSync(temp, temp + '-first');
-    fs.writeFileSync(temp, 'other');
+    fs.renameSync(temp, path.join(rec.d.dataDir, 'first'));
+    fs.writeFileSync(temp, 'substituted');
   });
   assert.equal((await rec.summarizeMeeting(id)).status, 'ready');
   assert.ok(swapped);
-  assert.equal(fs.readFileSync(temp, 'utf8'), 'other');
   assert.equal(store.readJson(path.join(dir, 'summary.json')).status, 'ready');
+  assert.match(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8'), /release/i);
+  for (const [name, text] of Object.entries(snapshot(dir))) assert.doesNotMatch(String(text), /substituted/, name);
 });
 
 test('a replacement can start its own summary while the old summary and waiting coach settle', async t => {
@@ -958,9 +953,9 @@ test('a temp whose name never identifies its open handle receives no private byt
   let checks = 0, writes = 0;
   t.mock.method(fs, 'lstatSync', (file, options) => {
     const result = stat(file, options);
-    if (options?.bigint && path.basename(file).startsWith('.callmd-')) {
+    if (options?.bigint && isTemp(file)) {
       checks++;
-      result.size += 1n;
+      result.ino += 1n;
     }
     return result;
   });
@@ -984,11 +979,10 @@ for (const [kind, phase] of [['summary', 'pending'], ['coach', 'pending'], ['sum
     } });
     rec.renderReview = () => {};
     const file = path.join(dir, kind + '.json');
-    const write = store.writeJson, read = store.readInfo;
-    t.mock.method(store, 'writeJson', (dest, data, ...args) => {
-      const result = write(dest, data, ...args);
-      if (phase === 'pending' && dest === file && data.status === 'pending') remaining = 1;
-      return result;
+    const save = Gate.replace, read = store.readInfo;
+    t.mock.method(Gate, 'replace', (c, dest, data, ...args) => {
+      save(c, dest, data, ...args);
+      if (phase === 'pending' && path.basename(dest) === kind + '.json' && data.includes('"status": "pending"')) remaining = 1;
     });
     t.mock.method(store, 'readInfo', dest => {
       if (remaining && dest === path.join(dir, 'info.json') && --remaining === 0) {
@@ -1062,7 +1056,7 @@ for (const kind of ['summary', 'coach']) {
   });
 }
 
-test('a rename refused for a moment does not lose the coach pending mark or leave a temp', t => {
+test('a rename refused for a moment does not lose the coach pending mark or leave a temp', async t => {
   const { rec, id, dir } = fixture(t);
   const { pinWriting } = require('../lib/writing-origin');
   const rename = fs.renameSync;
@@ -1074,7 +1068,7 @@ test('a rename refused for a moment does not lose the coach pending mark or leav
     }
     return rename(from, to);
   });
-  assert.equal(rec.markCoachPending(pinWriting(rec, id)), true);
+  assert.equal(await rec.markCoachPending(pinWriting(rec, id)), true);
   assert.equal(refused, 2);
   assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'pending');
   assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
@@ -1204,6 +1198,7 @@ for (const kind of ['summary', 'coach']) {
     const { rec, id, dir } = fixture(t, { generate: async () => kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' } });
     rec.renderReview = () => {};
     numberByFirstBlock(t);
+    atLaunch(rec);
     await (kind === 'summary' ? rec.summarizeMeeting(id) : rec.coachReview(id));
     assert.equal(store.readJson(path.join(dir, kind + '.json'))?.status, 'ready');
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);

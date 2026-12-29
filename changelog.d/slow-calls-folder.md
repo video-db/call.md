@@ -1,0 +1,1 @@
+- Mute, Pause and Stop respond at once, even with a slow calls folder

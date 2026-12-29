@@ -7,8 +7,10 @@ const os = require('node:os');
 const path = require('node:path');
 const T = require('../lib/transcript');
 const store = require('../lib/store');
+const Gate = require('../lib/meeting-guard');
+const { CallWrites } = require('../lib/call-writes');
 const { Recorder } = require('../lib/recorder');
-const { useMeetingsDir } = require('./helpers');
+const { atLaunch, useMeetingsDir } = require('./helpers');
 const { CAPTURE_DOWN_NOTICE, CAPTURE_UP_NOTICE } = require('../lib/mix');
 
 const START = Date.parse('2026-12-20T19:00:00Z');
@@ -158,6 +160,7 @@ function fixture(t, { eventsList, label = { video_id: 'm-1', indexed: true, name
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { headFills: new Map(), d: { dataDir: root, getSettings: () => ({}) }, closed: false, quitting: false, m: null, balanceAccount: 0, pages: { owner: () => 'owner-1' }, log() {}, renderReview: () => { rec.rendered = (rec.rendered || 0) + 1; return null; },
     client: async () => ({ apiKey: 'k', videoWords: async (c, v, guard) => { asked.push([c, v]); return vdbWords(guard, rec); } }) });
+  atLaunch(rec);
   return { rec, id, dir, asked, info: () => store.readJson(path.join(dir, 'info.json')), events: () => store.readJsonLines(path.join(dir, 'events.jsonl')) };
 }
 
@@ -245,13 +248,19 @@ test('two fills of one call at once read once and add the lines once', async (t)
 
 test('a failed transcript.md write is finished at the next try without adding the lines again', async (t) => {
   const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
-  const write = store.writeFileAtomic;
-  store.writeFileAtomic = () => { throw new Error('disk'); };
+  const save = Gate.replace;
+  let refused = 0;
+  Gate.replace = (c, file, ...rest) => {
+    if (path.basename(file) !== 'transcript.md') return save(c, file, ...rest);
+    refused += 1;
+    throw new Error('disk');
+  };
   try {
     assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
   } finally {
-    store.writeFileAtomic = write;
+    Gate.replace = save;
   }
+  assert.ok(refused > 0, 'the write was reached');
   assert.equal(ctx.info().transcript_head, undefined, 'not marked done');
   assert.equal(ctx.events().filter((e) => e.filled).length, 1);
   assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), 1);
@@ -378,13 +387,23 @@ test('a file whose last line was cut short is not added to, and nothing is marke
 
 test('a call is marked done only when every filled line is read back from the file', async (t) => {
   const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
-  const append = store.appendJsonLine;
-  store.appendJsonLine = () => {}; // the write goes nowhere
-  try {
-    assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
-  } finally {
-    store.appendJsonLine = append;
-  }
+  ctx.rec.callWrites = new CallWrites({ dataDir: ctx.rec.d.dataDir, inline: true, timing: { waitMs: 100 } });
+  const { openSync, writeFileSync } = fs;
+  let log = null;
+  let dropped = 0;
+  const opened = t.mock.method(fs, 'openSync', (file, flags, ...rest) => {
+    const fd = openSync(file, flags, ...rest);
+    log = path.basename(String(file)) === 'events.jsonl' && typeof flags === 'number' ? fd : null;
+    return fd;
+  });
+  const written = t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (file !== log) return writeFileSync(file, ...rest);
+    dropped += 1; // the write goes nowhere
+  });
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  opened.mock.restore();
+  written.mock.restore();
+  assert.ok(dropped > 0, 'a line was dropped');
   assert.equal(ctx.info().transcript_head, undefined, 'one line recorded, none saved: not marked');
   assert.equal(ctx.events().filter((e) => e.filled).length, 0);
   // The next try finds the lines missing and saves them.

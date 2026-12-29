@@ -165,7 +165,8 @@ test('every tool runs one real command with options the CLI accepts, and every c
     }
   }
   // help and path are for people at a shell; follow and unfollow steer the live feed, which only reaches hosts that run monitors.
-  const leftOut = ['help', 'path', 'follow', 'unfollow'];
+  // recap takes a file in the call's folder, which the recap skill writes: a connected assistant has no such file.
+  const leftOut = ['help', 'path', 'follow', 'unfollow', 'recap'];
   assert.deepEqual([...covered, ...leftOut].sort(), Object.keys(SPEC).sort());
   // A key never travels through a tool: sign-in opens the browser, and Settings has no key field.
   assert.deepEqual(tool('sign_in').argv({}, {}), ['signin']);

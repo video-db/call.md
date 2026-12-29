@@ -376,6 +376,9 @@ try {
   s = await status();
   check('UI-S10', 'a key handed to the control server (testing only): a bad one is refused in plain words, a good one signs in and Settings shows the account', refusedKey.ok === false && /didn't work/.test(refusedKey.message || '') && goodKey.ok === true && s.signed_in === true && Boolean(shownIn), JSON.stringify({ refused: refusedKey.message, account: await text(st, '#account') }));
   const logText = fs.readFileSync(path.join(data, 'logs', 'recorder.log'), 'utf8');
+  // The real main process and the real call thread: in both, a write into a call must name its writer.
+  const written = logText.split('\n').find((line) => line.includes('calls are written')) || '';
+  check('UI-S10c', 'in this run a write into a call that does not name its writer is refused, in the app and in the thread that writes the calls', /"main":"throw"/.test(written) && /"thread":"throw"/.test(written), written);
   // Every file in the data folder, not only the log: the key is never kept as plain text.
   const plainIn = [];
   const scan = (dir) => {

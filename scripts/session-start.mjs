@@ -39,13 +39,13 @@ async function main() {
   const writable = checkDataDir(dataDir);
   if (!writable.ok) {
     // Tell the user and the model; nothing else can work without the data folder.
-    const additionalContext = `Call.md, the meeting recorder by VideoDB, is installed (plugin \`call-md\`), but it cannot write its data folder ${dataDir} (${writable.code || 'error'}). Recording and the CLI need it. The user has been told; if they ask, help them give their account ownership of that folder again (it is often left owned by root after running Claude Code with sudo).`;
+    const additionalContext = `Call.md, the meeting workflow by VideoDB, is installed (plugin \`call-md\`), but it cannot write its data folder ${dataDir} (${writable.code || 'error'}). Recording and the CLI need it. The user has been told; if they ask, help them give their account ownership of that folder again (it is often left owned by root after running Claude Code with sudo).`;
     process.stdout.write(JSON.stringify({ systemMessage: writable.message, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }));
     return;
   }
   const L = paths.layout(dataDir);
   const cli = `node "${path.join(PLUGIN_ROOT, 'scripts', 'callmd.mjs')}"`;
-  const lines = ['Call.md, the meeting recorder by VideoDB, is installed (plugin `call-md`).'];
+  const lines = ['Call.md, the meeting workflow by VideoDB, is installed (plugin `call-md`).'];
 
   // The recorder: install, start or update it in the background, never waiting (see sessionCheck).
   // notice is the one line the user sees: the first install, a failed install, a Node.js too old,

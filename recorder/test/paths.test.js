@@ -215,3 +215,24 @@ test('a linked data file cannot redirect shared reads, writes or appends', (t) =
   assert.throws(() => store.appendJsonLine(file, {}), /os.tmpdir/);
   assert.equal(fs.readFileSync(target, 'utf8'), '{"outside":true}\n');
 });
+
+test('the assistants\' working folders are made in the temporary folder, and on Linux in a private one in the data folder', () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-work-'));
+  try {
+    for (const platform of ['darwin', 'win32']) assert.equal(P.workFolder(data, platform), os.tmpdir());
+    assert.deepEqual(fs.readdirSync(data), []);
+    const dir = P.workFolder(data, 'linux');
+    assert.equal(dir, path.join(data, 'work'));
+    assert.equal(P.workFolder(data, 'linux'), dir, 'there already');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    fs.rmSync(dir, { recursive: true });
+    fs.writeFileSync(dir, '');
+    assert.throws(() => P.workFolder(data, 'linux'), 'no other folder instead');
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true });
+  }
+  const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  assert.equal(read('main.js').match(/mkdtempSync\(P\.userPath\(path\.join\(P\.workFolder\(DATA\), /g).length, 2, 'answers, Codex summaries and the meetings job');
+  assert.doesNotMatch(read('main.js'), /mkdtempSync\([^\n]*os\.tmpdir/);
+  assert.match(read('lib/recorder.js'), /claudeDirect\.complete\(\{[^\n]*tmp: P\.workFolder\(dataDir\)/, "Claude Code's summaries");
+});

@@ -42,6 +42,16 @@ function useStdin(stream, proc = process, global = globalThis) {
   return 'stand-in';
 }
 
+/**
+ * Adds start arguments to `codex app-server` (lib/acp.js READ_ONLY_ARGS, in CALL_MD_CODEX_ARGS): the adapter has no
+ * setting for them. It starts Codex with child_process.spawn on every system, imported or required, so both see this.
+ */
+function startCodexWith(args, codex, childProcess = require('child_process')) {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = (file, given, ...rest) => spawn(file, file === codex && Array.isArray(given) && given[0] === 'app-server' ? [...args, ...given] : given, ...rest);
+  require('module').syncBuiltinESMExports();
+}
+
 try {
   const path = require('path');
   const { PassThrough } = require('stream');
@@ -64,6 +74,9 @@ try {
   });
 
   stage = 'load';
+  const startArgs = process.env.CALL_MD_CODEX_ARGS;
+  delete process.env.CALL_MD_CODEX_ARGS;
+  if (startArgs) startCodexWith(JSON.parse(startArgs), process.env.CODEX_PATH);
   import(pathToFileURL(adapter).href).then(
     () => {
       stage = 'running';

@@ -78,9 +78,9 @@ const AI_TIP_TIMEOUT_MS = 30_000; // a tip that takes longer is no longer timely
 const AI_TIP_BACKOFF_MS = 300_000; // after a failed call, wait five minutes
 const AI_REVIEW_TIMEOUT_MS = 180_000;
 /** The summary from the person's Claude Code (lib/claude-direct.js): { ok, text } or { ok: false, reason }. */
-function claudeText(prompt, log, canSend) {
+function claudeText(prompt, log, canSend, dataDir) {
   const agent = claudeDirect.agentFor();
-  return claudeDirect.complete({ agent, prompt, log, canSend, kill: (c) => require('./meetings-job').killTree(c) });
+  return claudeDirect.complete({ agent, prompt, log, canSend, tmp: P.workFolder(dataDir), kill: (c) => require('./meetings-job').killTree(c) });
 }
 const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer than this was interrupted
 const HEAD_FILL_WAIT_MS = 60 * 1000; // a resumed summary waits this long, at most, for the call's first seconds to be filled in
@@ -7339,7 +7339,7 @@ class Recorder {
           try {
             const log = (level, msg, fields) => this.log(level, msg, { meetingId, ...fields });
             const write = chosen === 'claude' ? this.d.claudeText || claudeText : this.d.codexText;
-            const r = write && canSend() ? await write(promptText, log, canSend) : { ok: false, reason: 'not found' };
+            const r = write && canSend() ? await write(promptText, log, canSend, this.d.dataDir) : { ok: false, reason: 'not found' };
             if (r?.ok === true) {
               summary = SUMMARY.parseSummary(r.text, sources);
               reason = 'unreadable';

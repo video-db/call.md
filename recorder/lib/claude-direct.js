@@ -6,7 +6,7 @@
  * unmodified binary themselves; Call.md never touches a credential, offers no Claude login, and doesn't pay for or
  * relay the usage). No ACP adapter and no Agent SDK.
  *
- * An answer about a call: `claude -p` in the call's folder, its tools limited to reading (Read, Grep, Glob), every
+ * An answer about a call: `claude -p` in an empty folder, the call's named in the question, its tools limited to reading (Read, Grep, Glob), every
  * tool that could change or send anything disallowed, the person's own MCP servers off (--strict-mcp-config), no
  * session saved, streamed (stream-json with partial messages). The same rules as Codex's answers (lib/acp.js): what
  * Claude says before it uses a tool is progress, not the answer; separate messages are paragraphs; an error is never
@@ -59,6 +59,7 @@ function answerArgs(prompt) {
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
     '--allowedTools', ...READ_TOOLS,
     '--disallowedTools', ...NO_TOOLS,
+    '--setting-sources', 'user', // nothing from the folders above its own (Claude Code 1.0.122 and later)
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--no-session-persistence',
   ];
@@ -108,7 +109,7 @@ function cleanError(text) {
 
 let running = false; // one answer at a time
 /**
- * Asks the person's Claude one question about a folder, read only. agent: { id: 'claude', name, file } (the
+ * Asks the person's Claude one question, read only; folder: the empty one it starts in. agent: { id: 'claude', name, file } (the
  * `claude` program). Resolves { ok: true, stopReason, text } or { ok: false, reason: 'not found' | 'busy' | 'recording' |
  * 'signed out' | 'limit' | 'offline' | 'timeout' | 'cancelled' | 'failed' }. A stop or the time limit ends Claude and
  * what it started at once (kill: lib/meetings-job.js killTree in the app).

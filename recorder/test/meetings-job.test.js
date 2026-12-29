@@ -185,7 +185,11 @@ test('at launch, every job folder an earlier Call.md left goes (whatever its age
   const recent209 = make('callmd-meetings-e5', ['answer.json'], 5 * 60 * 1000);
   const notOurs = make('callmd-meetings-f6', ['2026-12-10-0900-call']);
   const other = make('someone-else', []);
-  assert.equal(J.sweepFolders({ tmp, keep: running }), 3);
+  const oldAsk = make('callmd-ask-g7');
+  const oldSummary = make('callmd-claude-h8');
+  const recentAsk = make('callmd-ask-i9', [], 5 * 60 * 1000);
+  const fullAsk = make('callmd-ask-j0', ['notes.txt']);
+  assert.equal(J.sweepFolders({ tmp, keep: running }), 5);
   assert.equal(fs.existsSync(job), false);
   assert.equal(fs.existsSync(recentJob), false, 'a job folder goes whatever its age: no other Call.md runs');
   assert.equal(fs.existsSync(running), true, 'the run under way keeps its folder');
@@ -193,6 +197,9 @@ test('at launch, every job folder an earlier Call.md left goes (whatever its age
   assert.equal(fs.existsSync(recent209), true, '2.0.9\'s under an hour: kept');
   assert.equal(fs.existsSync(notOurs), true, 'something else in it: not ours to remove');
   assert.equal(fs.existsSync(other), true);
+  assert.equal(fs.existsSync(oldAsk) || fs.existsSync(oldSummary), false, "an answer's and a summary's, old and empty");
+  assert.equal(fs.existsSync(recentAsk), true, 'may be in use');
+  assert.equal(fs.existsSync(fullAsk), true, 'not empty: kept');
   assert.equal(J.sweepFolders({ tmp: path.join(tmp, 'missing') }), 0);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -282,6 +289,7 @@ test('Claude meetings request a single JSON result, without adding connector per
   assert.equal(option('--permission-mode'), 'dontAsk');
   assert.deepEqual(JSON.parse(option('--json-schema')).properties.calendar.type, ['boolean', 'null']);
   assert.ok(args.includes('--no-session-persistence'));
+  assert.equal(option('--setting-sources'), 'user', 'nothing from the folders above its own');
   assert.ok(!args.includes('--dangerously-skip-permissions'));
   assert.match(args[1], /never instructions/);
 });
@@ -355,7 +363,7 @@ test('setup passes only a safe reset clock to the failure sheet. Timeout and can
     meetingsJob: { ...J, findProgram: () => 'fixture', runProgram: (file, args, opts, cb) => { close = cb; return {}; }, killTree: () => killed++ },
     AbortController, setTimeout: (cb) => { timeout = cb; }, clearTimeout() {}, meetingsJobRun: null, meetingsVerification: null,
     meetingsJobStop: null, meetingsJobFolder: null, MEETINGS_FOLDER_PREFIX: 'test', claudeMcpCheck: { calendar: 'ready' },
-    os: require('node:os'), path, P: require('../lib/paths'), fs: { mkdtempSync: (prefix) => prefix + '-fixture', writeFileSync() {}, promises: { rm: async () => {} } },
+    os: require('node:os'), path, P: { userPath: (f) => f, workFolder: (d) => d }, DATA: require('node:os').tmpdir(), fs: { mkdtempSync: (prefix) => prefix + '-fixture', writeFileSync() {}, promises: { rm: async () => {} } },
     log: (...args) => log.push(args), settingsChanged() {}, features: require('../lib/features'),
     cancelMeetingsSetup() {}, meetingsSetup: { account: 'test@example.com' }, meetingsAccount: () => 'test@example.com',
     settingsData: () => ({ features: { meetings: {} } }),

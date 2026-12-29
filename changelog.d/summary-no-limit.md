@@ -1,1 +1,1 @@
-- Summaries and coach reviews no longer stop short at a length limit.
+- Summaries and coach reviews no longer fail because of Call.md's own length limit.

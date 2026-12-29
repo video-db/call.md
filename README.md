@@ -57,7 +57,7 @@ The standalone app updates itself from 2.0.5 onwards. If you have an earlier ver
 ## Quick start
 
 1. Download and install Call.md (above).
-2. Click **Sign in with VideoDB** on the card above the controls, and sign in or sign up with Google, GitHub or email. Your browser opens the Call.md welcome page on VideoDB. A new account comes with free credits.
+2. Click **Sign in with VideoDB** on the card above the controls, and sign in or sign up with Google, GitHub or email. Your browser opens the Call.md welcome page on VideoDB. VideoDB is free to start, no credit card needed.
 3. Allow microphone access. On a Mac, allow Screen & System Audio Recording to capture the other side and your screen, then click **Reopen Call.md**. macOS may ask again after this update.
 4. Choose Claude or ChatGPT as your default AI app, or skip this step.
 5. In your next call, click the round button. Let the other people on the call know you are recording.

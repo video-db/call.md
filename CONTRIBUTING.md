@@ -13,7 +13,7 @@ npm ci
 npm start
 ```
 
-`npm start` opens a development copy of the app, with its own data folder in `recorder/.dev-data`. Sign in with a VideoDB account to record; a new account comes with free credits.
+`npm start` opens a development copy of the app, with its own data folder in `recorder/.dev-data`. Sign in with a VideoDB account to record. VideoDB is free to start, no credit card needed.
 
 ## Development
 

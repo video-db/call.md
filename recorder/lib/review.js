@@ -35,6 +35,7 @@ const ProgressDisplay = require('./progress-display');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const MIX = require('./mix');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
+const { fileClock } = require('./play-time');
 const { SERVERS } = require('./release');
 const { safeUrl, playerHosts, playerLink, pageStream } = require('./player');
 const { appPath } = require('./assistants');
@@ -501,6 +502,9 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
       if (missing) recording.missingSound = missing;
     }
   }
+  // The shown times leave pauses out, and the file keeps them: the player needs its own time for a moment (play-time.js).
+  const clock = recording.status === 'ready' ? fileClock({ info, events }) : null;
+  if (clock) recording.clock = { ...clock, skips: notCaptured.map((p) => ({ at: rec(p.from), sec: p.to - p.from })) };
   // The link opens a video of the window only in VideoDB's own export; Call.md's mixed recording (mix.js) is the audio over a card, so it is Listen.
   const video = windowRecorded && !(exp && exp.source === 'mix');
 

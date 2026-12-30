@@ -28,17 +28,21 @@ if (args[args.indexOf('--output-format') + 1] === 'json') {
   return;
 }
 // Reads each of FAKE_CLAUDE_READ (JSON paths) as the real one does with these arguments (tried with 2.1.358): Read has
-// to be among its tools, and with --restricted a file has to be in the folder it runs in, links followed.
+// to be among its tools, and with --restricted a file has to be in its working folder or the one added for reading, links followed.
 if (mode === 'read') {
   const fs = require('fs');
   const path = require('path');
   const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
   const tools = after('--tools') === null ? ['Read', 'Bash'] : after('--tools').split(',');
   const here = fs.realpathSync(process.cwd());
+  const roots = [here];
+  if (after('--add-dir')) roots.push(fs.realpathSync(after('--add-dir')));
   const words = JSON.parse(process.env.FAKE_CLAUDE_READ).map((file) => {
     const real = fs.realpathSync(path.resolve(here, file));
-    const rel = path.relative(here, real);
-    const inside = rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    const inside = roots.some((root) => {
+      const rel = path.relative(root, real);
+      return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    });
     return tools.includes('Bash') || (tools.includes('Read') && (inside || !args.includes('--restricted'))) ? fs.readFileSync(real, 'utf8').trim() : 'refused';
   });
   out({ type: 'stream_event', event: { type: 'message_start' } });

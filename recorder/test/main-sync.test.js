@@ -87,7 +87,7 @@ function harness({ saves = true, configured = false, agent = 'claude', sync = {}
     },
     L: { upcoming: 'upcoming.json' },
     fs: { mkdtempSync: () => path.join(dir, 'run'), writeFileSync() {}, readFileSync: () => fake.codexAnswer, promises: { rm: async () => {} } },
-    os: { tmpdir: () => dir }, path, P: require('../lib/paths'), MEETINGS_FOLDER_PREFIX: 'callmd-meetings-', meetingsJobFolder: null,
+    os: { tmpdir: () => dir }, path, P: require('../lib/paths'), DATA: dir, MEETINGS_FOLDER_PREFIX: 'callmd-meetings-', meetingsJobFolder: null,
     get recorder() { return fake.recording ? { m: {} } : { m: null, status: 'idle' }; },
     meetingsJobRun: null, meetingsSetup: null, meetingsJobSince: Date.now() - 2 * 3600e3,
     // verifyMeetings' own checks: the sign-in and the connector (held when the test says).
@@ -149,6 +149,30 @@ function deferred() {
   const promise = new Promise((r) => { resolve = r; });
   return { promise, resolve };
 }
+
+test('calendar commands start in an empty folder apart from their input and output', async () => {
+  for (const agent of ['claude', 'codex']) {
+    const h = harness({ configured: true, agent });
+    const { context } = h;
+    context.fs.mkdtempSync = (prefix) => fs.mkdtempSync(path.join(context.DATA, path.basename(prefix)));
+    context.fs.writeFileSync = fs.writeFileSync;
+    const run = context.meetingsJob.runProgram;
+    let start;
+    context.meetingsJob.runProgram = (cmd, args, opts, done) => {
+      start = { cwd: opts.cwd, files: fs.readdirSync(opts.cwd), args };
+      return run(cmd, args, opts, done);
+    };
+    const job = context.runMeetingsJob(agent);
+    await h.reply({ structured_output: calendar });
+    await job;
+    assert.deepEqual(start.files, []);
+    if (agent === 'codex') {
+      const after = (arg) => start.args[start.args.indexOf(arg) + 1];
+      assert.equal(after('-C'), start.cwd);
+      for (const arg of ['--output-schema', '-o']) assert.notEqual(path.dirname(after(arg)), start.cwd);
+    }
+  }
+});
 
 test('fail closed: a reservation or an attempt that cannot be saved starts no read', async () => {
   const h = harness({ saves: false });

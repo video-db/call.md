@@ -203,7 +203,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     // First use, every Claude flag off: main asks for Codex's consent first. Not now sends nothing; Answer with Codex
     // agrees once, and the question goes through.
     const asks = () => p.evaluate(() => window.qa.asked.filter((m) => m.type === 'ask-here' || m.type === 'answer-here-consent').map((m) => m.type));
-    const CONSENT = 'Codex works in this call’s folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can’t change anything.';
+    const CONSENT = 'Codex reads this call’s folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can’t change anything.';
     await p.evaluate((text) => { window.qa.askReply = { ok: false, needsConsent: true, agent: 'codex', text }; }, CONSENT);
     await p.locator('#ask-input').fill('Who owns the deck?');
     await p.locator('#ask-input').press('Enter');

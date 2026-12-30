@@ -82,8 +82,8 @@ test('VideoDB set up in the person\'s Claude, from `claude mcp list` (no model c
   assert.deepEqual(C.fromList('evil: https://mcp.videodb.io.example.com/mcp - ✔ Connected\nNo MCP servers configured.'), { account: false, code: false, accountHealth: null, codeHealth: null, calendar: null });
   // Through `claude mcp list`, in the home folder (no project's .mcp.json), never a model call.
   let asked = null;
-  const r = await C.check('claude', { run: (file, args, opts, cb) => ((asked = { args, cwd: opts.cwd }), cb(null, out)), cwd: '/home/a' });
-  assert.deepEqual(asked, { args: ['mcp', 'list'], cwd: '/home/a' });
+  const r = await C.check('claude', { run: (file, args, opts, cb) => ((asked = { args, cwd: opts.cwd }), cb(null, out)) });
+  assert.deepEqual(asked, { args: ['mcp', 'list'], cwd: require('../lib/paths').userHome() });
   assert.equal(r.account, true);
   assert.equal(await C.check('claude', { run: (f, a, o, cb) => cb(new Error('not found'), '') }), null);
 });

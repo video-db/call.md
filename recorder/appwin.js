@@ -343,9 +343,11 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
         if (at === null || !model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         const frame = win.webContents.mainFrame.frames.find(frame => frame.url === model.embed);
         if (!frame) return { ok: false, message: 'The player is still loading. Try the time again.' };
+        const place = require('./lib/play-time').playShown(model.recording, at);
+        if (place.none) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         // VideoDB's embedded player has no public seek-message API. Only its validated frame receives
         // this fixed media operation; no meeting text or renderer script is evaluated in that frame.
-        const ok = await frame.executeJavaScript(`(() => { const v = document.querySelector('video'); if (!v || v.readyState < 1) return false; v.currentTime = ${at}; v.play().catch(() => {}); return true; })()`);
+        const ok = await frame.executeJavaScript(`(() => { const v = document.querySelector('video'); if (!v || v.readyState < 1) return false; v.currentTime = ${place.at}; v.play().catch(() => {}); return true; })()`);
         return { ok, ...(!ok ? { message: 'The player is still loading. Try the time again.' } : {}) };
       }
       return await action(msg);

@@ -150,7 +150,7 @@
     const name = r.agent === 'codex' ? 'Codex' : 'Claude Code';
     const text = $('ask-here-consent-text');
     const where = r.agent === 'codex' ? 'OpenAI under your Codex account' : 'Anthropic under your Claude account';
-    const reads = r.agent === 'codex' ? 'Codex works in this call’s folder on your computer and is asked to read only its transcript and notes.' : 'Claude Code can read only this call’s folder on your computer.';
+    const reads = r.agent === 'codex' ? 'Codex reads this call’s folder on your computer and is asked to read only its transcript and notes.' : 'Claude Code can read only this call’s folder on your computer.';
     if (text) text.textContent = String(r.text || `${reads} What it reads goes to ${where}. It can’t change anything.`);
     const ok = $('ask-here-consent-ok');
     if (ok) ok.textContent = `Answer with ${name}`;

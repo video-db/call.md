@@ -10,11 +10,12 @@
  */
 
 const { spawn: spawnProcess } = require('child_process');
+const { checkFolder } = require('./agent-programs');
 
 const LIMIT_MS = 5 * 60 * 1000; // a sign-in left open in the browser
 const ARGS = Object.freeze({ codex: Object.freeze(['login']), claude: Object.freeze(['auth', 'login', '--claudeai']) });
 
-const running = new Map(); // agent → child
+const running = new Map(); // agent → replace, also while its home is being checked
 
 /**
  * Whether a sign-in for this agent is under way. Settings doesn't show it as checking: the agent's own sign-in waits
@@ -31,43 +32,44 @@ function start(agent, file, { spawn = spawnProcess, kill = (c) => c.kill('SIGKIL
   const args = ARGS[agent];
   if (!args || !file) return Promise.resolve({ ok: false, reason: 'failed' });
   // Sign in again while one waits (its browser closed, say): the waiting one ends and a new one opens the browser.
-  if (running.has(agent)) {
-    const old = running.get(agent);
-    running.delete(agent);
-    try {
-      kill(old);
-    } catch {
-      // gone
-    }
-  }
+  running.get(agent)?.();
   return new Promise((resolve) => {
     let child;
-    let timedOut = false;
+    let stopped = null;
     let done = false;
     const finish = (r) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      const replaced = running.get(agent) !== child;
-      if (!replaced) running.delete(agent);
-      resolve(replaced ? { ok: false, reason: 'replaced' } : r);
+      if (running.get(agent) === replace) running.delete(agent);
+      resolve(stopped ? { ok: false, reason: stopped } : r);
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stop = (reason) => {
+      stopped = reason;
+      if (!child) return finish();
       try {
         kill(child);
       } catch {
         // gone
       }
-    }, limitMs);
-    try {
-      child = spawn(file, [...args], { env, stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' });
-    } catch {
-      return finish({ ok: false, reason: 'failed' });
-    }
-    running.set(agent, child);
-    child.on('error', () => finish({ ok: false, reason: timedOut ? 'timeout' : 'failed' }));
-    child.on('close', (code) => finish(timedOut ? { ok: false, reason: 'timeout' } : code === 0 ? { ok: true } : { ok: false, reason: 'failed' }));
+    };
+    const timer = setTimeout(() => stop('timeout'), limitMs);
+    const replace = () => {
+      clearTimeout(timer);
+      stop('replaced');
+    };
+    running.set(agent, replace);
+    checkFolder(env).then((cwd) => {
+      if (done) return;
+      if (!cwd) return finish({ ok: false, reason: 'failed' });
+      try {
+        child = spawn(file, [...args], { cwd, env, stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' });
+      } catch {
+        return finish({ ok: false, reason: 'failed' });
+      }
+      child.on('error', () => finish({ ok: false, reason: 'failed' }));
+      child.on('close', (code) => finish(code === 0 ? { ok: true } : { ok: false, reason: 'failed' }));
+    });
   });
 }
 

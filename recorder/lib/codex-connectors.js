@@ -12,6 +12,7 @@
 
 const { spawn: spawnProcess } = require('child_process');
 const readline = require('readline');
+const { checkFolder } = require('./agent-programs');
 
 const TIMEOUT_MS = 20 * 1000;
 const ACCOUNT_WAIT_MS = 2000; // after the servers, for an account/read that may never come
@@ -51,11 +52,13 @@ function emailFrom(result) {
  * in, too old, too slow). Ends it, and what it started, either way.
  *   file:  the person's codex; kill: ends a child and what it started (lib/meetings-job.js killTree)
  */
-function check(file, { spawn = spawnProcess, kill = (c) => c.kill(), timeoutMs = TIMEOUT_MS, env = process.env } = {}) {
+async function check(file, { spawn = spawnProcess, kill = (c) => c.kill(), timeoutMs = TIMEOUT_MS, env = process.env, allowed = () => true } = {}) {
+  const cwd = await checkFolder(env);
+  if (!cwd || !allowed()) return null;
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(file, ['app-server'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32', env });
+      child = spawn(file, ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32', env });
     } catch {
       return resolve(null);
     }

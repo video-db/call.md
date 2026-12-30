@@ -11,6 +11,8 @@
  *   started    meeting_id, title, started_at
  *   transcript src ("me" | "them"), text, start, end (epoch ms)
  *   paused / resumed
+ *   slept      from, to: the computer slept. slept_in_pause: the same during a pause, only for a place in the recording's file
+ *              (play-time.js). Everything else goes by the pause
  *   nudge      kind, message
  *   alert      label, text, src
  *   notice     level, message

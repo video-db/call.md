@@ -57,7 +57,7 @@ const FAST = {
 const SEND_FAST = { commandMs: 150, finishWaitMs: 400, lookEveryMs: 25, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20 };
 
 /** A recorder whose capture program writes the recording into a file (local), unless local is false. reuse: the data folder of an earlier run. */
-function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, keepCapture = false, timing } = {}) {
+function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, keepCapture = false, timing, recordingsRoot } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-file-'));
   const meetingsDir = useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settingsFile = path.join(dataDir, 'settings.json');
@@ -84,6 +84,7 @@ function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, 
     platform: 'darwin',
     arch: 'arm64',
     windowRecording: false,
+    recordingsRoot,
     timing: { ...FAST, ...(timing || {}) },
     deliveryTiming: { ...SEND_FAST, ...(deliveryTiming || {}) },
   });
@@ -236,7 +237,7 @@ test('a call recorded into a file: its process is kept after Stop, gets a fresh 
   c.delivered({ videoId: 'm-file-1', streamUrl: 'https://stream.example/file-1.m3u8', playerUrl: 'https://console.videodb.io/player?url=file-1' });
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
   info = infoOf(m.dir);
-  assert.deepEqual(info.export, { status: 'ready', source: 'file', video_id: 'm-file-1', stream_url: 'https://stream.example/file-1.m3u8', player_url: 'https://console.videodb.io/player?url=file-1', length_sec: 61, recording_id: FakeCaptureClient.files[0].recordingId });
+  assert.deepEqual(info.export, { status: 'ready', source: 'file', video_id: 'm-file-1', stream_url: 'https://stream.example/file-1.m3u8', player_url: 'https://console.videodb.io/player?url=file-1', length_sec: 61, began_at: null, recording_id: FakeCaptureClient.files[0].recordingId });
   assert.equal(info.status, 'complete');
   assert.deepEqual(eventsIn(m.dir).filter((e) => e.t === 'exported').map((e) => [e.video_id, e.source, e.player_url]), [['m-file-1', 'file', 'https://console.videodb.io/player?url=file-1']]);
   assert.match(fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8'), /\*\*Recording:\*\* \[Watch the recording\]\(https:\/\/console\.videodb\.io\/player\?url=file-1\)/);
@@ -439,15 +440,28 @@ test('a start is offered exactly when it is accepted, while the file is closed a
   await ctx.rec.shutdown();
 });
 
+// Keep the closing deadline open until the test has changed what the capture can report.
+// A lookup already in flight can still return the old list. Finish it before starting both clocks.
+async function startClosingLimit(ctx) {
+  const { delivery } = ctx.rec;
+  await delivery.looking;
+  const entry = delivery.closing.get('cap-1');
+  const job = delivery.job('cap-1');
+  assert.ok(entry && job && delivery.finishing(), 'the file is still closing before the limit starts');
+  entry.ms = job.finishMs = delivery.t.finishWaitMs = 120;
+  entry.since = job.since = Date.now();
+}
+
 for (const [what, change] of [
   ['the capture program ends while it closes the file', (c) => { c.dead = true; c.emit('shutdown'); }],
   ['the capture program never closes the file', () => {}],
 ]) {
   test(`a start is offered again exactly when it is accepted: ${what}`, async (t) => {
-    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
     const seen = watchOffers(t, ctx);
     const { m, c } = await recordAndStop(ctx);
     assert.equal(seen.offered(), false);
+    await startClosingLimit(ctx);
     change(c, ctx);
     await until(seen.offered, 2000, 'a start to be offered');
     assert.equal(infoOf(m.dir).export.status, 'pending', 'the recording is not given up');
@@ -467,10 +481,11 @@ for (const [what, change] of [
   ['the person is signed out and the file is not listed', (c, ctx) => { const files = FakeCaptureClient.files.splice(0); ctx.account.signedIn = false; return () => { FakeCaptureClient.files.push(...files); }; }],
 ]) {
   test(`a new recording waits past the time limit while nobody can say the file is closed: ${what}`, async () => {
-    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
     const { c } = await recordAndStop(ctx);
     const undo = change(c, ctx);
     assert.equal(ctx.rec.start({ title: 'Too soon' }).message, 'The last recording is still being saved. Try again in a few seconds.');
+    await startClosingLimit(ctx);
     await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
     await tick(100);
     assert.equal(ctx.rec.snapshot().closing, false, 'the bar and the menus no longer say Saving');
@@ -485,10 +500,11 @@ for (const [what, change] of [
   });
 
   test(`past the time limit the answers differ: a new recording is refused, and a restart goes ahead: ${what}`, async () => {
-    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
     const { m, c } = await recordAndStop(ctx);
     change(c, ctx);
     assert.equal(ctx.rec.delivery.finishing(), true, 'within the limit a restart waits too');
+    await startClosingLimit(ctx);
     await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
     assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
     assert.ok(!did(c, 'shutdown'));
@@ -501,10 +517,11 @@ for (const [what, change] of [
 
   test(`the same wait ends when the capture program closes the file or ends: ${what}`, async () => {
     for (const how of ['closed', 'ended']) {
-      const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+      const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
       const { c } = await recordAndStop(ctx);
       const { recordingId } = FakeCaptureClient.files[0];
       change(c, ctx);
+      await startClosingLimit(ctx);
       await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
       assert.equal(ctx.rec.startable(), false);
       let told = 0;
@@ -519,10 +536,11 @@ for (const [what, change] of [
 }
 
 test('signed out past the time limit, and the person signs in: the list is read at once, not at the next look', async () => {
-  const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+  const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
   const { c } = await recordAndStop(ctx);
   const files = FakeCaptureClient.files.splice(0);
   ctx.account.signedIn = false;
+  await startClosingLimit(ctx);
   await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
   ctx.rec.delivery.t.lookEveryMs = 60_000;
   await tick(100); // the looks already set are over
@@ -6149,4 +6167,82 @@ test('Calls Rename during recording, Stop and processing keeps files in place an
   assert.equal(state.indexed.length, indexed);
   assert.equal(m.dir, dir);
   assert.ok(before.every(name => files().includes(name)));
+});
+
+// ------------------------------------------------ when the file began (lib/play-time.js)
+
+/** A call of 105 s with a pause of 20 s, whose file of 110 s is delivered. relay(folder, startedAt) writes what the capture program's folder says. */
+async function filed(t, relay, { before } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rooms-'));
+  const ctx = setup({ recordingsRoot: root });
+  t.after(() => { FakeCaptureClient.rooms = null; return ctx.rec.shutdown(); });
+  FakeCaptureClient.rooms = root;
+  ctx.rec.start({ title: 'Pricing call' });
+  await ctx.rec.startPromise;
+  await tick(30);
+  const { dir, startedAt } = ctx.rec.m;
+  const c = client();
+  const at = (sec) => startedAt + sec * 1000;
+  relay(c.folder, startedAt);
+  await ctx.rec.stop('user');
+  const file = path.join(dir, 'events.jsonl');
+  fs.appendFileSync(file, [{ t: 'paused', ts: at(25) }, { t: 'resumed', ts: at(45) }].map((e) => `${JSON.stringify(e)}\n`).join(''));
+  store.writeJson(path.join(dir, 'info.json'), { ...infoOf(dir), ended_at: new Date(at(105)).toISOString() });
+  c.fileReady({ durationSeconds: 110 });
+  await until(() => relays(c).length === 1, 1000, 'the token');
+  before?.(ctx);
+  c.delivered();
+  await until(() => infoOf(dir).export.status === 'ready', 2000, 'the recording');
+  return { ctx, dir, startedAt, c, root };
+}
+const relaySays = (text) => (folder) => fs.writeFileSync(path.join(folder, 'relay.json'), text);
+const beganAt = (ms) => JSON.stringify({ media: { media_start_time_unix_ms: ms } });
+
+test('when the file began is saved with the recording, and a clip after a pause is cut where it was said', async (t) => {
+  const { ctx, dir, startedAt } = await filed(t, (folder, start) => relaySays(beganAt(start - 4800))(folder));
+  assert.equal(infoOf(dir).export.recording_id, FakeCaptureClient.files[0].recordingId);
+  assert.equal(infoOf(dir).export.length_sec, 110);
+  assert.equal(infoOf(dir).export.began_at, new Date(startedAt - 4800).toISOString());
+  assert.equal((await ctx.rec.clip({ start: '00:56', end: '01:06' })).ok, true);
+  assert.deepEqual(ctx.state.timeline.map((r) => r.map(Math.round)), [[61, 71]]);
+  assert.deepEqual(await ctx.rec.clip({ start: '02:00', end: '02:10' }), { ok: false, message: 'That moment is outside the recording.' });
+});
+
+test('a start that cannot be read changes nothing about sending or finishing the call', async (t) => {
+  const outcome = async (relay) => {
+    const { ctx, dir, c } = await filed(t, relay);
+    await tick(80);
+    const { began_at, ...rest } = infoOf(dir).export;
+    const kinds = eventsIn(dir).map((e) => e.t);
+    const warned = ctx.logs.filter((l) => l.level !== 'info').map((l) => l.msg);
+    return { began_at, same: { rest, status: infoOf(dir).status, sent: relays(c).length, kinds, notes: ctx.notes.length, warned, left: ctx.rec.delivery.jobs.size } };
+  };
+  const read = await outcome((folder, start) => relaySays(beganAt(start - 4800))(folder));
+  assert.ok(read.began_at);
+  assert.equal(read.same.status, 'complete');
+  const unreadable = {
+    'an empty record': relaySays('{}'),
+    'half a file': relaySays('{ "media": '),
+    'no date': relaySays(beganAt(1e300)),
+    'the file is gone': (folder) => fs.rmSync(path.join(folder, 'relay.json')),
+    'the folder is gone': (folder) => fs.rmSync(path.dirname(path.dirname(folder)), { recursive: true }),
+    'it cannot be opened': (folder) => { fs.rmSync(path.join(folder, 'relay.json')); fs.mkdirSync(path.join(folder, 'relay.json')); },
+  };
+  for (const [what, relay] of Object.entries(unreadable)) {
+    const got = await outcome(relay);
+    assert.equal(got.began_at, null, what);
+    assert.deepEqual(got.same, read.same, what);
+  }
+});
+
+test('the start is looked up once, also when the call\'s file is busy and the save is tried again', async (t) => {
+  let [looks, busy] = [0, 0];
+  const [readdir, readInfo] = [fs.readdirSync, store.readInfo];
+  t.after(() => { fs.readdirSync = readdir; store.readInfo = readInfo; });
+  const before = (ctx) => {
+    fs.readdirSync = (dir, ...rest) => { if (dir === ctx.rec.recordingsRoot) looks += 1; return readdir(dir, ...rest); };
+    store.readInfo = (...args) => (busy < 3 ? ((busy += 1), store.READ_BUSY) : readInfo(...args));
+  };
+  await filed(t, relaySays('{}'), { before });
+  assert.deepEqual([busy, looks], [3, 1]);
 });

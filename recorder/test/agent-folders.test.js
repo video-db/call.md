@@ -201,6 +201,15 @@ function* sources(dir = '') {
   }
 }
 
+const launcherValue = /(?:[=,:{(]|\breturn)\s*(?:acp|claudeDirect|claudeConnectors|codexConnectors|agentSignIn|meetingsJob)\b(?!\s*[.:])/;
+
+test('an object key is told apart from a module passed as a value', () => {
+  assert.doesNotMatch('{ other: true, meetingsJob: meetingsJobState(s) }', launcherValue);
+  assert.match('{ x: meetingsJob }', launcherValue);
+  assert.match('{ meetingsJob }', launcherValue);
+  assert.match('send(meetingsJob)', launcherValue);
+});
+
 test('the list of starts covers every recorder module', () => {
   const files = [...sources()];
   for (const file of Object.keys(launches)) assert.ok(files.includes(file), file);
@@ -222,7 +231,7 @@ test('the list of starts covers every recorder module', () => {
       /\bchild_process\b/,
       /\/(?:acp|claude-direct|claude-connectors|codex-connectors|agent-signin|meetings-job)(?:\.js)?['"]/,
       /\b(?:acp|claudeDirect|claudeConnectors|codexConnectors|agentSignIn|meetingsJob)\s*(?:\?\.)?\s*(?:\[\s*['"]|[.]\s*)?(?:ask|start|check|complete|runProgram)\b/,
-      /(?:[=,:]|\breturn)\s*(?:acp|claudeDirect|claudeConnectors|codexConnectors|agentSignIn|meetingsJob)\b(?!\s*\.)/,
+      launcherValue,
       /\b(?:spawn(?:Sync|Process)?|execFile(?:Sync)?|execSync|fork)\s*(?:\?\.|\.call|\.apply|\.bind)?\s*\(/,
       /\b(?:const|let|var)\s+\w+\s*=\s*(?:spawnProcess|spawn|execFile|execFileSync|spawnSync|fork)\b/,
       /(?<!function )\b(?:askCodexApart|askCodexAboutCall|askClaudeAboutCall|runJson)\s*\(/,

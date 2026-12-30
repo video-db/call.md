@@ -43,13 +43,14 @@ test('an answer reads the call\'s folder and nothing outside it, a link that lea
   }
   // A junction needs no rights on Windows.
   fs.symlinkSync(path.join(root, 'outside'), path.join(call, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
-  const files = ['transcript.md', path.join(root, 'outside', 'transcript.md'), '../call-2/transcript.md', 'link/transcript.md'];
+  const work = folder();
+  const files = ['transcript.md', '../outside/transcript.md', '../call-2/transcript.md', 'link/transcript.md'].map((name) => path.resolve(call, name));
   const spawn = viaNode('read', { FAKE_CLAUDE_READ: JSON.stringify(files) });
-  const r = await C.ask({ agent, version: VERSION, folder: call, prompt: 'x', spawn });
+  const r = await C.ask({ agent, version: VERSION, folder: work, reads: call, prompt: 'x', spawn });
   assert.deepEqual([r.ok, r.text.split('\n')], [true, ['the transcript', 'refused', 'refused', 'refused']]);
   // The stand-in does read them without the limit, so the test would notice its loss.
   const without = (file, args, opts) => spawn(file, args.filter((x) => x !== '--restricted'), opts);
-  assert.match((await C.ask({ agent, version: VERSION, folder: call, prompt: 'x', spawn: without })).text, /OUTSIDE\nANOTHER CALL\nOUTSIDE/);
+  assert.match((await C.ask({ agent, version: VERSION, folder: work, reads: call, prompt: 'x', spawn: without })).text, /OUTSIDE\nANOTHER CALL\nOUTSIDE/);
 });
 
 test('a Claude Code that is too old, or whose version can\'t be read, is never asked', async () => {
@@ -203,6 +204,7 @@ test('summaries require a Claude account before stdin opens and keep unrelated c
   for (const method of ['api_key', 'api_key_helper', 'third_party', 'oauth_token', 'unknown', 'claude.ai']) {
     const calls = [];
     const spawn = (file, args, opts) => {
+      assert.deepEqual(fs.readdirSync(opts.cwd), []);
       calls.push({ args, opts });
       return viaNode('ok', { FAKE_METHOD: method })(file, args, opts);
     };

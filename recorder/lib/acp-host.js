@@ -43,9 +43,9 @@ function useStdin(stream, proc = process, global = globalThis) {
 }
 
 /**
- * Adds start arguments to `codex app-server` (lib/acp.js folderOnlyArgs, in CALL_MD_CODEX_ARGS): the adapter has no
+ * Adds start arguments to `codex app-server` (lib/acp.js folderOnlyArgs or startArgs, in CALL_MD_CODEX_ARGS): the adapter has no
  * setting for them. It starts Codex with child_process.spawn on every system, imported or required, so both see this.
- * Not added means Codex starts without its limit, which lib/acp.js notices before it sends anything.
+ * For a folder profile, lib/acp.js checks the active mode before it sends anything.
  */
 function startCodexWith(args, codex, childProcess = require('child_process')) {
   const spawn = childProcess.spawn;

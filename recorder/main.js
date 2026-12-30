@@ -3987,27 +3987,52 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
   return data;
 }
 
-/**
- * A summary from the person's Codex, through ACP (lib/acp.js), read only, in an empty folder of its own that is
- * removed after: the prompt carries the transcript, so nothing on this computer is read. { ok, text } or
- * { ok: false, reason }; busy with an answer, during a recording, or not installed, VideoDB writes it instead.
- */
-function codexSummaryText(prompt, log) {
+/** Runs ask(folder) with an empty folder of its own as the working folder, removed after. { ok, … } or { ok: false, reason }. */
+function inEmptyFolder(ask) {
   let folder;
   try {
-    folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), 'callmd-summary-')));
+    folder = fs.mkdtempSync(P.userPath(path.join(P.workFolder(DATA), 'callmd-ask-')));
   } catch {
     return Promise.resolve({ ok: false, reason: 'failed' });
   }
-  return acp.ask({ agent: acp.adapterFor('codex'), fork: acp.utilityFork(utilityProcess), folder, prompt, log, limitMs: 5 * 60 * 1000, recording: () => Boolean(recorder && recorder.m) })
+  return ask(folder)
     .catch(() => ({ ok: false, reason: 'failed' }))
     .finally(() => {
       try {
         fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       } catch {
-        // a leftover empty folder in the temporary folder
+        // a leftover empty folder: removed at a later launch (sweepMeetingsFolders)
       }
     });
+}
+/** One request to the person's Codex, through ACP (lib/acp.js ask, whose options these are, without folder). */
+const askCodexApart = (options) => inEmptyFolder((folder) => acp.ask({ ...options, fork: acp.utilityFork(utilityProcess), folder, recording: () => Boolean(recorder && recorder.m) }));
+/**
+ * A summary from the person's Codex, read only: the prompt carries the transcript, so Codex gets no command tool
+ * (noCommands). Busy with an answer, during a recording, or not installed, VideoDB writes it instead.
+ */
+function codexSummaryText(prompt, log) {
+  return askCodexApart({ agent: acp.adapterFor('codex', { noCommands: true }), prompt, log, limitMs: 5 * 60 * 1000 });
+}
+/** A question about one call: Codex reads that call's folder (dir) by its real path. options: signal, onText, onReset, log. */
+function askCodexAboutCall(dir, question, options) {
+  let call;
+  try {
+    call = fs.realpathSync(dir);
+  } catch {
+    return Promise.resolve({ ok: false, reason: 'failed' });
+  }
+  return askCodexApart({ ...options, agent: acp.adapterFor('codex', { reads: call }), prompt: answerHere.prompt(question, call) });
+}
+/** The same for Claude Code. */
+function askClaudeAboutCall(dir, question, options) {
+  let call;
+  try {
+    call = fs.realpathSync(dir);
+  } catch {
+    return Promise.resolve({ ok: false, reason: 'failed' });
+  }
+  return inEmptyFolder((folder) => claudeDirect.ask({ ...options, agent: claudeDirect.agentFor(), folder, reads: call, prompt: answerHere.prompt(question, call), kill: meetingsJob.killTree }));
 }
 
 function featuresState(s = getSettings(), { forSettings = false } = {}) {
@@ -4178,7 +4203,7 @@ async function claudeVersion() {
 }
 
 /**
- * One question about one call, answered by the person's Codex in that call's folder, read only (lib/acp.js). The
+ * One question about one call, answered by the person's Codex or Claude Code from that call's folder, read only. The
  * answer streams to the page as { type: 'ask-here', token, phase: 'start' | 'text' | 'reset' | 'end', text?, meta?, state? }
  * ('reset': what streamed was the agent's progress, not the answer).
  * Never during a recording, one at a time; nothing of the question or the answer is logged.
@@ -4205,10 +4230,10 @@ function askHere(msg) {
   const token = `${Date.now()}`;
   const post = (m) => appWindow && appWindow.post({ type: 'ask-here', token, id: msg.id, agent: agentId, ...m });
   post({ phase: 'start', question });
-  const common = { folder: dir, prompt: answerHere.prompt(question), signal: run.signal, recording: () => Boolean(recorder && recorder.m), onText: (text) => post({ phase: 'text', text }), onReset: () => post({ phase: 'reset' }), log };
+  const common = { signal: run.signal, recording: () => Boolean(recorder && recorder.m), onText: (text) => post({ phase: 'text', text }), onReset: () => post({ phase: 'reset' }), log };
   const go = () => (agentId === 'claude'
-    ? claudeVersion().then((version) => (run.signal.aborted ? { ok: false, reason: 'cancelled' } : claudeDirect.ask({ ...common, agent: claudeDirect.agentFor(), version, kill: meetingsJob.killTree })))
-    : acp.ask({ ...common, agent: acp.adapterFor('codex'), fork: acp.utilityFork(utilityProcess) }))
+    ? claudeVersion().then((version) => (run.signal.aborted ? { ok: false, reason: 'cancelled' } : askClaudeAboutCall(dir, question, { ...common, version })))
+    : askCodexAboutCall(dir, question, common))
     .then((result) => {
       // Stopped because a recording started: said as such.
       const r = run.signal.reason === 'recording' ? { ok: false, reason: 'recording' } : result;
@@ -6394,10 +6419,17 @@ function watchMeetingsNetwork() {
  */
 const MEETINGS_FOLDER_PREFIX = meetingsJob.FOLDER_PREFIX;
 let meetingsJobFolder = null; // the run under way's folder, which the launch sweep keeps
-/** At launch: meetings run folders an earlier Call.md couldn't remove (lib/meetings-job.js sweepFolders). */
+/** At launch: the assistants' working folders an earlier Call.md couldn't remove (lib/meetings-job.js sweepFolders). */
 function sweepMeetingsFolders() {
-  const swept = meetingsJob.sweepFolders({ tmp: os.tmpdir(), keep: meetingsJobFolder });
-  if (swept) log('info', 'old meetings run folders removed', { count: swept });
+  let work = null;
+  try {
+    work = P.workFolder(DATA);
+  } catch {
+    // no private folder: nothing in it to remove
+  }
+  let swept = 0;
+  for (const tmp of new Set([os.tmpdir(), work])) if (tmp) swept += meetingsJob.sweepFolders({ tmp, keep: meetingsJobFolder });
+  if (swept) log('info', 'old working folders removed', { count: swept });
 }
 
 let meetingsJobStop = null; // stops the run under way (stopAgentRuns)
@@ -6506,7 +6538,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       resolve(true);
     };
     try {
-      folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX)));
+      folder = fs.mkdtempSync(P.userPath(path.join(P.workFolder(DATA), MEETINGS_FOLDER_PREFIX)));
       meetingsJobFolder = folder;
       // Codex over ACP (lib/acp.js), as Answer in Call.md: read-only mode in an empty folder, every permission it asks
       // for refused, its own connectors kept (the calendar is read through one), stopped by a recording or a quit.
@@ -6540,11 +6572,13 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       if (!file) return failed('not found');
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
-      fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
-      const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder, now: askedAt });
+      // The command starts in an empty folder. Keep its input and output beside it.
+      const cwd = fs.mkdtempSync(P.userPath(path.join(folder, 'work-')));
+      if (assistant === 'codex') fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
+      const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder: cwd, now: askedAt });
       let ended = false;
       let limit;
-      const child = meetingsJob.runProgram(cmd, args, { cwd: folder }, (error, stdout, stderr) => {
+      const child = meetingsJob.runProgram(cmd, args, { cwd }, (error, stdout, stderr) => {
         if (ended) return;
         ended = true;
         clearTimeout(limit);

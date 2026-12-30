@@ -14,9 +14,17 @@ const acp = require('../lib/acp');
 const FAKE = path.join(__dirname, 'fixtures', 'fake-acp-agent.cjs');
 const folder = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-acp-')));
 const agentFor = (mode, logFile, extra = {}) => ({ id: 'codex', name: 'Codex', ...extra, command: process.execPath, args: [FAKE], env: { FAKE_ACP: mode, ...(logFile ? { FAKE_ACP_LOG: logFile } : {}), CODEX_PATH: '/u/bin/codex', ELECTRON_RUN_AS_NODE: '1' } });
+// The person's Codex, as a file in dir. On Windows it has to be a codex.exe that is there, as in the app: the adapter
+// starts any other path through cmd.exe, and the stand-in (fixtures/fake-codex.cjs) wouldn't run.
+const codexIn = (dir) => {
+  if (process.platform !== 'win32') return '/u/bin/codex';
+  const file = path.join(dir, 'codex.exe');
+  fs.writeFileSync(file, '');
+  return file;
+};
 const seenBy = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-test('one question: no file or shell access offered, the call\'s folder as the workspace, read-only mode, the answer streamed', async () => {
+test('one question: no file or shell access offered, the empty folder as the workspace, read-only mode, the answer streamed', async () => {
   const dir = folder();
   const log = path.join(dir, 'agent.json');
   const pieces = [];
@@ -63,9 +71,17 @@ test('every permission is refused and Call.md offers no files of its own; nothin
 test('an agent without a read-only mode still gets every permission refused, and no mode is set', async () => {
   const dir = folder();
   const log = path.join(dir, 'agent.json');
-  const r = await acp.ask({ agent: agentFor('no-readonly', log), folder: dir, prompt: 'x' });
+  const r = await acp.ask({ agent: agentFor('no-readonly', log, { id: 'other' }), folder: dir, prompt: 'x' });
   assert.equal(r.ok, true);
   assert.ok(!seenBy(log).seen.some((s) => s.method === 'session/set_mode'));
+});
+
+test('Codex gets no question if the session offers no read-only mode', async () => {
+  const dir = folder();
+  const log = path.join(dir, 'agent.json');
+  const r = await acp.ask({ agent: agentFor('no-readonly', log), folder: dir, prompt: 'x' });
+  assert.equal(r.ok, false);
+  assert.deepEqual(seenBy(log).seen.map((s) => s.method), ['initialize', 'session/new']);
 });
 
 test('cancel: session/cancel, the turn ends as cancelled; an agent that ignores it is stopped after a grace period', async () => {
@@ -107,7 +123,7 @@ test('which agents: Codex through the vendored adapter and the person\'s own cod
   assert.deepEqual(codex, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, mode: acp.folderMode(profile), env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false, hooks: false, memories: false }, mcp_servers: {}, skills: { include_instructions: false } }), CALL_MD_CODEX_ARGS: JSON.stringify(acp.folderOnlyArgs('/u/.local/bin/codex', profile, { platform: 'darwin' })), INITIAL_AGENT_MODE: '' } });
   for (const platform of ['win32', 'linux']) {
     const agent = acp.adapterFor('codex', { find, env: {}, readConfig: () => '', platform });
-    assert.deepEqual(agent, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false }, mcp_servers: {} }) } }, `${platform}: read-only mode as before, until the limit has been checked there`);
+    assert.deepEqual(agent, { id: 'codex', name: 'Codex', namesMessages: true, module: acp.CODEX_ADAPTER, env: { CODEX_PATH: '/u/.local/bin/codex', CODEX_CONFIG: JSON.stringify({ features: { apps: false, plugins: false, memories: false }, mcp_servers: {} }), CALL_MD_CODEX_ARGS: acp.startArgs({ memories: false }, platform), INITIAL_AGENT_MODE: '' } }, `${platform}: read-only mode as before, until the limit has been checked there`);
   }
   assert.ok(!('ELECTRON_RUN_AS_NODE' in codex.env), 'never Electron as Node: the built app has that fuse off');
   assert.ok(fs.existsSync(acp.CODEX_ADAPTER), 'the adapter ships with Call.md');
@@ -164,8 +180,8 @@ test('Codex\'s own connectors and MCP servers are off for an answer, each of the
     const codex = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml, platform });
     assert.deepEqual(JSON.parse(codex.env.CODEX_CONFIG).mcp_servers, off);
     // Off as Codex starts too, where it is limited to the folder: otherwise it starts their programs before the session.
-    assert.equal(Boolean(codex.env.CALL_MD_CODEX_ARGS), platform === 'darwin');
-    if (codex.env.CALL_MD_CODEX_ARGS) assert.ok(JSON.parse(codex.env.CALL_MD_CODEX_ARGS).includes('mcp_servers={"gmail"={enabled=false},"team slack"={enabled=false},"calendar"={enabled=false}}'));
+    assert.ok(codex.env.CALL_MD_CODEX_ARGS);
+    if (codex.mode) assert.ok(JSON.parse(codex.env.CALL_MD_CODEX_ARGS).includes('mcp_servers={"gmail"={enabled=false},"team slack"={enabled=false},"calendar"={enabled=false}}'));
   }
 });
 
@@ -194,10 +210,10 @@ test('a config.toml that can\'t be read or understood: nothing is sent where Cod
 test('on Windows and Linux too: servers in every form are off, and a file that can\'t be understood is read by its lines, as before', () => {
   const off = (toml, platform) => {
     const agent = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml, platform });
-    assert.deepEqual([agent.mode, agent.unclear, agent.env.CALL_MD_CODEX_ARGS], [undefined, undefined, undefined], 'read-only mode as before: the question is sent');
+    assert.deepEqual([agent.mode, agent.unclear, agent.env.CALL_MD_CODEX_ARGS], [undefined, undefined, acp.startArgs({ memories: false }, platform)], 'read-only mode as before: the question is sent');
     return JSON.parse(agent.env.CODEX_CONFIG);
   };
-  const config = (...names) => ({ features: { apps: false, plugins: false }, mcp_servers: Object.fromEntries(names.map((n) => [n, { enabled: false }])) });
+  const config = (...names) => ({ features: { apps: false, plugins: false, memories: false }, mcp_servers: Object.fromEntries(names.map((n) => [n, { enabled: false }])) });
   for (const platform of ['win32', 'linux']) {
     assert.deepEqual(off('mcp_servers.mail.command = "a"', platform), config('mail'), `${platform}: dotted`);
     assert.deepEqual(off('mcp_servers = { mail = { command = "a" }, chat = { url = "b" } }', platform), config('mail', 'chat'), `${platform}: inline`);
@@ -260,6 +276,8 @@ test('Codex starts limited to reading its working folder: nothing else of the pe
     'permissions.callmd-x.network.enabled=false',
     'approval_policy="never"',
     'approvals_reviewer="user"',
+    'project_root_markers=[]',
+    'shell_environment_policy.set.GIT_DIR="/dev/null/none"',
     'web_search="disabled"',
     'features.hooks=false',
     'features.memories=false',
@@ -268,7 +286,7 @@ test('Codex starts limited to reading its working folder: nothing else of the pe
     'developer_instructions=""',
     'project_doc_max_bytes=0',
     'shell_environment_policy.inherit="core"',
-    'shell_environment_policy.include_only=["PATH","HOME","SHELL","USER","LOGNAME","TMPDIR","TEMP","TMP","LANG","LC_*"]',
+    'shell_environment_policy.include_only=["PATH","HOME","SHELL","USER","LOGNAME","TMPDIR","TEMP","TMP","LANG","LC_*","GIT_DIR"]',
   ], 'only the folder and Codex\'s own file are readable, nothing is writable, and nothing else of the person\'s runs or goes along');
   assert.ok(acp.folderOnlyArgs('/no/such/codex', 'callmd-x').some((a) => a.includes('"/no/such/codex"="read"')));
 });
@@ -298,7 +316,7 @@ test('the question is sent only when Codex started in the folder-only mode, and 
   }
 });
 
-test('a calls folder reached through a link: a limited Codex works in the real folder, another agent in the one given', async () => {
+test('a working folder reached through a link: a limited Codex works in the real folder, another agent in the one given', async () => {
   const dir = folder();
   const real = path.join(dir, 'real');
   const link = path.join(dir, 'link');
@@ -338,6 +356,54 @@ test('the host gives Codex its start settings, whichever way the adapter starts 
     ['/u/bin/codex', [...limited, '-c', 'x=1']], ['/u/bin/codex', limited], ['/u/bin/codex', ['--version']], ['/u/bin/other', ['app-server']],
   ]);
   assert.deepEqual(await start(acp.CODEX_ADAPTER, 1), [['/u/bin/codex', limited]]);
+});
+
+test('Codex starts in read-only mode for everything Call.md asks it', async () => {
+  const { spawn } = require('child_process');
+  const preload = (name) => ['-r', path.join(__dirname, 'fixtures', name)];
+  const fork = (adapter, { cwd, env }) => {
+    const child = spawn(process.execPath, [...preload('windows-stdin-preload.cjs'), ...preload('fake-codex.cjs'), acp.HOST, adapter], { cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+    return { stdout: child.stdout, stderr: child.stderr, stdin: { write: (t) => child.stdio[3].write(t), end: () => child.stdio[3].end() }, on: (n, f) => child.on(n, f), kill: () => child.kill() };
+  };
+  // The meetings job keeps the person's own tools; a summary and the meetings job have no commands.
+  const USES = { chat: {}, summary: { noCommands: true }, meetings: { ownTools: true } };
+  const OFF = { chat: ['apps', 'memories', 'plugins'], summary: ['apps', 'hooks', 'memories', 'plugins', 'shell_tool', 'view_image'], meetings: ['hooks', 'memories', 'shell_tool', 'view_image'] };
+  const OFF_AT_START = { chat: ['memories'], summary: OFF.meetings, meetings: OFF.meetings };
+  // Settings for the adapter in the person's own environment are never used.
+  const CODEX_CONFIG = JSON.stringify({ sandbox_mode: 'danger-full-access', features: { shell_tool: true, hooks: true, memories: true } });
+  const run = async (platform, use, names) => {
+    const dir = folder();
+    const log = path.join(dir, 'codex.jsonl'), logs = [];
+    const agent = acp.adapterFor('codex', { find: () => codexIn(dir), env: {}, readConfig: () => '', platform, ...USES[use] });
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', HOME: dir, USERPROFILE: dir, CODEX_HOME: dir, CODEX_CONFIG, FAKE_CODEX_LOG: log, FAKE_CODEX_NAMES: names };
+    const r = await acp.ask({ agent, folder: dir, prompt: 'THE QUESTION', fork, env, limitMs: 20000, log: (...a) => logs.push(a) });
+    const what = `${platform}, ${use}, names ${names}`;
+    assert.equal(r.ok, true, `${what}: ${JSON.stringify([r, logs.at(-1)])}`);
+    const seen = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const limited = agent.mode ? agent.mode.replace('permission-profile:', '') : 'read-only';
+    const sessions = seen.filter((x) => x.session);
+    for (const s of sessions) assert.deepEqual([s.sandbox, s.approval, s.reviewer], [limited, 'never', 'user'], `${what}: session ${s.session}`);
+    // cwd_relative_turn_diffs: the adapter's own, always off.
+    const off = agent.mode && use === 'chat' ? [...OFF.chat, 'hooks'] : OFF[use];
+    assert.deepEqual(sessions[0].off, [...off, 'cwd_relative_turn_diffs'].sort(), `${what}: chat keeps the command tool it reads the call with`);
+    for (const s of sessions.slice(1)) for (const name of OFF_AT_START[use]) assert.ok(s.off.includes(name), `${what}: ${name} in session ${s.session}`);
+    for (const t of seen.filter((x) => x.turn)) assert.deepEqual([t.sandbox, t.reviewer], [limited, 'user'], `${what}: question in ${t.turn}`);
+    return { turns: seen.filter((x) => x.turn).map((t) => t.text), named: seen.filter((x) => x.named).map((x) => x.name) };
+  };
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    for (const use of Object.keys(USES)) {
+      assert.deepEqual(await run(platform, use, 'taken'), { turns: ['THE QUESTION'], named: ['Call.md'] }, 'one session, with Call.md\'s name');
+    }
+  }
+  // A Codex that takes no name: read-only too.
+  for (const use of Object.keys(USES)) assert.equal((await run('linux', use, 'refused')).turns.length, 2);
+});
+
+test('a summary is asked for without commands; chat keeps them, since it reads the call\'s files', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const asked = (name) => main.match(new RegExp(`\nfunction ${name}\\([\\s\\S]*?\n\\}`))[0].match(/acp\.adapterFor\(.*?\)/g);
+  assert.deepEqual(asked('codexSummaryText'), ["acp.adapterFor('codex', { noCommands: true })"]);
+  assert.deepEqual(asked('askCodexAboutCall'), ["acp.adapterFor('codex', { reads: call })"]);
 });
 
 test('the vendored adapter is the reviewed file: SHA-256, version and licence as its README says', () => {
@@ -402,7 +468,7 @@ test('a failed session logs how far it got, its exit code and its error line, ne
 test('the meetings job keeps the person\'s own connectors (its calendar is read through one); an answer has them off', () => {
   const find = () => '/u/codex';
   const own = acp.adapterFor('codex', { find, env: {}, ownTools: true });
-  assert.deepEqual(own.env, { CODEX_PATH: '/u/codex' }, 'no CODEX_CONFIG turning them off');
+  assert.deepEqual(own.env, { CODEX_PATH: '/u/codex', CODEX_CONFIG: JSON.stringify({ features: acp.NO_COMMANDS }), CALL_MD_CODEX_ARGS: acp.startArgs(acp.NO_COMMANDS), INITIAL_AGENT_MODE: '' }, 'read-only from the start, and nothing in CODEX_CONFIG turning them off');
   assert.equal(own.mode, undefined, 'and stays in read-only mode');
   assert.ok(acp.adapterFor('codex', { find, env: {}, readConfig: () => '' }).env.CODEX_CONFIG);
 });
@@ -515,4 +581,38 @@ test('nothing installed, on every system: no Codex or Claude Code is found, and 
   assert.equal(acp.findProgram('codex', { platform: 'darwin', home: '/Users/a', env: { PATH: '', CALL_MD_DEV: '1', CALL_MD_AGENT_PROGRAMS: '' }, exists: there }), null, 'none, as the app checks ask');
   assert.equal(acp.findProgram('codex', { platform: 'darwin', home: '/Users/a', env: { PATH: '', CALL_MD_DEV: '1', CALL_MD_AGENT_PROGRAMS: 'codex' }, exists: there }), '/Users/a/.local/bin/codex');
   assert.equal(acp.findProgram('codex', { platform: 'darwin', home: '/Users/a', env: { PATH: '', CALL_MD_AGENT_PROGRAMS: '' }, exists: there }), '/Users/a/.local/bin/codex', 'only in development');
+});
+
+test('Codex looks for a project only in the folder it starts in, wherever Call.md starts it', () => {
+  const options = { find: () => '/u/codex', env: {}, readConfig: () => '' };
+  for (const platform of ['darwin', 'win32', 'linux']) for (const o of [{}, { noCommands: true }, { ownTools: true }]) {
+    const args = JSON.parse(acp.adapterFor('codex', { ...options, ...o, platform }).env.CALL_MD_CODEX_ARGS);
+    assert.equal(args.filter((a, i) => args[i - 1] === '-c' && a === 'project_root_markers=[]').length, 1, `${platform} ${JSON.stringify(o)}`);
+  }
+});
+
+test('on Windows Codex\'s commands take programs from the PATH only, wherever Call.md starts it', () => {
+  const options = { find: () => '/u/codex', env: {}, readConfig: () => '' };
+  for (const platform of ['darwin', 'win32', 'linux']) for (const o of [{}, { noCommands: true }, { ownTools: true }]) {
+    const args = JSON.parse(acp.adapterFor('codex', { ...options, ...o, platform }).env.CALL_MD_CODEX_ARGS);
+    assert.equal(args.filter((a, i) => args[i - 1] === '-c' && a === 'shell_environment_policy.set.NoDefaultCurrentDirectoryInExePath="1"').length, platform === 'win32' ? 1 : 0, `${platform} ${JSON.stringify(o)}`);
+  }
+});
+
+test('Codex\'s commands use no git repository, wherever Call.md starts it', () => {
+  const options = { find: () => '/u/codex', env: {}, readConfig: () => '' };
+  for (const [platform, none] of [['darwin', '/dev/null/none'], ['win32', `${process.execPath}\\none`], ['linux', '/dev/null/none']]) for (const o of [{}, { noCommands: true }, { ownTools: true }]) {
+    const args = JSON.parse(acp.adapterFor('codex', { ...options, ...o, platform }).env.CALL_MD_CODEX_ARGS);
+    assert.deepEqual(args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('shell_environment_policy.set.GIT_DIR=')), [`shell_environment_policy.set.GIT_DIR=${JSON.stringify(none)}`], `${platform} ${JSON.stringify(o)}`);
+  }
+});
+
+test('the call is a separate read-only path in the Codex profile', () => {
+  const reads = '/calls/a "b"';
+  const options = { platform: 'darwin', find: () => '/u/codex', env: {}, readConfig: () => '' };
+  const rules = (extra) => JSON.parse(acp.adapterFor('codex', { ...options, ...extra }).env.CALL_MD_CODEX_ARGS)
+    .find((arg) => arg.includes('.filesystem=')).split('.filesystem=')[1];
+  const permission = JSON.stringify(reads) + '="read",';
+  assert.ok(rules({ reads }).includes(permission), 'the call can be read');
+  assert.equal(rules({ reads }).replace(permission, ''), rules({ noCommands: true }), 'a summary has no access to the call folder');
 });

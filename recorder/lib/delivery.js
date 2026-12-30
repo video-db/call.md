@@ -132,7 +132,7 @@ class Delivery {
    *   The save callbacks below are synchronous. Return false or throw to retry with fresh data.
    *   onStopped(sessionId, ended)  commit a blocked Stop marker before any delivery result
    *   onState(sessionId, job)      a file moved on: for the review page and the menu
-   *   onReady(sessionId, record)   VideoDB has it: { video_id, player_url, stream_url, length_sec, partial }
+   *   onReady(sessionId, record)   VideoDB has it: { video_id, player_url, stream_url, length_sec, partial, recording_id }
    *   onFailed(sessionId, reason)  it will not come: 'file_failed' (the file could not be closed), 'file_missing' or
    *                               'delivery_failed'. 'no_file': nobody knew whether the call left one, and it did not
    *   publish()                   refresh the live display independently of the save

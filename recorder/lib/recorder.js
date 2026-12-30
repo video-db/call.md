@@ -49,7 +49,8 @@ const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
 const { playerPlaceholder } = require('../ui/call-rail');
-const { recordingsRoot, recordingBegan } = require('./recording-file');
+const { recordingsRoot, recordingBegan, recordingStart } = require('./recording-file');
+const PlayTime = require('./play-time');
 const consent = require('./consent');
 const { nonCallApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
@@ -79,9 +80,9 @@ const AI_TIP_BACKOFF_MS = 300_000; // after a failed call, wait five minutes
 const AI_REVIEW_TIMEOUT_MS = 180_000;
 const SMALLER_MODEL = 'basic'; // writes when VideoDB refuses the larger one
 /** The summary from the person's Claude Code (lib/claude-direct.js): { ok, text } or { ok: false, reason }. */
-function claudeText(prompt, log, canSend) {
+function claudeText(prompt, log, canSend, dataDir) {
   const agent = claudeDirect.agentFor();
-  return claudeDirect.complete({ agent, prompt, log, canSend, kill: (c) => require('./meetings-job').killTree(c) });
+  return claudeDirect.complete({ agent, prompt, log, canSend, tmp: P.workFolder(dataDir), kill: (c) => require('./meetings-job').killTree(c) });
 }
 const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer than this was interrupted
 const LIVE_GAP_MIN_MS = 3000; // a side whose live lines were away for less than this missed nothing worth noting
@@ -5096,7 +5097,8 @@ class Recorder {
     m.wokeAt = now;
     this.resetEndSignals(m);
     // Nothing is captured while the computer sleeps: clip times leave the stretch out, as they do a pause.
-    if (slept !== null && !m.paused) this.append(m, { t: 'slept', from: m.sleptAt, to: now });
+    // In a pause it is left out already. The recording's file may lack it all the same, so it has a kind of its own (play-time.js).
+    if (slept !== null) this.append(m, { t: m.paused ? 'slept_in_pause' : 'slept', from: m.sleptAt, to: now });
     m.sleptAt = null;
     m.fileAgain();
     m.lastTickAt = now;
@@ -5788,7 +5790,7 @@ class Recorder {
   //   capture_local: true                                       set at the start
   //   capture_unsure: true                                      with it, when the capture program could not say so
   //   export: { status: 'pending', stage: 'delivering', since, delivery: { state, percent, ends_at } }
-  //   export: { status: 'ready', source: 'file', video_id, stream_url, player_url, length_sec, partial? }
+  //   export: { status: 'ready', source: 'file', video_id, stream_url, player_url, length_sec, partial?, recording_id?, began_at? }
   //   export: { status: 'failed', source: 'file', reason }       'file_failed', 'file_missing' or 'delivery_failed'
 
   /** info.json's export record while the file is on its way. */
@@ -5949,6 +5951,8 @@ class Recorder {
     if (m?.captureSessionId === sessionId && !m.infoSaved) return false; // Stop is still saving the meeting
     const meetingId = this.folderOfSession(sessionId);
     if (!meetingId) return null;
+    // Looked up once, also when the save below is tried again. Without it the recording is saved all the same.
+    if (record.began_at === undefined) record.began_at = recordingStart(this.recordingsRoot, record.recording_id);
     const ready = this.recordingReady(meetingId, {
       status: 'ready',
       source: 'file',
@@ -5958,6 +5962,7 @@ class Recorder {
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
       ...(record.recording_id ? { recording_id: record.recording_id } : {}), // which of the call's files it is (lib/review.js partMissing)
+      ...(Number(record.length_sec) ? { began_at: record.began_at } : {}), // when the file began, null: not known (lib/play-time.js)
     }, { sessionId });
     if (record.partial) this.log('warn', record.partial === 'missing_audio_sources' ? "a side's sound is not in the delivered recording" : 'the delivered recording stopped early', { meetingId, reason: record.partial });
     return ready;
@@ -7258,7 +7263,8 @@ class Recorder {
     const eventsFile = path.join(dir, 'events.jsonl');
     const events = store.readJsonLines(eventsFile);
     const startedAt = Date.parse(info.started_at);
-    const lastTs = events.reduce((t, e) => (Number.isFinite(e.ts) ? Math.max(t, e.ts) : t), startedAt);
+    // After a sleep during a pause nothing was recorded yet: the call still ends at the pause.
+    const lastTs = events.reduce((t, e) => (Number.isFinite(e.ts) && e.t !== 'slept_in_pause' ? Math.max(t, e.ts) : t), startedAt);
     // A stop that wrote its "ended" line before it was cut off keeps it: one "ended" per meeting.
     const ended = events.filter((e) => e && e.t === 'ended').pop();
     const durationSec = ended && Number.isFinite(Number(ended.duration_sec)) ? Number(ended.duration_sec) : Math.max(0, Math.round((lastTs - startedAt) / 1000));
@@ -8242,7 +8248,7 @@ class Recorder {
           try {
             const log = (level, msg, fields) => this.log(level, msg, { meetingId, ...fields });
             const write = chosen === 'claude' ? this.d.claudeText || claudeText : this.d.codexText;
-            const r = write && canSend() ? await write(promptText, log, canSend) : { ok: false, reason: 'not found' };
+            const r = write && canSend() ? await write(promptText, log, canSend, this.d.dataDir) : { ok: false, reason: 'not found' };
             if (r?.ok === true) {
               summary = SUMMARY.parseSummary(r.text, sources);
               reason = 'unreadable';
@@ -8848,7 +8854,11 @@ class Recorder {
     const startedAt = Date.parse(info.started_at);
     let rs = T.recordingOffset(events, startedAt, s);
     let re = T.recordingOffset(events, startedAt, e);
-    if (rec.length_sec) {
+    const clock = PlayTime.fileClock({ info: { ...info, export: rec }, events });
+    if (clock) {
+      const cut = PlayTime.clipOf(clock, s, e);
+      [rs, re] = cut.none ? [0, 0] : [cut.from, cut.to];
+    } else if (rec.length_sec) {
       rs = Math.min(rs, Math.max(0, rec.length_sec - 1));
       re = Math.min(re, rec.length_sec);
     }

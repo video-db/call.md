@@ -6,8 +6,8 @@
  * unmodified binary themselves; Call.md never touches a credential, offers no Claude login, and doesn't pay for or
  * relay the usage). No ACP adapter and no Agent SDK.
  *
- * An answer about a call: `claude -p` in the call's folder with only the reading tools (Read, Grep, Glob), which Claude
- * Code itself keeps inside that folder, links included (--restricted, Claude Code 2.1.295 or newer; an older one is
+ * An answer about a call: `claude -p` in an empty folder with only the reading tools (Read, Grep, Glob), which Claude
+ * Code itself keeps inside it and the call's folder, links included (--restricted, Claude Code 2.1.295 or newer; an older one is
  * never asked). Nothing else is allowed (--permission-mode dontAsk), MCP servers and the person's customizations are off,
  * no session is saved, and the answer streams (stream-json with partial messages). --restricted also leaves out the
  * person's settings file, so a provider, proxy or key helper set there isn't used: the person is told before the
@@ -57,10 +57,11 @@ const READ_TOOLS = Object.freeze(['Read', 'Grep', 'Glob']);
 // Tools that could change or send anything, turned off by name for the meetings job (lib/meetings-job.js).
 const NO_TOOLS = Object.freeze(['Bash', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'TodoWrite', 'KillShell', 'BashOutput', 'SlashCommand']);
 
-/** The arguments for one answer: only the reading tools, and only in the folder it runs in. */
-function answerArgs(prompt) {
+/** The arguments for one answer: only the reading tools, and only in its empty working folder and the call's. */
+function answerArgs(prompt, reads = null) {
   return [
     '-p', String(prompt),
+    ...(reads ? ['--add-dir', reads] : []),
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
     '--restricted', '--safe-mode',
     '--tools', READ_TOOLS.join(','),
@@ -131,13 +132,13 @@ function cleanError(text) {
 
 let running = false; // one answer at a time
 /**
- * Asks the person's Claude one question about a folder, read only and only that folder. agent: { id: 'claude', name,
+ * Asks the person's Claude one question from an empty folder with read access to the call (reads). agent: { id: 'claude', name,
  * file } (the `claude` program); version: what it says it is (check), without which nothing is asked. Resolves
  * { ok: true, stopReason, text } or { ok: false, reason: 'not found' | 'busy' | 'recording' | 'needs update' |
  * 'own settings' (see ownConnection) | 'signed out' | 'limit' | 'offline' | 'timeout' | 'cancelled' | 'failed' }. A stop or the time limit ends Claude and
  * what it started at once (kill: lib/meetings-job.js killTree in the app).
  */
-function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset = () => {}, signal = null, spawn = spawnProcess, kill = (c) => c.kill('SIGKILL'), log = () => {}, limitMs = ANSWER_LIMIT_MS, env = process.env, recording = () => false }) {
+function ask({ agent, version = null, folder, reads = null, prompt, onText = () => {}, onReset = () => {}, signal = null, spawn = spawnProcess, kill = (c) => c.kill('SIGKILL'), log = () => {}, limitMs = ANSWER_LIMIT_MS, env = process.env, recording = () => false }) {
   if (!agent || !agent.file) return Promise.resolve({ ok: false, reason: 'not found' });
   if (running) return Promise.resolve({ ok: false, reason: 'busy' });
   if (recording()) return Promise.resolve({ ok: false, reason: 'recording' });
@@ -151,7 +152,7 @@ function ask({ agent, version = null, folder, prompt, onText = () => {}, onReset
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(agent.file, answerArgs(prompt), { cwd: folder, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      child = spawn(agent.file, answerArgs(prompt, reads), { cwd: folder, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     } catch {
       running = false;
       return resolve({ ok: false, reason: 'failed' });

@@ -209,6 +209,17 @@ function findInstalledDataDir(env = process.env) {
   return candidates.length ? candidates[0].dir : null;
 }
 
+/**
+ * Where the empty working folders of the person's assistants are made: the system's temporary folder; on Linux, a
+ * private folder in the data folder. Throws when it can't be made.
+ */
+function workFolder(dataDir, platform = process.platform) {
+  if (platform !== 'linux') return os.tmpdir();
+  const dir = userPath(path.join(dataDir, 'work'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 function layout(dataDir) {
   userPath(dataDir);
   const meetings = meetingsRoot();
@@ -401,6 +412,7 @@ module.exports = {
   resolveDataDir,
   findInstalledDataDir,
   layout,
+  workFolder,
   slugify,
   matchKey,
   newMeetingId,

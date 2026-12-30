@@ -23,7 +23,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     const modes = process.env.FAKE_MODES ? process.env.FAKE_MODES.split(',') : mode === 'no-readonly' ? ['default'] : ['read-only', 'agent'];
     return send({ id: m.id, result: { sessionId: 's-1', modes: { currentModeId: modes.at(-1), availableModes: modes.map((id) => ({ id, name: id })) } } });
   }
-  if (m.method === 'session/set_mode') return send({ id: m.id, result: {} });
+  if (m.method === 'session/set_mode' || m.method === 'session/set_title') return send({ id: m.id, result: {} });
   if (m.method === 'session/cancel') { cancelled = true; if (promptId !== null && mode !== 'ignore-cancel') send({ id: promptId, result: { stopReason: 'cancelled' } }); return; }
   if (m.method === 'session/prompt') {
     promptId = m.id;

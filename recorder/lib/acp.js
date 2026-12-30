@@ -130,7 +130,7 @@ function serverHeaders(text) {
 }
 
 /**
- * What Codex is started with so that it can read only its working folder (a call's, or a summary's empty one): a
+ * What Codex is started with so that it can read only its empty working folder and the call's (reads): a
  * permissions profile of Call.md's own as the mode it starts in. Only start arguments give one: Codex ignores a profile
  * that comes with the session (CODEX_CONFIG). lib/acp-host.js adds them; ask() sends nothing unless the mode is on.
  *   deny          the folders for temporary files, open to Codex otherwise. With a refused path in the profile, Codex also
@@ -145,27 +145,43 @@ function serverHeaders(text) {
  */
 const folderMode = (profile) => `permission-profile:${profile}`;
 const FOLDER_SESSION = Object.freeze({ features: Object.freeze({ hooks: false, memories: false }), skills: Object.freeze({ include_instructions: false }) });
+// Codex looks for a project in the folder it starts in only, never in the ones above.
+const THIS_FOLDER_ARG = 'project_root_markers=[]';
+// Read only from the start.
+const READ_ONLY_ARGS = Object.freeze(['sandbox_mode="read-only"', 'approval_policy="never"', 'approvals_reviewer="user"', THIS_FOLDER_ARG]);
+// Windows: cmd takes a program from the PATH only, as the other systems' shells do. Set for Codex's commands themselves, so
+// it's there too when the person's config has them inherit only the basic variables, or none.
+const PATH_ONLY_ARG = 'shell_environment_policy.set.NoDefaultCurrentDirectoryInExePath="1"';
+// Codex's commands use no git repository: a call's folder isn't one, and an answer needs none. Set like the one above. A path
+// below a file, so there can't be one; on Windows below the running program.
+const noGitArg = (platform) => `shell_environment_policy.set.GIT_DIR=${JSON.stringify(platform === 'win32' ? `${process.execPath}\\none` : '/dev/null/none')}`;
+// For a summary, whose prompt brings the transcript, and the meetings job, which reads a calendar: no command or image
+// tool, hooks or memories. In the session too (CODEX_CONFIG): its features replace the ones Codex starts with.
+const NO_COMMANDS = Object.freeze({ shell_tool: false, view_image: false, hooks: false, memories: false });
+const startArgs = (features, platform = process.platform) => JSON.stringify([...READ_ONLY_ARGS, noGitArg(platform), ...(platform === 'win32' ? [PATH_ONLY_ARG] : []), ...Object.entries(features).map(([name, on]) => `features.${name}=${on}`)].flatMap((setting) => ['-c', setting]));
+
 // What Codex's commands see of the environment. inherit="core" alone lets through what the person's config sets itself.
-const BASIC_ENV = Object.freeze(['PATH', 'HOME', 'SHELL', 'USER', 'LOGNAME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_*']);
+const BASIC_ENV = Object.freeze(['PATH', 'HOME', 'SHELL', 'USER', 'LOGNAME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_*', 'GIT_DIR']);
 const VAR_TMP = Object.freeze({ darwin: '/private/var/tmp', linux: '/var/tmp' });
-function folderOnlyArgs(file, profile, { servers = [], platform = process.platform, realpath = fs.realpathSync } = {}) {
+function folderOnlyArgs(file, profile, { servers = [], reads = null, noCommands = false, platform = process.platform, realpath = fs.realpathSync } = {}) {
   let own = file;
   try {
     own = realpath(file);
   } catch {
     // as found
   }
-  const rules = [[':minimal', 'read'], [own, 'read'], [':tmpdir', 'deny'], [':slash_tmp', 'deny'], ...(VAR_TMP[platform] ? [[VAR_TMP[platform], 'deny']] : [])].map(([where, access]) => `${JSON.stringify(where)}="${access}"`);
+  const rules = [[':minimal', 'read'], [own, 'read'], ...(reads ? [[reads, 'read']] : []), [':tmpdir', 'deny'], [':slash_tmp', 'deny'], ...(VAR_TMP[platform] ? [[VAR_TMP[platform], 'deny']] : [])].map(([where, access]) => `${JSON.stringify(where)}="${access}"`);
   return [
     `default_permissions="${profile}"`,
     `permissions.${profile}.filesystem={${rules.join(',')},":workspace_roots"={"."="read"}}`,
     `permissions.${profile}.network.enabled=false`,
     'approval_policy="never"',
     'approvals_reviewer="user"',
+    THIS_FOLDER_ARG,
+    noGitArg(platform),
     'web_search="disabled"',
     ...(servers.length ? [`mcp_servers={${servers.map((n) => `${JSON.stringify(n)}={enabled=false}`).join(',')}}`] : []),
-    'features.hooks=false',
-    'features.memories=false',
+    ...Object.keys(noCommands ? NO_COMMANDS : FOLDER_SESSION.features).map((name) => `features.${name}=false`),
     'notify=[]',
     'skills.include_instructions=false',
     'developer_instructions=""',
@@ -180,7 +196,7 @@ function folderOnlyArgs(file, profile, { servers = [], platform = process.platfo
  * the one the agent has to start in; unclear: the person's config.toml can't be read or understood) or { id, reason }
  * when it can't be used here.
  */
-function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig, realpath, folderOnly = localAgents.AGENTS.codex.folderOnlyOn.includes(platform) } = {}) {
+function adapterFor(id, { ownTools = false, reads = null, noCommands = ownTools, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig, realpath, folderOnly = localAgents.AGENTS.codex.folderOnlyOn.includes(platform) } = {}) {
   const a = AGENTS.find((x) => x.id === id);
   if (!a) return { id, reason: 'unknown' };
   if (id === 'claude') {
@@ -203,13 +219,15 @@ function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome
   }
   // ownTools: the person's own connectors stay on (the meetings job reads their calendar through one); an answer
   // about a call has them off.
-  if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file } };
+  if (ownTools) return { id, name: a.name, namesMessages: true, module: adapter, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify({ features: NO_COMMANDS }), CALL_MD_CODEX_ARGS: startArgs(NO_COMMANDS, platform), INITIAL_AGENT_MODE: '' } };
   const { names, clear } = codexServers({ env, home, ...(readConfig ? { read: readConfig } : {}) });
   const agent = { id, name: a.name, namesMessages: true, module: adapter };
   const config = quietCodexConfig(names);
-  if (!folderOnly) return { ...agent, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config) } };
+  const features = noCommands ? NO_COMMANDS : { memories: false };
+  if (noCommands || !folderOnly) Object.assign(config.features, features);
+  if (!folderOnly) return { ...agent, env: { CODEX_PATH: file, CODEX_CONFIG: JSON.stringify(config), CALL_MD_CODEX_ARGS: startArgs(features, platform), INITIAL_AGENT_MODE: '' } };
   const profile = `callmd-${crypto.randomBytes(6).toString('hex')}`;
-  const start = JSON.stringify(folderOnlyArgs(file, profile, { servers: names, platform, realpath }));
+  const start = JSON.stringify(folderOnlyArgs(file, profile, { servers: names, reads, noCommands, platform, realpath }));
   const session = JSON.stringify({ ...config, ...FOLDER_SESSION, features: { ...config.features, ...FOLDER_SESSION.features } });
   // INITIAL_AGENT_MODE empty: one in the person's environment would start the adapter in another mode.
   return { ...agent, ...(clear ? {} : { unclear: true }), mode: folderMode(profile), env: { CODEX_PATH: file, CODEX_CONFIG: session, CALL_MD_CODEX_ARGS: start, INITIAL_AGENT_MODE: '' } };
@@ -350,7 +368,7 @@ function refusal(options) {
 /**
  * Asks the agent one question about a folder, read only.
  *   agent:  adapterFor(...)
- *   folder: the call's folder (absolute), the agent's working folder
+ *   folder: the agent's empty working folder (absolute)
  *   onText: each piece of the answer as it streams
  *   onReset: what streamed so far wasn't the answer (the agent said what it would do, then used a tool): start again
  *   signal: an AbortSignal that cancels
@@ -373,8 +391,7 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
     return Promise.resolve({ ok: false, reason: 'settings unread' });
   }
   if (agent.mode) {
-    // The folder's real path: reached through a link (the calls folder on another drive), Codex would refuse itself its own
-    // way there.
+    // Use the real workspace path so the folder profile also works through a link.
     try {
       folder = fs.realpathSync(P.userPath(folder, env));
     } catch {
@@ -583,7 +600,9 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
       // question isn't sent. No other mode is set after it: that would replace the limit.
       if (agent.mode && (!session.modes || session.modes.currentModeId !== agent.mode)) return finish({ ok: false, reason: 'no limit' });
       const modes = (session.modes && Array.isArray(session.modes.availableModes) ? session.modes.availableModes : []).map((m) => m && m.id);
+      if (agent.id === 'codex' && !agent.mode && !modes.includes('read-only')) return finish({ ok: false, reason: 'failed' });
       if (!agent.mode && modes.includes('read-only')) await request('session/set_mode', { sessionId, modeId: 'read-only' });
+      if (agent.namesMessages) await request('session/set_title', { sessionId, title: 'Call.md' }).catch(() => log('warn', 'the session could not be named', { agent: agent.id }));
       if (cancelledFor) return finish({ ok: false, reason: cancelledFor });
       stage = 'answering';
       const r = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: String(prompt) }] });
@@ -611,4 +630,4 @@ function agents(opts = {}) {
   });
 }
 
-module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, codexServers, folderOnlyArgs, folderMode, mcpServerNames, lookUpShortPath, onPathChecked, hostError };
+module.exports = { failureFromWords, cleanAgentError, descendants, endTree, AGENTS, CLAUDE_ALLOWED, CODEX_ADAPTER, HOST, AUTH_REQUIRED, searchFolders, findProgram, adapterFor, refusal, ask, agents, utilityFork, quietCodexConfig, READ_ONLY_ARGS, NO_COMMANDS, startArgs, codexServers, folderOnlyArgs, folderMode, mcpServerNames, lookUpShortPath, onPathChecked, hostError };

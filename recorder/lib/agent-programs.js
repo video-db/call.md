@@ -11,6 +11,21 @@ const fs = require('fs');
 const P = require('./paths');
 const path = require('path');
 
+// The folder for checks and browser sign-ins, or null when it isn't available.
+async function checkFolder(env = process.env) {
+  let timer;
+  try {
+    const home = P.userHome(env);
+    if (!path.isAbsolute(home)) return null;
+    const readable = fs.promises.access(home, fs.constants.R_OK | fs.constants.X_OK).then(() => home);
+    return await Promise.race([readable, new Promise((resolve) => { timer = setTimeout(resolve, 15000, null); })]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const PROGRAMS = Object.freeze({
   codex: Object.freeze({ name: 'Codex', bins: Object.freeze(['codex']), winBins: Object.freeze(['codex.exe', 'codex.cmd']) }),
   claude: Object.freeze({ name: 'Claude Code', bins: Object.freeze(['claude']), winBins: Object.freeze(['claude.exe', 'claude.cmd']) }),
@@ -132,4 +147,4 @@ function programCache({ probe = probeProgram, defer = setImmediate } = {}) {
   return { refresh, use };
 }
 
-module.exports = { programCache, PROGRAMS, searchFolders, findProgram, npmCodexExe, nvmBins };
+module.exports = { checkFolder, programCache, PROGRAMS, searchFolders, findProgram, npmCodexExe, nvmBins };

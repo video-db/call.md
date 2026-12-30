@@ -21,7 +21,7 @@ const { userPath, claudeConfigDir } = require('./paths');
 const path = require('path');
 const readline = require('readline');
 const { spawn: spawnProcess, execFile } = require('child_process');
-const { findProgram } = require('./agent-programs');
+const { checkFolder, findProgram } = require('./agent-programs');
 const { answersNeedUpdate } = require('./local-agents');
 
 // What Claude Code on this computer is used for, each its own switch, shipped on in 2.0.10 (the person's own
@@ -395,10 +395,12 @@ async function complete({ agent, prompt, model = 'sonnet', spawn = spawnProcess,
 }
 
 /** `claude auth status` and `claude --version`, for Settings' card: { signedIn, version }. Never throws. */
-function check(file, { run = execFile, env = process.env } = {}) {
+async function check(file, { run = execFile, env = process.env, allowed = () => true } = {}) {
+  const cwd = await checkFolder(env);
+  if (!cwd || !allowed()) return { signedIn: null, account: null, version: null };
   const once = (args) => new Promise((resolve) => {
     try {
-      run(file, args, { timeout: 15000, windowsHide: true, env }, (error, stdout) => resolve({ error, stdout: String(stdout || '') }));
+      run(file, args, { cwd, timeout: 15000, windowsHide: true, env }, (error, stdout) => resolve({ error, stdout: String(stdout || '') }));
     } catch (error) {
       resolve({ error, stdout: '' });
     }
@@ -406,7 +408,7 @@ function check(file, { run = execFile, env = process.env } = {}) {
   return Promise.all([once(['auth', 'status']), once(['--version'])]).then(([auth, ver]) => ({
     signedIn: loginFromAuthStatus(auth.error, auth.stdout),
     account: accountFromAuthStatus(auth.stdout),
-    version: (String(ver.stdout).match(/(\d+)\.(\d+)\.(\d+)/) || [null])[0],
+    version: ver.error ? null : (String(ver.stdout).match(/(\d+)\.(\d+)\.(\d+)/) || [null])[0],
   }));
 }
 

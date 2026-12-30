@@ -35,6 +35,21 @@ test('one at a time per agent: Sign in again replaces a waiting one; a sign-in l
   assert.deepEqual(await S.start('codex', '/bin/codex', { spawn: fake(0) }), { ok: true }, 'and a later one runs');
 });
 
+test('a sign-in that already opened the browser finishes separately from its replacement', async () => {
+  const { EventEmitter } = require('node:events');
+  const opened = Promise.withResolvers();
+  const child = new EventEmitter();
+  let stopped;
+  const first = S.start('claude', 'first', { spawn: () => { opened.resolve(); return child; }, kill: (c) => { stopped = c; } });
+  await opened.promise;
+  const next = S.start('claude', 'second', { spawn: () => { throw new Error('unavailable'); } });
+  assert.equal(stopped, child);
+  child.emit('close', 0);
+  assert.equal(S.busy('claude'), true, 'the late close keeps the new sign-in');
+  assert.deepEqual(await first, { ok: false, reason: 'replaced' });
+  assert.deepEqual(await next, { ok: false, reason: 'failed' });
+});
+
 test('main: sign-in runs it in the background, keeps the engine\'s Sign in meanwhile, then checks again', () => {
   const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(main, /agentSignIn\.start\(agent, localFile\(agent\), \{ kill: meetingsJob\.killTree \}\)/);

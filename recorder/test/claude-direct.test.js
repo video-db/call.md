@@ -161,6 +161,19 @@ test('its card: signed in and its version, from claude auth status and claude --
   assert.equal(C.loginFromAuthStatus(null, 'garbled'), null);
 });
 
+test('a failed or timed out version command gives no version and no question is sent', async () => {
+  for (const error of [Object.assign(new Error('failed'), { code: 1 }), Object.assign(new Error('timeout'), { killed: true, signal: 'SIGTERM' })]) {
+    const run = (file, args, opts, cb) => args[0] === '--version' ? cb(error, '2.1.346') : cb(null, '{"loggedIn":true}');
+    const { signedIn, version } = await C.check('claude', { run });
+    assert.equal(signedIn, 'in');
+    assert.equal(version, null, 'discard version on command failure');
+    let starts = 0;
+    const result = await C.ask({ agent, version, folder: folder(), prompt: 'x', spawn() { starts++; throw new Error('unexpected start'); } });
+    assert.equal(result.ok, false);
+    assert.equal(starts, 0);
+  }
+});
+
 test('a summary from Claude Code: the prompt on stdin, no tools at all, no MCP, nothing saved, in an empty folder of its own that goes', async () => {
   const a = C.completeArgs();
   assert.equal(a[0], '-p');

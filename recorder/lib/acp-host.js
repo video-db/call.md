@@ -49,7 +49,14 @@ function useStdin(stream, proc = process, global = globalThis) {
  */
 function startCodexWith(args, codex, childProcess = require('child_process')) {
   const spawn = childProcess.spawn;
-  childProcess.spawn = (file, given, ...rest) => spawn(file, file === codex && Array.isArray(given) && given[0] === 'app-server' ? [...args, ...given] : given, ...rest);
+  // The adapter and Codex use the host's working folder.
+  const cwd = process.cwd();
+  childProcess.spawn = (file, given, options) => {
+    if (file !== codex) return spawn(file, given, options);
+    if (!Array.isArray(given)) return spawn(file, { ...given, cwd });
+    const argv = given[0] === 'app-server' ? [...args, ...given] : given;
+    return spawn(file, argv, { ...options, cwd });
+  };
   require('module').syncBuiltinESMExports();
 }
 

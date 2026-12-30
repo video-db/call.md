@@ -208,6 +208,18 @@ test('Codex and Claude Code answer from an empty folder of their own, which is r
       }
     }
     assert.equal(new Set(asked.map((o) => o.folder)).size, asked.length);
+
+    context.fs = { ...fs, mkdtempSync() { throw new Error('Cannot create working folder'); } };
+    for (agent of ['claude', 'codex']) {
+      const before = asked.length;
+      assert.equal(context.askHere({ id: 'call', agent, question: 'Who?' }).ok, true);
+      await context.askHereDone;
+      assert.equal(asked.length, before, 'no question without its folder');
+      assert.equal(posts.at(-1).state, 'failed');
+    }
+    const before = asked.length;
+    assert.equal((await context.codexSummaryText('P', () => {})).ok, false);
+    assert.equal(asked.length, before, 'no summary without its folder');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

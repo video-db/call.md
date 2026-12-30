@@ -337,8 +337,9 @@ test('the host gives Codex its start settings, whichever way the adapter starts 
   const { spawn } = require('child_process');
   const preload = (name) => ['-r', path.join(__dirname, 'fixtures', name)];
   const start = async (adapter, count) => {
+    const cwd = fs.realpathSync(folder());
     const env = { PATH: process.env.PATH, CODEX_PATH: '/u/bin/codex', CALL_MD_CODEX_ARGS: JSON.stringify(['-c', 'limit="on"']) };
-    const child = spawn(process.execPath, [...preload('windows-stdin-preload.cjs'), ...preload('spawn-recorder.cjs'), acp.HOST, adapter], { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env });
+    const child = spawn(process.execPath, [...preload('windows-stdin-preload.cjs'), ...preload('spawn-recorder.cjs'), acp.HOST, adapter], { cwd, stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env });
     const lines = [];
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 10000);
@@ -349,6 +350,7 @@ test('the host gives Codex its start settings, whichever way the adapter starts 
     });
     child.kill();
     assert.ok(lines.every((l) => l.leftover === null), 'the setting itself isn\'t handed on');
+    for (const l of lines) if (l.file === env.CODEX_PATH) assert.equal(l.cwd, cwd, 'Codex starts in the host working folder');
     return lines.map((l) => [l.file, l.args]);
   };
   const limited = ['-c', 'limit="on"', 'app-server'];

@@ -103,6 +103,7 @@ const Calendar = require('./ui/coming-up-rules');
 const SideRules = require('./ui/sidepanel-rules');
 const { createAppWindow } = require('./appwin');
 const appData = require('./lib/app-data');
+const { checkFolder } = require('./lib/agent-programs');
 const acp = require('./lib/acp');
 const claudeDirect = require('./lib/claude-direct');
 const localAgents = require('./lib/local-agents');
@@ -3779,24 +3780,30 @@ const answerIds = () => (claudeDirect.claudeFlags().answers ? ['claude', 'codex'
 function localFile(id) {
   return id === 'claude' ? claudeDirect.agentFor().file || null : meetingsJob.findProgram('codex');
 }
+// A recording can start while the agent's home folder is being checked.
+const canCheckLocal = () => !(recorder && (recorder.m || recorder.startPromise));
 function checkLocal(id, { now = false } = {}) {
   const c = localChecks[id];
   const file = localFile(id);
   if (!file) return;
   if (c.running) return c.pending;
   if (!now && c.file === file && Date.now() - c.at < LOCAL_EVERY_MS) return;
-  if (recorder && (recorder.m || recorder.startPromise)) return;
+  if (!canCheckLocal()) return;
   c.running = true;
-  const ask = (args) => new Promise((resolve) => {
+  const ask = (cwd, args) => new Promise((resolve) => {
     try {
-      execFile(file, args, { timeout: 15_000, windowsHide: true }, (error, stdout, stderr) => resolve({ error, stdout: String(stdout || ''), stderr: String(stderr || '') }));
+      execFile(file, args, { cwd, timeout: 15_000, windowsHide: true }, (error, stdout, stderr) => resolve({ error, stdout: String(stdout || ''), stderr: String(stderr || '') }));
     } catch (error) {
       resolve({ error, stdout: '', stderr: '' });
     }
   });
   const told = id === 'claude'
-    ? claudeDirect.check(file)
-    : Promise.all([ask(['login', 'status']), ask(['--version'])]).then(([l, v]) => ({ signedIn: answerHere.loginFromStatus(l.error, l.stdout, l.stderr), version: localAgents.parseVersion(v.stdout) }));
+    ? claudeDirect.check(file, { allowed: canCheckLocal })
+    : checkFolder().then(async (cwd) => {
+      if (!cwd || !canCheckLocal()) return { signedIn: null, version: null };
+      const [l, v] = await Promise.all([ask(cwd, ['login', 'status']), ask(cwd, ['--version'])]);
+      return { signedIn: answerHere.loginFromStatus(l.error, l.stdout, l.stderr), version: v.error ? null : localAgents.parseVersion(v.stdout) };
+    });
   c.pending = told.then(({ signedIn, version, account = null }) => {
     const was = { signedIn: c.signedIn, version: c.version, account: c.account };
     Object.assign(c, { signedIn, version, account, at: Date.now(), file, running: false });
@@ -3823,9 +3830,9 @@ function checkChatGPT({ now = false } = {}) {
   if (!file) return;
   if (chatgptCheck.running) return chatgptCheck.pending;
   if (!now && chatgptCheck.checkedAt && Date.now() - Date.parse(chatgptCheck.checkedAt) < LOCAL_EVERY_MS) return;
-  if (recorder && (recorder.m || recorder.startPromise)) return;
+  if (!canCheckLocal()) return;
   chatgptCheck = { ...chatgptCheck, running: true };
-  chatgptCheck.pending = codexConnectors.check(file, { kill: meetingsJob.killTree }).then((r) => {
+  chatgptCheck.pending = codexConnectors.check(file, { kill: meetingsJob.killTree, allowed: canCheckLocal }).then((r) => {
     const next = r ? { account: r.account, codex: r.codex, calendar: r.calendar, email: r.email || null, checkedAt: new Date().toISOString(), running: false } : { ...chatgptCheck, running: false };
     const changed = next.account !== chatgptCheck.account || next.codex !== chatgptCheck.codex || next.calendar !== chatgptCheck.calendar || next.email !== chatgptCheck.email;
     chatgptCheck = next;
@@ -3847,9 +3854,9 @@ function checkClaudeMcp({ now = false } = {}) {
   if (!file) return;
   if (claudeMcpCheck.running) return claudeMcpCheck.pending;
   if (!now && claudeMcpCheck.checkedAt && Date.now() - Date.parse(claudeMcpCheck.checkedAt) < LOCAL_EVERY_MS) return;
-  if (recorder && (recorder.m || recorder.startPromise)) return;
+  if (!canCheckLocal()) return;
   claudeMcpCheck = { ...claudeMcpCheck, running: true };
-  claudeMcpCheck.pending = claudeConnectors.check(file).then((r) => {
+  claudeMcpCheck.pending = claudeConnectors.check(file, { allowed: canCheckLocal }).then((r) => {
     const next = r ? { ...r, checkedAt: new Date().toISOString(), running: false } : { ...claudeMcpCheck, running: false };
     const changed = ['account', 'code', 'accountHealth', 'codeHealth', 'calendar'].some((k) => next[k] !== claudeMcpCheck[k]);
     claudeMcpCheck = next;

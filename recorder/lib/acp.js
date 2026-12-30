@@ -410,6 +410,7 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
     }
     let nextId = 1;
     let sessionId = null;
+    let promptId = null;
     let text = '';
     let messageId = null; // the agent message being read
     let held = ''; // its start, held back while it may be a progress line
@@ -495,6 +496,7 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
         const id = nextId++;
         pending.set(id, { resolve: res, reject: rej });
         write({ id, method, params });
+        if (method === 'session/prompt') promptId = id;
       });
     let cancelledFor = null;
     const cancel = (reason) => {
@@ -540,6 +542,8 @@ function ask({ agent, folder, prompt, onText = () => {}, onReset = () => {}, sig
         return;
       }
       if (msg.method === 'session/update') {
+        // Only the outstanding turn can contribute text, including fragments held for later.
+        if (cancelledFor || !pending.has(promptId) || msg.params?.sessionId !== sessionId) return;
         const u = msg.params && msg.params.update;
         if (u && (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'plan')) {
           if (text || held) toolSince = true;

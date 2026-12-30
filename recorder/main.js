@@ -3790,6 +3790,12 @@ function checkLocal(id, { now = false } = {}) {
   if (!now && c.file === file && Date.now() - c.at < LOCAL_EVERY_MS) return;
   if (!canCheckLocal()) return;
   c.running = true;
+  // The home lookup and both commands share 16 seconds.
+  const limit = 16_000;
+  const deadline = performance.now() + limit;
+  const allowed = () => performance.now() < deadline && canCheckLocal();
+  let timer;
+  const expired = new Promise((resolve) => { timer = setTimeout(resolve, limit, null); });
   const ask = (cwd, args) => new Promise((resolve) => {
     try {
       execFile(file, args, { cwd, timeout: 15_000, windowsHide: true }, (error, stdout, stderr) => resolve({ error, stdout: String(stdout || ''), stderr: String(stderr || '') }));
@@ -3798,20 +3804,26 @@ function checkLocal(id, { now = false } = {}) {
     }
   });
   const told = id === 'claude'
-    ? claudeDirect.check(file, { allowed: canCheckLocal })
+    ? claudeDirect.check(file, { allowed })
     : checkFolder().then(async (cwd) => {
-      if (!cwd || !canCheckLocal()) return { signedIn: null, version: null };
+      if (!cwd || !allowed()) return { signedIn: null, version: null };
       const [l, v] = await Promise.all([ask(cwd, ['login', 'status']), ask(cwd, ['--version'])]);
       return { signedIn: answerHere.loginFromStatus(l.error, l.stdout, l.stderr), version: v.error ? null : localAgents.parseVersion(v.stdout) };
     });
-  c.pending = told.then(({ signedIn, version, account = null }) => {
+  c.pending = Promise.race([told, expired]).catch(() => null).then((result) => {
+    clearTimeout(timer);
+    if (!result || performance.now() >= deadline) {
+      Object.assign(c, { version: null, at: Date.now(), file, running: false });
+      return;
+    }
+    const { signedIn, version, account = null } = result;
     const was = { signedIn: c.signedIn, version: c.version, account: c.account };
     Object.assign(c, { signedIn, version, account, at: Date.now(), file, running: false });
     // Signed in by the agent's word only when that changed: a key that is configured but refused stays signed out
     // until a run answers or the sign-in changes.
     if (signedIn === 'in' && was.signedIn !== 'in') signedOutByRun[id] = false;
     if (signedIn !== was.signedIn || version !== was.version || account !== was.account) settingsChanged();
-  }, () => Object.assign(c, { at: Date.now(), file, running: false }));
+  });
   return c.pending;
 }
 /** An agent's card for Settings › Assistants › On this computer: { state, text, fix, fixText } (lib/local-agents.js). */
@@ -4039,7 +4051,13 @@ function askClaudeAboutCall(dir, question, options) {
   } catch {
     return Promise.resolve({ ok: false, reason: 'failed' });
   }
-  return inEmptyFolder((folder) => claudeDirect.ask({ ...options, agent: claudeDirect.agentFor(), folder, reads: call, prompt: answerHere.prompt(question, call), kill: meetingsJob.killTree }));
+  return inEmptyFolder(async (folder) => {
+    const { agent, version } = options;
+    const c = localChecks.claude;
+    if (options.signal?.aborted) return { ok: false, reason: 'cancelled' };
+    if (agent.file !== localFile('claude') || c.running || c.file !== agent.file || c.version !== version) return { ok: false, reason: 'failed' };
+    return claudeDirect.ask({ ...options, folder, reads: call, prompt: answerHere.prompt(question, call), kill: meetingsJob.killTree });
+  });
 }
 
 function featuresState(s = getSettings(), { forSettings = false } = {}) {
@@ -4199,14 +4217,27 @@ const upgrade = createUpgrade({
   track,
 });
 
-/** Claude Code's version for an answer: read again when it isn't known, is another program's or was too old (updated since?). */
-async function claudeVersion() {
+/** Use the check in progress for this answer. Otherwise refresh a missing, changed or old version. */
+async function checkedClaude(signal) {
   const c = localChecks.claude;
-  if (!c.version || c.file !== localFile('claude') || localAgents.answersNeedUpdate('claude', c.version)) {
-    if (c.running) await c.pending;
-    await checkLocal('claude', { now: true });
+  let pending = c.running ? c.pending : null;
+  if (!pending && (!c.version || c.file !== localFile('claude') || localAgents.answersNeedUpdate('claude', c.version))) {
+    pending = checkLocal('claude', { now: true });
   }
-  return c.file === localFile('claude') ? c.version : null;
+  if (pending && !signal.aborted) {
+    // The check is shared with Settings. Stop only ends this question's wait.
+    let stop;
+    const stopped = new Promise((resolve) => { stop = () => resolve(); });
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      await Promise.race([pending, stopped]);
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
+  }
+  if (signal.aborted || c.running) return null;
+  const agent = claudeDirect.agentFor();
+  return agent.file && agent.file === c.file ? { agent, version: c.version } : null;
 }
 
 /**
@@ -4238,9 +4269,13 @@ function askHere(msg) {
   const post = (m) => appWindow && appWindow.post({ type: 'ask-here', token, id: msg.id, agent: agentId, ...m });
   post({ phase: 'start', question });
   const common = { signal: run.signal, recording: () => Boolean(recorder && recorder.m), onText: (text) => post({ phase: 'text', text }), onReset: () => post({ phase: 'reset' }), log };
-  const go = () => (agentId === 'claude'
-    ? claudeVersion().then((version) => (run.signal.aborted ? { ok: false, reason: 'cancelled' } : askClaudeAboutCall(dir, question, { ...common, version })))
-    : askCodexAboutCall(dir, question, common))
+  const askClaude = async () => {
+    const checked = await checkedClaude(run.signal);
+    if (run.signal.aborted) return { ok: false, reason: 'cancelled' };
+    if (!checked) return { ok: false, reason: 'failed' };
+    return askClaudeAboutCall(dir, question, { ...common, ...checked });
+  };
+  const go = () => (agentId === 'claude' ? askClaude() : askCodexAboutCall(dir, question, common))
     .then((result) => {
       // Stopped because a recording started: said as such.
       const r = run.signal.reason === 'recording' ? { ok: false, reason: 'recording' } : result;

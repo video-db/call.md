@@ -1,0 +1,1 @@
+- Stop ends a chat question at once while Call.md checks Claude Code's version.

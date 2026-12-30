@@ -19,7 +19,7 @@ const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 function codexCard(run, recorder = null) {
   const localChecks = { codex: {} };
   const context = vm.createContext({
-    localChecks, recorder, checkFolder, execFile: run, localFile: () => 'codex',
+    localChecks, recorder, checkFolder, execFile: run, localFile: () => 'codex', performance, setTimeout, clearTimeout,
     localAgents: require('../lib/local-agents'), answerHere: require('../lib/answer-here'),
     settingsChanged() {}, signedOutByRun: {},
   });
@@ -131,11 +131,14 @@ const launches = {
     'claudeDirect.check(file,', 'codexConnectors.check(file,', 'claudeConnectors.check(file,',
     'agentSignIn.start(agent, localFile(agent),',
     // Questions, summaries and calendar reads.
-    'inEmptyFolder((folder) => claudeDirect.ask({ ...options, agent: claudeDirect.agentFor(), folder, reads: call,',
+    'inEmptyFolder(async (folder) => { const { agent, version } = options; const c = localChecks.claude; ' +
+      "if (options.signal?.aborted) return { ok: false, reason: 'cancelled' }; " +
+      "if (agent.file !== localFile('claude') || c.running || c.file !== agent.file || c.version !== version) return { ok: false, reason: 'failed' }; " +
+      'return claudeDirect.ask({ ...options, folder, reads: call,',
     'inEmptyFolder((folder) => acp.ask({ ...options, fork: acp.utilityFork(utilityProcess), folder,',
     "askCodexApart({ agent: acp.adapterFor('codex', { noCommands: true })",
     "askCodexApart({ ...options, agent: acp.adapterFor('codex', { reads: call })",
-    'askClaudeAboutCall(dir, question, { ...common, version })', 'askCodexAboutCall(dir, question, common)',
+    'askClaudeAboutCall(dir, question, { ...common, ...checked })', 'askCodexAboutCall(dir, question, common)',
     'acp .ask({ agent, folder,', 'meetingsJob.runProgram(cmd, args, { cwd }',
   ],
   'lib/recorder.js': [

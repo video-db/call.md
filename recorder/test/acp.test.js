@@ -618,3 +618,73 @@ test('the call is a separate read-only path in the Codex profile', () => {
   assert.ok(rules({ reads }).includes(permission), 'the call can be read');
   assert.equal(rules({ reads }).replace(permission, ''), rules({ noCommands: true }), 'a summary has no access to the call folder');
 });
+
+test('Codex streams the reply for the current question', async (t) => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const outcome of ['answer', 'declined', 'timeout', 'other profile', 'cancel']) {
+    const sent = [], shown = [];
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stdin = { write: (line) => sent.push(JSON.parse(line)) };
+    child.kill = () => child.emit('exit', 0);
+    const send = (msg) => child.stdout.write(JSON.stringify(msg) + '\n');
+    const chunk = (text, sessionId = 'current') => send({
+      method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text } } },
+    });
+    const reply = async (method, result = {}, error) => {
+      assert.equal(sent.at(-1).method, method, outcome);
+      send({ id: sent.at(-1).id, result, error });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const ctl = new AbortController();
+    const agent = { id: 'codex', module: FAKE, namesMessages: true };
+    if (outcome === 'other profile') agent.mode = acp.folderMode('chosen');
+    const turn = acp.ask({
+      agent, fork: () => child, folder: folder(), prompt: 'Question', signal: ctl.signal, limitMs: 1000,
+      onText: (piece) => shown.push(piece), onReset: () => shown.push('reset'),
+    });
+    await reply('initialize');
+    chunk('Opening\n');
+    await reply('session/new', { sessionId: 'current', modes: { currentModeId: 'default', availableModes: [{ id: 'read-only' }] } });
+    chunk('Preparing\n');
+    assert.deepEqual(shown, [], 'before the question');
+    if (outcome === 'other profile') {
+      assert.equal((await turn).reason, 'no limit');
+    } else if (outcome === 'declined') {
+      await reply('session/set_mode', null, { code: -1 });
+      assert.equal((await turn).reason, 'failed');
+    } else if (outcome === 'timeout') {
+      t.mock.timers.tick(1000);
+      chunk('Later\n');
+      t.mock.timers.tick(5000);
+      assert.equal((await turn).reason, 'timeout');
+    } else {
+      await reply('session/set_mode');
+      chunk('Naming\n');
+      chunk('Held');
+      await reply('session/set_title');
+      assert.deepEqual(shown, [], 'before the prompt');
+      assert.equal(sent.at(-1).method, 'session/prompt');
+      chunk('Other\n', 'other');
+      if (outcome === 'cancel') {
+        ctl.abort();
+        chunk('Later\n');
+        t.mock.timers.tick(5000);
+        assert.equal((await turn).reason, 'cancelled');
+      } else {
+        chunk('Here\n');
+        assert.deepEqual(shown, ['Here\n'], 'current reply streams');
+        const end = reply('session/prompt', { stopReason: 'end_turn' });
+        chunk('After\n');
+        await end;
+        assert.equal((await turn).text, 'Here\n', 'completed reply');
+      }
+    }
+    assert.equal(sent.filter((m) => m.method === 'session/prompt').length, ['answer', 'cancel'].includes(outcome) ? 1 : 0, outcome);
+    assert.deepEqual(shown, outcome === 'answer' ? ['Here\n'] : [], outcome);
+    child.stdout.end();
+  }
+});

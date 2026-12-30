@@ -149,13 +149,15 @@ test('Codex and Claude Code answer from an empty folder of their own, which is r
   const ask = async (o) => { asked.push({ ...o, there: fs.readdirSync(o.folder) }); return { ok: true, text: 'A' }; };
   const context = vm.createContext({
     fs, path, DATA: root, P: { userPath: (f) => f, workFolder: (d) => d }, recorder: null, utilityProcess: {}, answerHere: A, meetingsJob: {},
-    acp: { utilityFork() {}, adapterFor: (id, o = {}) => ({ id, ...o }), ask }, claudeDirect: { agentFor: () => ({ id: 'claude' }), ask },
+    acp: { utilityFork() {}, adapterFor: (id, o = {}) => ({ id, ...o }), ask }, claudeDirect: { ask },
+    localFile: () => 'claude', localChecks: { claude: { file: 'claude', version: '2.1.295' } },
   });
   vm.runInContext([main.match(/\nconst askCodexApart = .*\n/)[0], ...['inEmptyFolder', 'codexSummaryText', 'askCodexAboutCall', 'askClaudeAboutCall'].map(take)].join('\n'), context);
   try {
     assert.equal((await context.askCodexAboutCall(path.join(root, 'link'), 'Who?', { log() {} })).text, 'A');
     assert.equal((await context.codexSummaryText('P', () => {})).text, 'A');
-    assert.equal((await context.askClaudeAboutCall(path.join(root, 'link'), 'Who?', { version: '2.1.295' })).text, 'A');
+    const checked = { agent: { id: 'claude', file: 'claude' }, version: '2.1.295' };
+    assert.equal((await context.askClaudeAboutCall(path.join(root, 'link'), 'Who?', checked)).text, 'A');
     for (const { folder, there } of asked) {
       assert.equal(path.dirname(folder), root);
       assert.notEqual(folder, call);
@@ -171,7 +173,7 @@ test('Codex and Claude Code answer from an empty folder of their own, which is r
     assert.equal((await context.askClaudeAboutCall(path.join(root, 'gone'), 'Who?', {})).ok, false);
     assert.equal(asked.length, 3, 'nothing sent without the call');
     // Also check the dispatcher and any other route that might skip the helper.
-    assert.equal(/\bclaudeDirect\s*\.\s*ask\s*\((?!\{ \.\.\.options, agent: claudeDirect\.agentFor\(\), folder, reads: call,)/.test(main), false, 'Claude Code asked nowhere else');
+    assert.equal(/\bclaudeDirect\s*\.\s*ask\s*\((?!\{ \.\.\.options, folder, reads: call,)/.test(main), false, 'Claude Code asked nowhere else');
     assert.equal(main.match(/\bclaudeDirect\s*\.\s*ask\s*\(/g).length, 1);
     assert.doesNotMatch(take('askHere'), /\bacp\s*\.\s*ask\s*\(/, 'Codex asked only through the helper');
 
@@ -181,7 +183,7 @@ test('Codex and Claude Code answer from an empty folder of their own, which is r
     Object.assign(context, {
       AbortController, appData: { callDir: () => call }, appWindow: { post: (msg) => posts.push(msg) },
       answersAgreed: () => true, answerHereState: () => ({ on: true, agent }),
-      claudeVersion: async () => '2.1.295', askHereRun: null, askHereDone: Promise.resolve(),
+      checkedClaude: async () => checked, askHereRun: null, askHereDone: Promise.resolve(),
       signedOutByRun: {}, settingsChanged() {}, log() {},
     });
     vm.runInContext(take('askHere'), context);
@@ -202,7 +204,10 @@ test('Codex and Claude Code answer from an empty folder of their own, which is r
         assert.notEqual(request.folder, call);
         assert.equal(fs.existsSync(request.folder), false);
         assert.equal(agent === 'claude' ? request.reads : request.agent.reads, call);
-        if (agent === 'claude') assert.equal(request.version, '2.1.295');
+        if (agent === 'claude') {
+          assert.equal(request.version, '2.1.295');
+          assert.equal(request.agent, checked.agent);
+        }
         assert.equal(posts.at(-1).state, ok ? 'done' : 'failed');
         if (!ok) assert.equal(posts.at(-1).fallback, 'ask');
       }
@@ -264,14 +269,15 @@ test('Claude Code too old to answer: still the chosen one, never swapped for Cod
     localCard: () => ({ state: 'ready' }), acp: { adapterFor: () => ({ id: 'codex', file: 'codex' }) }, claudeDirect: { agentFor: () => ({ id: 'claude', file: 'claude' }) },
     checkLocal: async (id) => { reads += 1; checks[id].version = installed; },
   });
-  vm.runInContext(`${take('answerHereState')}\n${take('claudeVersion')}`, context);
+  vm.runInContext(`${take('answerHereState')}\n${take('checkedClaude')}`, context);
+  const read = async () => (await context.checkedClaude(new AbortController().signal)).version;
   const state = (s) => context.answerHereState({ answer_here: true, ...s });
   assert.deepEqual([state({ answer_here_agent: 'claude' }).agent, state({ answer_here_agent: 'claude' }).on], ['claude', true], 'the question then says what to do');
   assert.equal(state({}).agent, 'codex', 'with no choice made, the one that can answer');
-  assert.equal(await context.claudeVersion(), '2.1.200');
+  assert.equal(await read(), '2.1.200');
   installed = '2.1.300'; // updated since
-  assert.equal(await context.claudeVersion(), '2.1.300');
-  assert.equal(await context.claudeVersion(), '2.1.300');
+  assert.equal(await read(), '2.1.300');
+  assert.equal(await read(), '2.1.300');
   assert.equal(reads, 2, 'a version that will do is not read again');
   assert.equal(state({}).agent, 'claude');
 });
@@ -320,4 +326,179 @@ test('a provider, proxy or key helper in Claude Code\'s settings: agreed to once
   assert.match(ask().text, line);
   // Codex has no part in it.
   assert.equal(A.agreed('codex', { codex: '2026-12-01' }, () => assert.fail('not asked')), true);
+});
+
+function questionChecks(options) {
+  const vm = require('node:vm');
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.js'), 'utf8');
+  const check = main.match(/const canCheckLocal = [\s\S]*?\nfunction checkLocal\([\s\S]*?\n\}/)[0];
+  const take = (name) => main.match(new RegExp('(async )?function ' + name + '\\([\\s\\S]*?\\n\\}'))[0];
+  const posts = [];
+  const context = vm.createContext({
+    AbortController, DATA: 'data', recorder: null, askHereRun: null, askHereDone: Promise.resolve(),
+    appData: { callDir: () => 'call' }, appWindow: { post: (msg) => posts.push(msg) },
+    answerHere: A, answersAgreed: () => true, answerHereState: () => ({ on: true, agent: 'claude' }),
+    log() {}, settingsChanged() {}, signedOutByRun: {}, meetingsJob: { killTree() {} },
+    fs: { realpathSync: (dir) => dir }, inEmptyFolder: (ask) => ask(__dirname),
+    localAgents: require('../lib/local-agents'), localFile: (id) => id,
+    localChecks: { claude: { file: 'claude', version: '2.1.300', signedIn: 'in' }, codex: {} },
+    setTimeout, clearTimeout, performance: { now: () => Date.now() }, ...options,
+  });
+  vm.runInContext([check, take('checkedClaude'), take('askClaudeAboutCall'), take('askHere')].join('\n'), context);
+  return { context, posts };
+}
+
+test('A question waits for the current Claude Code version check', async (t) => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const claude = require('../lib/claude-direct');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const [outcome, version, expected, state] of [
+    ['new', '2.1.346', ['2.1.346'], 'done'],
+    ['old', '2.1.294', ['2.1.294'], 'failed'],
+    ['unknown', null, [null], 'failed'],
+    ['rejected', null, [null], 'failed'],
+    ['moved', '2.1.346', [], 'failed'],
+    ['folder', '2.1.346', [], 'failed'],
+    ['refresh', '2.1.346', [], 'failed'],
+    ['cancelled', '2.1.346', [], 'stopped'],
+  ]) {
+    const gate = Promise.withResolvers();
+    const versions = [], starts = [];
+    let file = 'claude', checks = 0, folders = 0;
+    const { context, posts } = questionChecks({
+      localFile: () => file,
+      inEmptyFolder(ask) {
+        folders += 1;
+        if (outcome === 'folder') file = 'other';
+        if (outcome === 'refresh') context.checkLocal('claude', { now: true });
+        return ask(__dirname);
+      },
+      claudeDirect: {
+        check() { checks += 1; return checks > 1 && outcome === 'refresh' ? new Promise(() => {}) : gate.promise; },
+        agentFor: () => ({ id: 'claude', file }),
+        ask(options) {
+          versions.push(options.version);
+          return claude.ask({ ...options, env: {}, spawn(program) {
+            starts.push(program);
+            const child = new EventEmitter();
+            child.stdout = new PassThrough();
+            child.stdin = { end() {} };
+            setImmediate(() => {
+              const event = { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Reply' } };
+              child.stdout.end(JSON.stringify({ type: 'stream_event', event }) + '\n');
+              child.emit('close', 0);
+            });
+            return child;
+          } });
+        },
+      },
+    });
+    context.checkLocal('claude', { now: true });
+    assert.equal(context.askHere({ id: 'call', agent: 'claude', question: 'Who?' }).ok, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(versions, [], 'while the version check runs');
+    assert.deepEqual(posts.map((m) => m.phase), ['start'], 'question still waiting');
+    if (outcome === 'moved') file = 'other';
+    if (outcome === 'cancelled') context.askHereRun.abort();
+    if (outcome === 'rejected') gate.reject(new Error('Check ended'));
+    else gate.resolve({ signedIn: 'in', version });
+    await context.askHereDone;
+    assert.equal(checks, outcome === 'refresh' ? 2 : 1, outcome);
+    assert.equal(folders, ['moved', 'cancelled'].includes(outcome) ? 0 : 1, outcome);
+    assert.deepEqual(versions, expected, outcome);
+    assert.deepEqual(starts, outcome === 'new' ? ['claude'] : [], outcome);
+    assert.deepEqual(posts.filter((m) => m.phase === 'text').map((m) => m.text), outcome === 'new' ? ['Reply'] : [], outcome);
+    assert.equal(posts.at(-1).state, state, outcome);
+    if (state === 'failed') assert.equal(posts.at(-1).fix, outcome === 'old' ? 'update' : null, outcome);
+  }
+});
+
+test('Stop and the check deadline each leave chat ready for another question', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  for (const outcome of ['deadline', 'stop', 'late']) {
+    const stop = outcome === 'stop';
+    const first = Promise.withResolvers();
+    const starts = [];
+    let checks = 0;
+    const { context, posts } = questionChecks({
+      claudeDirect: {
+        check: () => ++checks === 1 ? first.promise : Promise.resolve({ signedIn: 'in', version: '2.1.346' }),
+        agentFor: () => ({ id: 'claude', file: 'claude' }),
+        ask: (options) => require('../lib/claude-direct').ask({ ...options, env: {}, spawn() {
+          starts.push(options.version);
+          throw new Error('Stand-in');
+        } }),
+      },
+      askCodexAboutCall: async () => ({ ok: true }),
+    });
+    context.checkLocal('claude', { now: true });
+    t.mock.timers.tick(5000);
+    const ask = () => context.askHere({ id: 'call', question: 'Who?' });
+    assert.equal(ask().ok, true);
+    await tick();
+    if (!stop) t.mock.timers.tick(10999);
+    await tick();
+    assert.deepEqual(posts.map((m) => m.phase), ['start'], 'the check still has time');
+    if (stop) context.askHereRun.abort();
+    else t.mock.timers.tick(1);
+    await tick();
+    assert.equal(posts.at(-1).state, stop ? 'stopped' : 'failed', stop ? 'Stop ends the wait' : '16 seconds from check start');
+    assert.equal(context.askHereRun, null);
+    if (!stop) assert.equal(posts.at(-1).meta, A.ending({ reason: 'failed' }, 'claude').text);
+    context.answerHereState = () => ({ on: true, agent: 'codex' });
+    assert.equal(ask().ok, true);
+    await tick();
+    assert.equal(posts.at(-1).state, 'done', 'the next question runs');
+    assert.deepEqual(starts, []);
+    if (stop) t.mock.timers.tick(11000);
+    await tick();
+    const card = context.localChecks.claude;
+    assert.equal(card.running, false);
+    assert.equal(card.version, null);
+    assert.equal(checks, 1);
+    // The next Claude question starts a check of its own.
+    context.answerHereState = () => ({ on: true, agent: 'claude' });
+    assert.equal(ask().ok, true);
+    await tick();
+    assert.deepEqual(starts, ['2.1.346']);
+    assert.equal(checks, 2);
+    if (outcome !== 'late') continue;
+    const count = posts.length;
+    first.resolve({ signedIn: 'in', version: '2.1.301' });
+    await tick();
+    assert.equal(card.version, '2.1.346', 'the newer result stays current');
+    assert.deepEqual(starts, ['2.1.346']);
+    assert.equal(posts.length, count);
+  }
+});
+
+test('The Codex version check shares the same 16-second budget', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let finish;
+  const { context } = questionChecks({
+    checkFolder: async () => 'home',
+    execFile(file, args, options, cb) {
+      if (args[0] === '--version') finish = cb;
+      else cb(null, '', '');
+    },
+  });
+  const card = context.localChecks.codex;
+  card.version = '0.180.0';
+  let ended = false;
+  context.checkLocal('codex', { now: true }).then(() => { ended = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof finish, 'function');
+  t.mock.timers.tick(15999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended, false);
+  t.mock.timers.tick(1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended, true, 'Codex check settles at 16 seconds');
+  assert.equal(card.running, false);
+  assert.equal(card.version, null);
+  finish(null, '0.181.0', '');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(card.version, null, 'late output leaves the completed check alone');
 });

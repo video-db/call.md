@@ -440,15 +440,28 @@ test('a start is offered exactly when it is accepted, while the file is closed a
   await ctx.rec.shutdown();
 });
 
+// Keep the closing deadline open until the test has changed what the capture can report.
+// A lookup already in flight can still return the old list. Finish it before starting both clocks.
+async function startClosingLimit(ctx) {
+  const { delivery } = ctx.rec;
+  await delivery.looking;
+  const entry = delivery.closing.get('cap-1');
+  const job = delivery.job('cap-1');
+  assert.ok(entry && job && delivery.finishing(), 'the file is still closing before the limit starts');
+  entry.ms = job.finishMs = delivery.t.finishWaitMs = 120;
+  entry.since = job.since = Date.now();
+}
+
 for (const [what, change] of [
   ['the capture program ends while it closes the file', (c) => { c.dead = true; c.emit('shutdown'); }],
   ['the capture program never closes the file', () => {}],
 ]) {
   test(`a start is offered again exactly when it is accepted: ${what}`, async (t) => {
-    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
     const seen = watchOffers(t, ctx);
     const { m, c } = await recordAndStop(ctx);
     assert.equal(seen.offered(), false);
+    await startClosingLimit(ctx);
     change(c, ctx);
     await until(seen.offered, 2000, 'a start to be offered');
     assert.equal(infoOf(m.dir).export.status, 'pending', 'the recording is not given up');
@@ -468,10 +481,11 @@ for (const [what, change] of [
   ['the person is signed out and the file is not listed', (c, ctx) => { const files = FakeCaptureClient.files.splice(0); ctx.account.signedIn = false; return () => { FakeCaptureClient.files.push(...files); }; }],
 ]) {
   test(`a new recording waits past the time limit while nobody can say the file is closed: ${what}`, async () => {
-    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
     const { c } = await recordAndStop(ctx);
     const undo = change(c, ctx);
     assert.equal(ctx.rec.start({ title: 'Too soon' }).message, 'The last recording is still being saved. Try again in a few seconds.');
+    await startClosingLimit(ctx);
     await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
     await tick(100);
     assert.equal(ctx.rec.snapshot().closing, false, 'the bar and the menus no longer say Saving');
@@ -486,10 +500,11 @@ for (const [what, change] of [
   });
 
   test(`past the time limit the answers differ: a new recording is refused, and a restart goes ahead: ${what}`, async () => {
-    const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+    const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
     const { m, c } = await recordAndStop(ctx);
     change(c, ctx);
     assert.equal(ctx.rec.delivery.finishing(), true, 'within the limit a restart waits too');
+    await startClosingLimit(ctx);
     await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
     assert.equal(ctx.rec.start({ title: 'Too soon' }).status, 'stopping');
     assert.ok(!did(c, 'shutdown'));
@@ -502,10 +517,11 @@ for (const [what, change] of [
 
   test(`the same wait ends when the capture program closes the file or ends: ${what}`, async () => {
     for (const how of ['closed', 'ended']) {
-      const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+      const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
       const { c } = await recordAndStop(ctx);
       const { recordingId } = FakeCaptureClient.files[0];
       change(c, ctx);
+      await startClosingLimit(ctx);
       await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
       assert.equal(ctx.rec.startable(), false);
       let told = 0;
@@ -520,10 +536,11 @@ for (const [what, change] of [
 }
 
 test('signed out past the time limit, and the person signs in: the list is read at once, not at the next look', async () => {
-  const ctx = setup({ deliveryTiming: { finishWaitMs: 120 } });
+  const ctx = setup({ deliveryTiming: { finishWaitMs: Infinity } });
   const { c } = await recordAndStop(ctx);
   const files = FakeCaptureClient.files.splice(0);
   ctx.account.signedIn = false;
+  await startClosingLimit(ctx);
   await until(() => !ctx.rec.delivery.finishing(), 2000, 'the time to be up');
   ctx.rec.delivery.t.lookEveryMs = 60_000;
   await tick(100); // the looks already set are over

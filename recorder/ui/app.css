@@ -418,7 +418,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 /* Summary: cardless Linen Rail rows with hairlines, reading time, outcome (26px line-height), and tonal-ember ticks. */
 .read { margin: 0 0 10px; font-size: 11px; line-height: 1.3; font-weight: 730; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
 /* The strip above a free account's summary: the Allow row's look. As the column narrows: the long label, the short one,
- * then two lines. The widths are what the label's words need (UPGRADE_LABEL in call-summary.js) and 8 px. */
+ * then Upgrade under it, with ✕ still at the top right. The widths are what the label's words need (UPGRADE_LABEL in call-summary.js) and 8 px. */
 .upgrade { interpolate-size: allow-keywords; container-type: inline-size; position: relative; z-index: 1; margin: 0 0 14px; }
 .upgrade-row { margin: 0; }
 .upgrade-row .short { display: none; }
@@ -429,7 +429,14 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .upgrade-hide::after { left: auto !important; right: 0; transform: none !important; }
 @container (max-width: 396px) { .upgrade-row .long { display: none; } .upgrade-row .short { display: inline; } }
 /* .upgrade > : .allow-row below sets the same spacing. */
-@container (max-width: 262px) { .upgrade > .upgrade-row { flex-wrap: wrap; gap: 4px 8px; padding-block: 8px; } .upgrade-row .allow-text { flex-basis: 100%; } .upgrade-row .info::after { max-width: 180px; } }
+@container (max-width: 262px) {
+  .upgrade > .upgrade-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding-block: 4px 10px; }
+  .upgrade-acts { display: contents; }
+  .upgrade-hide { grid-area: 1 / 2; }
+  #upgrade-go { grid-area: 2 / 1; justify-self: start; }
+  .upgrade > .upgrade-row .info { position: static; } /* so its text opens under the strip, as wide as it */
+  .upgrade > .upgrade-row .info::after { left: 0; right: 0; width: auto; max-width: none; transform: none; }
+}
 .upgrade.arrives { animation: upgrade-in 200ms var(--ease-out); }
 @keyframes upgrade-in { from { height: 0; margin-bottom: 0; opacity: 0; overflow: clip; } to { overflow: clip; } }
 .tab-content p.outcome { margin: 0 0 14px; font-size: 16px; line-height: 26px; font-weight: 560; }
